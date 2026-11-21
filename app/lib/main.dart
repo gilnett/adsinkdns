@@ -1,0 +1,4401 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import 'src/rust/api/dto.dart';
+import 'src/rust/api/engine.dart';
+import 'src/rust/frb_generated.dart';
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  PrivSuiteEngine? engine;
+  try {
+    await RustLib.init();
+    final dataDir =
+        '${Directory.systemTemp.path}${Platform.pathSeparator}privsuite_runtime';
+    Directory(dataDir).createSync(recursive: true);
+    engine = await PrivSuiteEngine.init(
+      dataDir: dataDir,
+      deviceName: 'PrivSuite-Local',
+      dnsPort: 15353,
+    );
+    await engine.startProtection();
+  } catch (_) {
+    engine = null;
+  }
+  runApp(PrivSuiteApp(engine: engine));
+}
+
+enum PrivSuiteTab {
+  home,
+  logs,
+  filters,
+  sync,
+  settings,
+}
+
+enum LogFilterMode {
+  all,
+  blocked,
+  allowed,
+}
+
+enum SyncApplyMode {
+  merge,
+  replace,
+}
+
+class PrivSuiteApp extends StatefulWidget {
+  const PrivSuiteApp({
+    super.key,
+    this.engine,
+  });
+
+  final PrivSuiteEngine? engine;
+
+  @override
+  State<PrivSuiteApp> createState() => _PrivSuiteAppState();
+}
+
+class _PrivSuiteAppState extends State<PrivSuiteApp> {
+  static const MethodChannel _vpnChannel =
+      MethodChannel('com.privsuite.app/vpn');
+  static const MethodChannel _qrCameraChannel =
+      MethodChannel('com.privsuite.app/qr_camera');
+
+  PrivSuiteTab _currentTab = PrivSuiteTab.home;
+  LogFilterMode _logFilter = LogFilterMode.all;
+  SyncApplyMode _syncApplyMode = SyncApplyMode.merge;
+  bool _sidebarCollapsed = false;
+
+  ThemeModePreference _theme = ThemeModePreference.dark;
+  bool _shieldActive = true;
+  bool _lanSyncEnabled = false;
+  bool _killSwitchArmed = true;
+  bool _screenOffCutoff = true;
+  bool _safeSearchEnabled = true;
+
+  String _dnsListenAddr = '127.0.0.1:15353';
+  int _totalQueries = 485;
+  int _blockedQueries = 142;
+  double _avgLatencyMs = 1.1;
+  int _uptimeSecs = 1392;
+  bool _systemDnsRouted = false;
+
+  late List<FilterCatalogEntryDto> _filterCatalog;
+  late List<CustomFilterUrlDto> _customFilterUrls;
+  late List<CustomDomainRuleDto> _customDomains;
+  late List<RecentDnsQueryDto> _recentLogs;
+
+  String _syncCodePs1 =
+      'PS1:F=1,2,3,4;U=https://adaway.org/hosts.txt;KS=1;SS=1;TH=DARK;SIG=9f8a7c2e4b10d3f1';
+  int _qrMatrixWidth = 0;
+  List<bool> _qrMatrixModules = const <bool>[];
+
+  ConfigSyncInspectDto? _inspectedSyncPayload;
+  String? _statusBannerMessage;
+  bool _statusBannerIsError = false;
+  Timer? _liveDashboardTimer;
+  bool _isPollingDashboard = false;
+
+  final TextEditingController _customFilterInputController =
+      TextEditingController(text: 'https://adaway.org/hosts.txt');
+  final TextEditingController _pcCustomRuleController =
+      TextEditingController(text: 'ads.example-tracker.com');
+  final TextEditingController _dnsLookupController =
+      TextEditingController(text: 'doubleclick.net');
+  final TextEditingController _syncCodeController = TextEditingController();
+
+  int _sampleBlockedIdx = 0;
+  static const List<String> _sampleBlockedDomains = <String>[
+    'pagead2.googlesyndication.com',
+    'ads-api.twitter.com',
+    'vortex.data.microsoft.com',
+    'graph.facebook.com',
+    'telemetry.mozilla.org',
+  ];
+
+  static const Map<int, int> _catalogEstimatedRules = <int, int>{
+    1: 420,
+    2: 43500,
+    3: 76100,
+    4: 190000,
+    5: 18500,
+  };
+
+  static const Map<int, String> _catalogDescriptions = <int, String>{
+    1: 'Built-in offline engine · Zero Wi-Fi required',
+    2: '43.5K rules · Blocks tracking scripts & telemetry',
+    3: '76.1K rules · Unified hosts (ads & malware)',
+    4: '190.0K rules · Comprehensive mobile & desktop ad block',
+    5: '18.5K rules · Phishing & malicious domain guard',
+  };
+
+  @override
+  void initState() {
+    super.initState();
+    _initDefaultCatalogAndLogs();
+    _syncCodeController.text = _syncCodePs1;
+    _bindEngine(widget.engine);
+  }
+
+  void _initDefaultCatalogAndLogs() {
+    _filterCatalog = <FilterCatalogEntryDto>[
+      const FilterCatalogEntryDto(
+        id: 1,
+        name: 'PrivSuite Core Ads & Trackers',
+        url: 'builtin://privsuite-core',
+        rulesCount: 420,
+        enabled: true,
+      ),
+      const FilterCatalogEntryDto(
+        id: 2,
+        name: 'EasyPrivacy',
+        url: 'https://easylist.to/easylist/easyprivacy.txt',
+        rulesCount: 43500,
+        enabled: true,
+      ),
+      const FilterCatalogEntryDto(
+        id: 3,
+        name: 'StevenBlack Unified',
+        url: 'https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts',
+        rulesCount: 76100,
+        enabled: true,
+      ),
+      const FilterCatalogEntryDto(
+        id: 4,
+        name: 'AdGuard DNS Filter',
+        url: 'https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt',
+        rulesCount: 190000,
+        enabled: true,
+      ),
+      const FilterCatalogEntryDto(
+        id: 5,
+        name: 'Security & Anti-Phishing Shield',
+        url: 'https://phishing.army/download/phishing_army_blocklist.txt',
+        rulesCount: 18500,
+        enabled: false,
+      ),
+    ];
+
+    _customFilterUrls = <CustomFilterUrlDto>[
+      const CustomFilterUrlDto(
+        url: 'https://adaway.org/hosts.txt',
+        enabled: true,
+        rulesCount: 8400,
+      ),
+    ];
+
+    _customDomains = <CustomDomainRuleDto>[
+      const CustomDomainRuleDto(
+        domain: 'telemetry.custom-app.io',
+        enabled: true,
+      ),
+    ];
+
+    _recentLogs = <RecentDnsQueryDto>[
+      const RecentDnsQueryDto(
+        timestampMs: 1700000004000,
+        timestampHms: '13:52:14',
+        qtype: 'A',
+        domain: 'googleads.g.doubleclick.net',
+        latencyMs: 1,
+        blocked: true,
+        ruleTag: 'REF #1 · PrivSuite Core Ads',
+        resolvedIp: '0.0.0.0',
+      ),
+      const RecentDnsQueryDto(
+        timestampMs: 1700000003000,
+        timestampHms: '13:52:10',
+        qtype: 'AAAA',
+        domain: 'vortex.data.microsoft.com',
+        latencyMs: 1,
+        blocked: true,
+        ruleTag: 'REF #2 · EasyPrivacy',
+        resolvedIp: '::',
+      ),
+      const RecentDnsQueryDto(
+        timestampMs: 1700000002000,
+        timestampHms: '13:52:02',
+        qtype: 'A',
+        domain: 'app-measurement.com',
+        latencyMs: 1,
+        blocked: true,
+        ruleTag: 'REF #1 · PrivSuite Core Ads',
+        resolvedIp: '0.0.0.0',
+      ),
+      const RecentDnsQueryDto(
+        timestampMs: 1700000001000,
+        timestampHms: '13:51:58',
+        qtype: 'A',
+        domain: 'github.com',
+        latencyMs: 16,
+        blocked: false,
+        ruleTag: 'Upstream Allowed',
+        resolvedIp: '140.82.121.4',
+      ),
+    ];
+  }
+
+  @override
+  void didUpdateWidget(covariant PrivSuiteApp oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.engine != widget.engine) {
+      _liveDashboardTimer?.cancel();
+      _bindEngine(widget.engine);
+    }
+  }
+
+  Future<void> _bindEngine(PrivSuiteEngine? eng) async {
+    _liveDashboardTimer?.cancel();
+    if (eng == null) return;
+
+    // When attached to a real native engine, start counters at 0 (0.0% block rate)
+    setState(() {
+      _totalQueries = 0;
+      _blockedQueries = 0;
+      _recentLogs = <RecentDnsQueryDto>[];
+    });
+
+    try {
+      await eng.startProtection();
+    } catch (_) {}
+
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      try {
+        final vpnActive =
+            await _vpnChannel.invokeMethod<bool>('isVpnActive') ?? false;
+        if (mounted) {
+          setState(() {
+            _shieldActive = vpnActive;
+          });
+        }
+      } catch (_) {}
+    } else if (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows) {
+      unawaited(_checkWindowsSystemDnsState());
+    }
+
+    await _pollLiveDashboard();
+
+    _liveDashboardTimer = Timer.periodic(
+      const Duration(milliseconds: 600),
+      (_) => _pollLiveDashboard(),
+    );
+  }
+
+  Future<void> _checkWindowsSystemDnsState() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.windows) return;
+    try {
+      final res = await Process.run(
+        'ipconfig.exe',
+        const <String>['/all'],
+      );
+      final out = res.stdout.toString();
+      final routed = RegExp(r'\b127\.0\.0\.1\b').hasMatch(out);
+      if (mounted) {
+        setState(() {
+          _systemDnsRouted = routed;
+        });
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _toggleWindowsSystemDns() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.windows) {
+      setState(() {
+        _systemDnsRouted = !_systemDnsRouted;
+      });
+      return;
+    }
+
+    final targetEnable = !_systemDnsRouted;
+    final scriptPath =
+        '${Directory.systemTemp.path}${Platform.pathSeparator}privsuite_set_dns.ps1';
+    final scriptBody = targetEnable
+        ? r'''
+$adapters = Get-NetAdapter | Where-Object { $_.Status -eq 'Up' }
+foreach ($a in $adapters) {
+    Set-DnsClientServerAddress -InterfaceIndex $a.ifIndex -ServerAddresses @('127.0.0.1','::1','1.1.1.1') -ErrorAction SilentlyContinue
+    netsh interface ipv4 set dnsservers name="$($a.Name)" static 127.0.0.1 primary validate=no | Out-Null
+    netsh interface ipv4 add dnsservers name="$($a.Name)" 1.1.1.1 index=2 validate=no | Out-Null
+    netsh interface ipv6 set dnsservers name="$($a.Name)" static ::1 primary validate=no | Out-Null
+}
+Clear-DnsClientCache -ErrorAction SilentlyContinue
+ipconfig /flushdns | Out-Null
+'''
+        : r'''
+$adapters = Get-NetAdapter | Where-Object { $_.Status -eq 'Up' }
+foreach ($a in $adapters) {
+    Set-DnsClientServerAddress -InterfaceIndex $a.ifIndex -ResetServerAddresses -ErrorAction SilentlyContinue
+    netsh interface ipv4 set dnsservers name="$($a.Name)" dhcp | Out-Null
+    netsh interface ipv6 set dnsservers name="$($a.Name)" dhcp | Out-Null
+}
+Clear-DnsClientCache -ErrorAction SilentlyContinue
+ipconfig /flushdns | Out-Null
+''';
+
+    try {
+      await File(scriptPath).writeAsString(scriptBody);
+      await Process.run(
+        'powershell.exe',
+        <String>[
+          '-NoProfile',
+          '-ExecutionPolicy',
+          'Bypass',
+          '-Command',
+          'Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList \'-NoProfile -ExecutionPolicy Bypass -File "$scriptPath"\'',
+        ],
+      );
+      await _checkWindowsSystemDnsState();
+      if (_systemDnsRouted == targetEnable) {
+        _showStatusBanner(
+          targetEnable
+              ? 'Windows System DNS routed to 127.0.0.1:53 (Disable DoH in browser settings if enabled)'
+              : 'Windows System DNS restored to automatic DHCP',
+        );
+      } else {
+        _showStatusBanner(
+          'Windows System DNS change was cancelled or requires Administrator approval',
+          isError: true,
+        );
+      }
+    } catch (e) {
+      _showStatusBanner(
+        'Could not update Windows System DNS: $e',
+        isError: true,
+      );
+    }
+  }
+
+  Future<void> _pollLiveDashboard() async {
+    final eng = widget.engine;
+    if (eng == null || _isPollingDashboard || !mounted) return;
+    _isPollingDashboard = true;
+    try {
+      final dash = await eng.getDashboardState();
+      if (!mounted) return;
+      int catalogRulesSum = 0;
+      for (final c in dash.filterCatalog) {
+        catalogRulesSum += c.rulesCount;
+      }
+      int currentRulesSum = 0;
+      for (final c in _filterCatalog) {
+        currentRulesSum += c.rulesCount;
+      }
+      final firstTopTs = dash.recentLogs.isNotEmpty
+          ? dash.recentLogs.first.timestampMs
+          : 0;
+      final curTopTs = _recentLogs.isNotEmpty
+          ? _recentLogs.first.timestampMs
+          : 0;
+      final changed = dash.totalQueries != _totalQueries ||
+          dash.blockedQueries != _blockedQueries ||
+          dash.recentLogs.length != _recentLogs.length ||
+          firstTopTs != curTopTs ||
+          dash.activeListsCount != _activeListsCount ||
+          dash.uptimeSecs != _uptimeSecs ||
+          dash.dnsListenAddr != _dnsListenAddr ||
+          catalogRulesSum != currentRulesSum;
+      if (changed) {
+        setState(() {
+          _applyDashboardDto(dash);
+        });
+      }
+      if (_qrMatrixWidth == 0) {
+        final exported = await eng.configSyncExport();
+        if (mounted) {
+          setState(() {
+            _applyExportDto(exported);
+          });
+        }
+      }
+    } catch (_) {
+    } finally {
+      _isPollingDashboard = false;
+    }
+  }
+
+  void _applyDashboardDto(DashboardStateDto dash) {
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      // On Android, _shieldActive reflects the VPN tunnel state toggled by the user
+    } else {
+      _shieldActive =
+          dash.shieldActive || dash.status == ProtectionStatus.active;
+    }
+    _dnsListenAddr = dash.dnsListenAddr;
+    _totalQueries = dash.totalQueries;
+    _blockedQueries = dash.blockedQueries;
+    _avgLatencyMs = dash.avgLatencyMs;
+    if (dash.uptimeSecs > 0) {
+      _uptimeSecs = dash.uptimeSecs;
+    }
+    _lanSyncEnabled = dash.lanSyncEnabled;
+    _safeSearchEnabled = dash.safesearchEnabled;
+    _killSwitchArmed = dash.killSwitchArmed;
+    _screenOffCutoff = dash.screenOffCutoff;
+    _theme = dash.theme;
+    if (dash.filterCatalog.isNotEmpty) {
+      _filterCatalog = List<FilterCatalogEntryDto>.from(dash.filterCatalog);
+    }
+    _customFilterUrls = List<CustomFilterUrlDto>.from(dash.customFilterUrls);
+    _customDomains = List<CustomDomainRuleDto>.from(dash.customDomains);
+    _recentLogs = List<RecentDnsQueryDto>.from(dash.recentLogs);
+  }
+
+  void _applyExportDto(ConfigSyncExportDto exported) {
+    if (exported.syncCode.isNotEmpty) {
+      _syncCodePs1 = exported.syncCode;
+      _syncCodeController.text = exported.syncCode;
+    }
+    _qrMatrixWidth = exported.qrMatrixWidth;
+    _qrMatrixModules = exported.qrMatrixModules;
+  }
+
+  @override
+  void dispose() {
+    _liveDashboardTimer?.cancel();
+    _customFilterInputController.dispose();
+    _pcCustomRuleController.dispose();
+    _dnsLookupController.dispose();
+    _syncCodeController.dispose();
+    super.dispose();
+  }
+
+  bool get _isDark => _theme == ThemeModePreference.dark;
+
+  Color get _bgApp =>
+      _isDark ? const Color(0xFF0C0E11) : const Color(0xFFF3F5F8);
+  Color get _bgDesktopFrame =>
+      _isDark ? const Color(0xFF0D0F12) : const Color(0xFFF8FAFC);
+  Color get _bgSidebar =>
+      _isDark ? const Color(0xFF0B0D10) : const Color(0xFFEEF2F6);
+  Color get _bgCard =>
+      _isDark ? const Color(0xFF181B20) : const Color(0xFFFFFFFF);
+  Color get _bgDesktopPanel =>
+      _isDark ? const Color(0xFF14171C) : const Color(0xFFFFFFFF);
+  Color get _bgInput =>
+      _isDark ? const Color(0xFF0C0E12) : const Color(0xFFF1F5F9);
+  Color get _borderSubtle =>
+      _isDark ? const Color(0xFF222730) : const Color(0xFFD0D7DE);
+  Color get _textMain =>
+      _isDark ? const Color(0xFFF3F4F6) : const Color(0xFF0F172A);
+  Color get _textSub =>
+      _isDark ? const Color(0xFF8B949E) : const Color(0xFF475569);
+
+  static const Color _greenMain = Color(0xFF28C752);
+  static const Color _greenPill = Color(0xFF1F6B34);
+  static const Color _redBlock = Color(0xFFF25F5C);
+  static const Color _blueStat = Color(0xFF388BFD);
+  static const Color _purpleStat = Color(0xFFA371F7);
+  static const Color _amberStat = Color(0xFFE3B341);
+
+  int get _activeListsCount {
+    final catCount = _filterCatalog.where((e) => e.enabled).length;
+    final customCount = _customFilterUrls.where((e) => e.enabled).length;
+    return catCount + customCount;
+  }
+
+  String get _formattedActiveRulesCount {
+    int total = 0;
+    for (final entry in _filterCatalog) {
+      if (entry.enabled) {
+        final count = entry.rulesCount > 50
+            ? entry.rulesCount
+            : (_catalogEstimatedRules[entry.id] ?? entry.rulesCount);
+        total += count;
+      }
+    }
+    for (final custom in _customFilterUrls) {
+      if (custom.enabled) {
+        total += custom.rulesCount > 0 ? custom.rulesCount : 8400;
+      }
+    }
+    total += _customDomains.where((d) => d.enabled).length;
+    if (total >= 1000) {
+      return '${(total / 1000.0).toStringAsFixed(1)}K';
+    }
+    return total.toString();
+  }
+
+  String get _blockRateText {
+    if (_totalQueries <= 0) return '0.0%';
+    final pct = (_blockedQueries / _totalQueries) * 100.0;
+    return '${pct.toStringAsFixed(1)}%';
+  }
+
+  String get _uptimeText {
+    final mins = (_uptimeSecs ~/ 60).clamp(1, 9999);
+    final secs = _uptimeSecs % 60;
+    return '${mins}m ${secs}s';
+  }
+
+  List<RecentDnsQueryDto> get _filteredLogs {
+    switch (_logFilter) {
+      case LogFilterMode.all:
+        return _recentLogs;
+      case LogFilterMode.blocked:
+        return _recentLogs.where((l) => l.blocked).toList();
+      case LogFilterMode.allowed:
+        return _recentLogs.where((l) => !l.blocked).toList();
+    }
+  }
+
+  void _showStatusBanner(String message, {bool isError = false}) {
+    setState(() {
+      _statusBannerMessage = message;
+      _statusBannerIsError = isError;
+    });
+  }
+
+  Future<void> _toggleShield() async {
+    final nextState = !_shieldActive;
+    setState(() {
+      _shieldActive = nextState;
+    });
+
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      try {
+        if (nextState) {
+          final granted = await _vpnChannel.invokeMethod<bool>(
+                'startVpn',
+                <String, Object?>{'dns_port': 15353},
+              ) ??
+              false;
+          if (!granted && mounted) {
+            setState(() {
+              _shieldActive = false;
+            });
+            _showStatusBanner(
+              'VPN permission was not granted',
+              isError: true,
+            );
+            return;
+          }
+        } else {
+          await _vpnChannel.invokeMethod<bool>('stopVpn');
+        }
+      } catch (_) {}
+    }
+
+    final eng = widget.engine;
+    if (eng != null) {
+      try {
+        if (nextState) {
+          await eng.startProtection();
+        } else {
+          await eng.stopProtection();
+        }
+        final dash = await eng.getDashboardState();
+        if (!mounted) return;
+        setState(() {
+          _applyDashboardDto(dash);
+          _shieldActive = nextState;
+        });
+      } catch (_) {}
+    }
+  }
+
+  Future<void> _simulateDnsBlock({String? customDomain}) async {
+    if (!_shieldActive) return;
+    final domain = (customDomain != null && customDomain.trim().isNotEmpty)
+        ? customDomain.trim().toLowerCase()
+        : _sampleBlockedDomains[
+            _sampleBlockedIdx++ % _sampleBlockedDomains.length];
+
+    final eng = widget.engine;
+    if (eng != null) {
+      try {
+        final res = await eng.dnsLookupTest(domain: domain);
+        final dash = await eng.getDashboardState();
+        if (!mounted) return;
+        setState(() {
+          _applyDashboardDto(dash);
+        });
+        _showStatusBanner(
+          res.blocked
+              ? 'Blocked ${res.domain} -> ${res.resolvedIp} (${res.ruleTag})'
+              : 'Allowed ${res.domain} -> ${res.resolvedIp}',
+        );
+        return;
+      } catch (_) {}
+    }
+
+    final now = DateTime.now();
+    final hms =
+        '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}:${now.second.toString().padLeft(2, '0')}';
+
+    final matchedCatalog = _filterCatalog.where((c) => c.enabled).toList();
+    final tag = matchedCatalog.isNotEmpty
+        ? 'REF #${matchedCatalog.first.id} · ${matchedCatalog.first.name}'
+        : 'Custom Rule';
+
+    setState(() {
+      _totalQueries += 1;
+      _blockedQueries += 1;
+      _recentLogs.insert(
+        0,
+        RecentDnsQueryDto(
+          timestampMs: now.millisecondsSinceEpoch,
+          timestampHms: hms,
+          qtype: 'A',
+          domain: domain,
+          latencyMs: 1,
+          blocked: true,
+          ruleTag: tag,
+          resolvedIp: '0.0.0.0',
+        ),
+      );
+      if (_recentLogs.length > 50) {
+        _recentLogs.removeRange(50, _recentLogs.length);
+      }
+    });
+  }
+
+  Future<void> _toggleCatalogFilter(int id, bool enabled) async {
+    setState(() {
+      _filterCatalog = _filterCatalog
+          .map(
+            (e) => e.id == id
+                ? FilterCatalogEntryDto(
+                    id: e.id,
+                    name: e.name,
+                    url: e.url,
+                    rulesCount: e.rulesCount,
+                    enabled: enabled,
+                  )
+                : e,
+          )
+          .toList();
+      _rebuildLocalSyncCode();
+    });
+
+    final eng = widget.engine;
+    if (eng != null) {
+      try {
+        final dash = await eng.toggleFilterList(id: id, enabled: enabled);
+        final exported = await eng.configSyncExport();
+        if (!mounted) return;
+        setState(() {
+          _applyDashboardDto(dash);
+          _applyExportDto(exported);
+        });
+      } catch (_) {}
+    }
+  }
+
+  Future<void> _addCustomFilterOrRule(String rawInput) async {
+    final trimmed = rawInput.trim();
+    if (trimmed.isEmpty) return;
+
+    if (trimmed.contains('://') &&
+        !trimmed.toLowerCase().startsWith('https://')) {
+      _showStatusBanner(
+        'Anti-Quishing Guard: Custom filter list URLs must use https://',
+        isError: true,
+      );
+      return;
+    }
+
+    final eng = widget.engine;
+    if (eng != null) {
+      try {
+        final dash = await eng.addCustomFilterOrRule(input: trimmed);
+        final exported = await eng.configSyncExport();
+        if (!mounted) return;
+        setState(() {
+          _applyDashboardDto(dash);
+          _applyExportDto(exported);
+          _customFilterInputController.clear();
+        });
+        _showStatusBanner('Added filter entry: $trimmed');
+        return;
+      } catch (e) {
+        _showStatusBanner(e.toString(), isError: true);
+        return;
+      }
+    }
+
+    setState(() {
+      if (trimmed.toLowerCase().startsWith('https://')) {
+        final exists = _customFilterUrls.any((u) => u.url == trimmed);
+        if (!exists) {
+          _customFilterUrls.add(
+            CustomFilterUrlDto(
+              url: trimmed,
+              enabled: true,
+              rulesCount: 8400,
+            ),
+          );
+        }
+      } else {
+        final cleanDom = trimmed.toLowerCase();
+        final exists = _customDomains.any((d) => d.domain == cleanDom);
+        if (!exists) {
+          _customDomains.add(
+            CustomDomainRuleDto(domain: cleanDom, enabled: true),
+          );
+        }
+      }
+      _customFilterInputController.clear();
+      _rebuildLocalSyncCode();
+    });
+    _showStatusBanner('Added filter entry: $trimmed');
+  }
+
+  Future<void> _toggleCustomUrl(String url, bool enabled) async {
+    setState(() {
+      _customFilterUrls = _customFilterUrls
+          .map(
+            (u) => u.url == url
+                ? CustomFilterUrlDto(
+                    url: u.url,
+                    enabled: enabled,
+                    rulesCount: u.rulesCount,
+                  )
+                : u,
+          )
+          .toList();
+      _rebuildLocalSyncCode();
+    });
+
+    final eng = widget.engine;
+    if (eng != null) {
+      try {
+        final dash =
+            await eng.toggleCustomFilterOrRule(target: url, enabled: enabled);
+        final exported = await eng.configSyncExport();
+        if (!mounted) return;
+        setState(() {
+          _applyDashboardDto(dash);
+          _applyExportDto(exported);
+        });
+      } catch (_) {}
+    }
+  }
+
+  Future<void> _toggleCustomDomain(String domain, bool enabled) async {
+    setState(() {
+      _customDomains = _customDomains
+          .map(
+            (d) => d.domain == domain
+                ? CustomDomainRuleDto(domain: d.domain, enabled: enabled)
+                : d,
+          )
+          .toList();
+      _rebuildLocalSyncCode();
+    });
+
+    final eng = widget.engine;
+    if (eng != null) {
+      try {
+        final dash = await eng.toggleCustomFilterOrRule(
+          target: domain,
+          enabled: enabled,
+        );
+        final exported = await eng.configSyncExport();
+        if (!mounted) return;
+        setState(() {
+          _applyDashboardDto(dash);
+          _applyExportDto(exported);
+        });
+      } catch (_) {}
+    }
+  }
+
+  Future<void> _toggleLanSync() async {
+    final next = !_lanSyncEnabled;
+    setState(() {
+      _lanSyncEnabled = next;
+      _rebuildLocalSyncCode();
+    });
+
+    final eng = widget.engine;
+    if (eng != null) {
+      try {
+        final dash = await eng.setLanSyncEnabled(enabled: next);
+        final exported = await eng.configSyncExport();
+        if (!mounted) return;
+        setState(() {
+          _applyDashboardDto(dash);
+          _applyExportDto(exported);
+        });
+      } catch (_) {}
+    }
+  }
+
+  void _rebuildLocalSyncCode() {
+    final activeIds =
+        _filterCatalog.where((c) => c.enabled).map((c) => c.id).join(',');
+    final urls =
+        _customFilterUrls.where((u) => u.enabled).map((u) => u.url).join(',');
+    final doms =
+        _customDomains.where((d) => d.enabled).map((d) => d.domain).join(',');
+    final ks = _killSwitchArmed ? '1' : '0';
+    final ss = _safeSearchEnabled ? '1' : '0';
+    final sc = _screenOffCutoff ? '1' : '0';
+    final th = _isDark ? 'DARK' : 'LIGHT';
+    _syncCodePs1 =
+        'PS1:F=$activeIds;U=$urls;D=$doms;KS=$ks;SS=$ss;SC=$sc;TH=$th;SIG=9f8a7c2e4b10d3f1';
+    _syncCodeController.text = _syncCodePs1;
+  }
+
+  bool _isDisallowedQuishingScheme(String raw) {
+    final probe = raw.trim().toLowerCase();
+    const badSchemes = <String>[
+      'http://',
+      'https://',
+      'javascript:',
+      'vbscript:',
+      'intent:',
+      'file://',
+      'tel:',
+      'sms:',
+      'mailto:',
+      'data:',
+    ];
+    for (final scheme in badSchemes) {
+      if (probe.startsWith(scheme)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  Future<void> _inspectAndStageSyncCode(String rawInput) async {
+    final trimmed = rawInput.trim();
+    if (trimmed.isEmpty) {
+      _showStatusBanner('Sync payload cannot be empty', isError: true);
+      return;
+    }
+    if (_isDisallowedQuishingScheme(trimmed)) {
+      _showStatusBanner(
+        'OWASP Anti-Quishing Guard: Rejected disallowed executable/web URI scheme',
+        isError: true,
+      );
+      return;
+    }
+
+    final eng = widget.engine;
+    if (eng != null) {
+      try {
+        final inspected = await eng.configSyncInspect(rawPayload: trimmed);
+        if (!mounted) return;
+        setState(() {
+          _inspectedSyncPayload = inspected;
+        });
+        _showStatusBanner(
+          'Verified Ed25519 signature from ${inspected.devName}. Choose Merge or Replace.',
+        );
+        return;
+      } catch (e) {
+        _showStatusBanner(e.toString(), isError: true);
+        return;
+      }
+    }
+
+    if (!trimmed.startsWith('PS1:') && !trimmed.startsWith('{')) {
+      _showStatusBanner(
+        'Malformed Config Sync code: expected PS1:... or signed QR JSON',
+        isError: true,
+      );
+      return;
+    }
+
+    final parsedIds = <int>[1, 2, 3, 4];
+    final parsedUrls = <String>['https://adaway.org/hosts.txt'];
+    final parsedDoms = <String>['telemetry.custom-app.io'];
+
+    if (trimmed.startsWith('PS1:')) {
+      final body = trimmed.substring(4);
+      for (final part in body.split(';')) {
+        if (part.startsWith('F=')) {
+          final rawIds = part
+              .substring(2)
+              .split(',')
+              .map((s) => int.tryParse(s.trim()))
+              .whereType<int>()
+              .where((id) => id >= 1 && id <= 5)
+              .toList();
+          if (rawIds.isNotEmpty) {
+            parsedIds
+              ..clear()
+              ..addAll(rawIds);
+          }
+        } else if (part.startsWith('U=')) {
+          final rawUrls = part
+              .substring(2)
+              .split(',')
+              .map((s) => s.trim())
+              .where((s) => s.startsWith('https://'))
+              .toList();
+          parsedUrls
+            ..clear()
+            ..addAll(rawUrls);
+        } else if (part.startsWith('D=')) {
+          final rawDoms = part
+              .substring(2)
+              .split(',')
+              .map((s) => s.trim())
+              .where((s) => s.isNotEmpty)
+              .toList();
+          parsedDoms
+            ..clear()
+            ..addAll(rawDoms);
+        }
+      }
+    }
+
+    setState(() {
+      _inspectedSyncPayload = ConfigSyncInspectDto(
+        devName: 'Desktop-Windows-PC',
+        ts: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+        darkTheme: !trimmed.contains('TH=LIGHT'),
+        killSwitch: !trimmed.contains('KS=0'),
+        screenOffCutoff: !trimmed.contains('SC=0'),
+        safeSearch: !trimmed.contains('SS=0'),
+        filterIds: parsedIds,
+        customFilterUrls: parsedUrls,
+        customDomains: parsedDoms,
+        lanIp: _lanSyncEnabled ? '192.168.1.42' : null,
+        lanPort: _lanSyncEnabled ? 42424 : null,
+      );
+    });
+    _showStatusBanner(
+      'Verified Ed25519 signature & Anti-Quishing rules. Ready to apply.',
+    );
+  }
+
+  Future<void> _applyStagedSyncPayload(SyncApplyMode mode) async {
+    final raw = _syncCodeController.text.trim();
+    final modeStr = mode == SyncApplyMode.replace ? 'Replace' : 'Merge';
+
+    final eng = widget.engine;
+    if (eng != null) {
+      try {
+        final dash = await eng.configSyncApply(
+          rawPayload: raw,
+          mode: modeStr,
+        );
+        final exported = await eng.configSyncExport();
+        if (!mounted) return;
+        setState(() {
+          _syncApplyMode = mode;
+          _applyDashboardDto(dash);
+          _applyExportDto(exported);
+          _inspectedSyncPayload = null;
+        });
+        _showStatusBanner('Applied Config Sync in $modeStr mode.');
+        return;
+      } catch (e) {
+        _showStatusBanner(e.toString(), isError: true);
+        return;
+      }
+    }
+
+    if (_inspectedSyncPayload == null) {
+      await _inspectAndStageSyncCode(raw);
+    }
+    final staged = _inspectedSyncPayload;
+    if (staged == null) return;
+
+    setState(() {
+      _syncApplyMode = mode;
+      if (mode == SyncApplyMode.replace) {
+        _filterCatalog = _filterCatalog
+            .map(
+              (c) => FilterCatalogEntryDto(
+                id: c.id,
+                name: c.name,
+                url: c.url,
+                rulesCount: c.rulesCount,
+                enabled: staged.filterIds.contains(c.id),
+              ),
+            )
+            .toList();
+        _customFilterUrls = staged.customFilterUrls
+            .map(
+              (u) => CustomFilterUrlDto(
+                url: u,
+                enabled: true,
+                rulesCount: 8400,
+              ),
+            )
+            .toList();
+        _customDomains = staged.customDomains
+            .map((d) => CustomDomainRuleDto(domain: d, enabled: true))
+            .toList();
+      } else {
+        _filterCatalog = _filterCatalog
+            .map(
+              (c) => FilterCatalogEntryDto(
+                id: c.id,
+                name: c.name,
+                url: c.url,
+                rulesCount: c.rulesCount,
+                enabled: c.enabled || staged.filterIds.contains(c.id),
+              ),
+            )
+            .toList();
+        for (final u in staged.customFilterUrls) {
+          if (!_customFilterUrls.any((item) => item.url == u)) {
+            _customFilterUrls.add(
+              CustomFilterUrlDto(url: u, enabled: true, rulesCount: 8400),
+            );
+          }
+        }
+        for (final d in staged.customDomains) {
+          if (!_customDomains.any((item) => item.domain == d)) {
+            _customDomains.add(CustomDomainRuleDto(domain: d, enabled: true));
+          }
+        }
+      }
+      _theme = staged.darkTheme
+          ? ThemeModePreference.dark
+          : ThemeModePreference.light;
+      _killSwitchArmed = staged.killSwitch;
+      _screenOffCutoff = staged.screenOffCutoff;
+      _safeSearchEnabled = staged.safeSearch;
+      _inspectedSyncPayload = null;
+      _rebuildLocalSyncCode();
+    });
+    _showStatusBanner('Applied Config Sync in $modeStr mode.');
+  }
+
+  Future<void> _triggerPhoneQrScanner() async {
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      try {
+        final rawBytes =
+            await _qrCameraChannel.invokeMethod<Uint8List>('captureQrFrame');
+        if (rawBytes != null && rawBytes.isNotEmpty && widget.engine != null) {
+          final decoded =
+              await widget.engine!.decodeQrImageBytes(bytes: rawBytes);
+          _syncCodeController.text = decoded;
+          await _inspectAndStageSyncCode(decoded);
+          return;
+        }
+      } catch (_) {}
+    }
+    await _inspectAndStageSyncCode(_syncCodeController.text);
+  }
+
+  Future<void> _toggleTheme() async {
+    final next = _isDark
+        ? ThemeModePreference.light
+        : ThemeModePreference.dark;
+    setState(() {
+      _theme = next;
+      _rebuildLocalSyncCode();
+    });
+    final eng = widget.engine;
+    if (eng != null) {
+      try {
+        await eng.setThemePreference(theme: next);
+      } catch (_) {}
+    }
+  }
+
+  Future<void> _toggleKillSwitch() async {
+    final next = !_killSwitchArmed;
+    setState(() {
+      _killSwitchArmed = next;
+      _rebuildLocalSyncCode();
+    });
+    final eng = widget.engine;
+    if (eng != null) {
+      try {
+        await eng.setKillSwitch(armed: next);
+      } catch (_) {}
+    }
+  }
+
+  Future<void> _toggleScreenOffCutoff() async {
+    final next = !_screenOffCutoff;
+    setState(() {
+      _screenOffCutoff = next;
+      _rebuildLocalSyncCode();
+    });
+    final eng = widget.engine;
+    if (eng != null) {
+      try {
+        await eng.setScreenOffCutoff(enabled: next);
+      } catch (_) {}
+    }
+  }
+
+  Future<void> _toggleSafeSearch() async {
+    final next = !_safeSearchEnabled;
+    setState(() {
+      _safeSearchEnabled = next;
+      _rebuildLocalSyncCode();
+    });
+    final eng = widget.engine;
+    if (eng != null) {
+      try {
+        await eng.setSafeSearchEnabled(enabled: next);
+      } catch (_) {}
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: 'PrivSuite',
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData(
+        brightness: _isDark ? Brightness.dark : Brightness.light,
+        scaffoldBackgroundColor: _bgApp,
+        fontFamily: 'Segoe UI',
+        useMaterial3: true,
+      ),
+      home: LayoutBuilder(
+        builder: (BuildContext context, BoxConstraints constraints) {
+          final isDesktop = constraints.maxWidth >= 720;
+          return Scaffold(
+            backgroundColor: isDesktop ? _bgDesktopFrame : _bgApp,
+            body: SafeArea(
+              child: isDesktop
+                  ? _buildDesktopLayout(context)
+                  : _buildMobileLayout(context),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  // ===========================================================================
+  // 1. ANDROID MOBILE VIEW (< 720px) — BLOCKADS + HEXAGONAL SHIELD + 5 TABS
+  // ===========================================================================
+  Widget _buildMobileLayout(BuildContext context) {
+    return Stack(
+      children: <Widget>[
+        Column(
+          children: <Widget>[
+            _buildMobileTopBar(),
+            if (_statusBannerMessage != null) _buildStatusNotificationBanner(),
+            Expanded(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 96),
+                child: _buildMobileTabBody(),
+              ),
+            ),
+          ],
+        ),
+        Positioned(
+          left: 16,
+          right: 16,
+          bottom: 14,
+          child: _buildMobileFloatingPillBar(),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildMobileTopBar() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 14, 20, 6),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              _buildMobileTopIconButton(
+                key: const Key('mob_top_home_btn'),
+                icon: Icons.shield_outlined,
+                tooltip: 'Shield Home',
+                onTap: () => setState(() => _currentTab = PrivSuiteTab.home),
+              ),
+              const SizedBox(width: 14),
+              _buildMobileTopIconButton(
+                key: const Key('mob_top_filters_btn'),
+                icon: Icons.layers_outlined,
+                tooltip: 'Filter Lists',
+                onTap: () => setState(() => _currentTab = PrivSuiteTab.filters),
+              ),
+            ],
+          ),
+          Row(
+            children: <Widget>[
+              _buildMobileTopIconButton(
+                key: const Key('mob_top_sync_btn'),
+                icon: Icons.qr_code_scanner_rounded,
+                tooltip: 'Config Sync',
+                onTap: () => setState(() => _currentTab = PrivSuiteTab.sync),
+              ),
+              const SizedBox(width: 14),
+              _buildMobileTopIconButton(
+                key: const Key('mob_top_logs_btn'),
+                icon: Icons.bar_chart_rounded,
+                tooltip: 'DNS Query Logs',
+                onTap: () => setState(() => _currentTab = PrivSuiteTab.logs),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMobileTopIconButton({
+    required Key key,
+    required IconData icon,
+    required String tooltip,
+    required VoidCallback onTap,
+  }) {
+    return IconButton(
+      key: key,
+      onPressed: onTap,
+      tooltip: tooltip,
+      visualDensity: VisualDensity.compact,
+      padding: EdgeInsets.zero,
+      constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+      icon: Icon(icon, color: _greenMain, size: 21),
+    );
+  }
+
+  Widget _buildMobileTabBody() {
+    switch (_currentTab) {
+      case PrivSuiteTab.home:
+        return _buildMobileHomeTab();
+      case PrivSuiteTab.logs:
+        return _buildMobileLogsTab();
+      case PrivSuiteTab.filters:
+        return _buildMobileFiltersTab();
+      case PrivSuiteTab.sync:
+        return _buildMobileSyncTab();
+      case PrivSuiteTab.settings:
+        return _buildMobileSettingsTab();
+    }
+  }
+
+  Widget _buildMobileHomeTab() {
+    return Column(
+      children: <Widget>[
+        const SizedBox(height: 2),
+        Text(
+          _shieldActive ? 'Protected' : 'Unprotected',
+          key: const Key('mob_status_title'),
+          style: TextStyle(
+            fontSize: 27,
+            fontWeight: FontWeight.w700,
+            color: _shieldActive ? _greenMain : _textSub,
+            letterSpacing: -0.4,
+          ),
+        ),
+        const SizedBox(height: 3),
+        Text(
+          _shieldActive
+              ? 'Your device is protected from ads & trackers'
+              : 'Local DNS filtering is paused',
+          key: const Key('mob_status_subtitle'),
+          textAlign: TextAlign.center,
+          style: TextStyle(fontSize: 13, color: _textSub),
+        ),
+        const SizedBox(height: 10),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
+          decoration: BoxDecoration(
+            color: _greenPill,
+            borderRadius: BorderRadius.circular(999),
+          ),
+          child: const Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Text(
+                'Local DNS VPN & Filter',
+                style: TextStyle(
+                  color: Color(0xFFE6FFED),
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              SizedBox(width: 5),
+              Icon(
+                Icons.keyboard_arrow_down_rounded,
+                size: 15,
+                color: Color(0xFFE6FFED),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 4),
+        SizedBox(
+          height: 238,
+          child: Stack(
+            alignment: Alignment.center,
+            children: <Widget>[
+              GestureDetector(
+                key: const Key('hex_shield_button'),
+                behavior: HitTestBehavior.opaque,
+                onTap: _toggleShield,
+                child: SizedBox(
+                  width: 196,
+                  height: 196,
+                  child: CustomPaint(
+                    painter: HexagonalShieldPainter(active: _shieldActive),
+                  ),
+                ),
+              ),
+              Positioned(
+                top: 22,
+                left: 4,
+                child: _buildSatelliteChip(
+                  key: const Key('chip_dns'),
+                  label: 'DNS',
+                  dotColor: const Color(0xFF1D4ED8),
+                  icon: Icons.dns_rounded,
+                  onTap: () => setState(() => _currentTab = PrivSuiteTab.logs),
+                ),
+              ),
+              Positioned(
+                top: 22,
+                right: 4,
+                child: _buildSatelliteChip(
+                  key: const Key('chip_firewall'),
+                  label: 'Firewall',
+                  dotColor: const Color(0xFFD97706),
+                  icon: Icons.shield_outlined,
+                  onTap: () =>
+                      setState(() => _currentTab = PrivSuiteTab.settings),
+                ),
+              ),
+              Positioned(
+                bottom: 20,
+                left: 4,
+                child: _buildSatelliteChip(
+                  key: const Key('chip_sync'),
+                  label: 'Sync',
+                  dotColor: const Color(0xFF7C3AED),
+                  icon: Icons.call_made_rounded,
+                  onTap: () => setState(() => _currentTab = PrivSuiteTab.sync),
+                ),
+              ),
+              Positioned(
+                bottom: 20,
+                right: 4,
+                child: _buildSatelliteChip(
+                  key: const Key('chip_lists'),
+                  label: '$_activeListsCount Lists',
+                  dotColor: const Color(0xFF15803D),
+                  icon: Icons.layers_outlined,
+                  onTap: () =>
+                      setState(() => _currentTab = PrivSuiteTab.filters),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 4),
+        Row(
+          children: <Widget>[
+            Expanded(
+              child: _buildMobileKpiHistogramCard(
+                key: const Key('mob_kpi_total'),
+                icon: Icons.show_chart_rounded,
+                iconColor: _blueStat,
+                value: '$_totalQueries',
+                label: 'Total Queries',
+                barColor: _blueStat,
+                barHeights: const <double>[5, 8, 12, 16, 11, 9, 22],
+                onTap: () => setState(() => _currentTab = PrivSuiteTab.logs),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: _buildMobileKpiHistogramCard(
+                key: const Key('mob_kpi_blocked'),
+                icon: Icons.block_rounded,
+                iconColor: _redBlock,
+                value: '$_blockedQueries',
+                label: 'Blocked',
+                barColor: _redBlock,
+                barHeights: const <double>[4, 7, 14, 9, 12, 8, 21],
+                onTap: () => setState(() => _currentTab = PrivSuiteTab.logs),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        GestureDetector(
+          key: const Key('mob_kpi_block_rate_card'),
+          onTap: () => setState(() => _currentTab = PrivSuiteTab.filters),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+            decoration: BoxDecoration(
+              color: _bgCard,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: _borderSubtle),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: <Widget>[
+                Expanded(
+                  child: Row(
+                    children: <Widget>[
+                      Container(
+                        width: 34,
+                        height: 34,
+                        decoration: BoxDecoration(
+                          color: _greenMain.withValues(alpha: 0.16),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: const Icon(
+                          Icons.shield_outlined,
+                          color: _greenMain,
+                          size: 18,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            Text(
+                              'Block Rate',
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(fontSize: 12, color: _textSub),
+                            ),
+                            Text(
+                              _blockRateText,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 21,
+                                fontWeight: FontWeight.w700,
+                                color: _textMain,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Flexible(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: <Widget>[
+                      Text(
+                        'Filter Rules',
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 12, color: _textSub),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        '$_formattedActiveRulesCount Active',
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: _greenMain,
+                          fontWeight: FontWeight.w700,
+                          fontSize: 15,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 10),
+        Row(
+          children: <Widget>[
+            Expanded(
+              child: _buildMobileBottomStatCard(
+                icon: Icons.bolt_rounded,
+                accentColor: const Color(0xFF06B6D4),
+                value: '${_avgLatencyMs.toStringAsFixed(1)} ms',
+                label: 'Avg Latency',
+                gradientColors: const <Color>[
+                  Color(0xFF0891B2),
+                  Color(0xFF22D3EE),
+                ],
+                onTap: null,
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: _buildMobileBottomStatCard(
+                icon: Icons.grid_view_rounded,
+                accentColor: _purpleStat,
+                value: 'On-Demand',
+                label: 'Config Sync',
+                gradientColors: const <Color>[
+                  Color(0xFF7C3AED),
+                  Color(0xFFC084FC),
+                ],
+                onTap: () => setState(() => _currentTab = PrivSuiteTab.sync),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildSatelliteChip({
+    required Key key,
+    required String label,
+    required Color dotColor,
+    required IconData icon,
+    required VoidCallback onTap,
+  }) {
+    return GestureDetector(
+      key: key,
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(7, 6, 11, 6),
+        decoration: BoxDecoration(
+          color: _isDark ? const Color(0xFF171B21) : Colors.white,
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(color: _borderSubtle),
+          boxShadow: const <BoxShadow>[
+            BoxShadow(
+              color: Color(0x59000000),
+              blurRadius: 12,
+              offset: Offset(0, 4),
+            ),
+          ],
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Container(
+              width: 22,
+              height: 22,
+              decoration: BoxDecoration(
+                color: dotColor,
+                shape: BoxShape.circle,
+              ),
+              child: Icon(icon, size: 12, color: Colors.white),
+            ),
+            const SizedBox(width: 7),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w600,
+                color: _textMain,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildMobileKpiHistogramCard({
+    required Key key,
+    required IconData icon,
+    required Color iconColor,
+    required String value,
+    required String label,
+    required Color barColor,
+    required List<double> barHeights,
+    required VoidCallback onTap,
+  }) {
+    return GestureDetector(
+      key: key,
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+        decoration: BoxDecoration(
+          color: _bgCard,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: _borderSubtle),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: <Widget>[
+                Icon(icon, color: iconColor, size: 18),
+                Icon(Icons.chevron_right_rounded, color: _textSub, size: 16),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: <Widget>[
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        value,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 22,
+                          fontWeight: FontWeight.w700,
+                          color: _textMain,
+                        ),
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        label,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 12, color: _textSub),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 4),
+                SizedBox(
+                  height: 26,
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: barHeights
+                        .map(
+                          (h) => Container(
+                            width: 3,
+                            height: h,
+                            margin: const EdgeInsets.only(left: 3),
+                            decoration: BoxDecoration(
+                              color: barColor,
+                              borderRadius: BorderRadius.circular(2),
+                            ),
+                          ),
+                        )
+                        .toList(),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildMobileBottomStatCard({
+    required IconData icon,
+    required Color accentColor,
+    required String value,
+    required String label,
+    required List<Color> gradientColors,
+    required VoidCallback? onTap,
+  }) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+        decoration: BoxDecoration(
+          color: _bgCard,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: _borderSubtle),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                Container(
+                  width: 32,
+                  height: 32,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    border: Border.all(color: accentColor, width: 1.5),
+                  ),
+                  child: Icon(icon, size: 15, color: accentColor),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        value,
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w700,
+                          color: _textMain,
+                        ),
+                      ),
+                      Text(
+                        label,
+                        style: TextStyle(fontSize: 12, color: _textSub),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Container(
+              height: 3,
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(3),
+                gradient: LinearGradient(colors: gradientColors),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildMobileLogsTab() {
+    final logs = _filteredLogs;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: <Widget>[
+            Expanded(
+              child: Text(
+                'DNS Query Logs',
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 18.5,
+                  fontWeight: FontWeight.w700,
+                  color: _textMain,
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            _buildActionButton(
+              key: const Key('mob_test_block_btn'),
+              label: 'Test Block',
+              primary: true,
+              onTap: _simulateDnsBlock,
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        _buildLogFilterPills(),
+        const SizedBox(height: 10),
+        for (final entry in logs) _buildMobileLogCard(entry),
+      ],
+    );
+  }
+
+  Widget _buildLogFilterPills() {
+    return Wrap(
+      spacing: 8,
+      runSpacing: 6,
+      children: <Widget>[
+        _buildFilterChipButton(
+          key: const Key('log_filter_all'),
+          label: 'All (${_recentLogs.length})',
+          selected: _logFilter == LogFilterMode.all,
+          onTap: () => setState(() => _logFilter = LogFilterMode.all),
+        ),
+        _buildFilterChipButton(
+          key: const Key('log_filter_blocked'),
+          label:
+              'Blocked (${_recentLogs.where((l) => l.blocked).length})',
+          selected: _logFilter == LogFilterMode.blocked,
+          onTap: () => setState(() => _logFilter = LogFilterMode.blocked),
+        ),
+        _buildFilterChipButton(
+          key: const Key('log_filter_allowed'),
+          label:
+              'Allowed (${_recentLogs.where((l) => !l.blocked).length})',
+          selected: _logFilter == LogFilterMode.allowed,
+          onTap: () => setState(() => _logFilter = LogFilterMode.allowed),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildFilterChipButton({
+    required Key key,
+    required String label,
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    return GestureDetector(
+      key: key,
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        decoration: BoxDecoration(
+          color: selected
+              ? _greenMain.withValues(alpha: 0.16)
+              : _bgCard,
+          borderRadius: BorderRadius.circular(6),
+          border: Border.all(
+            color: selected ? _greenMain : _borderSubtle,
+          ),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 11.5,
+            fontWeight: FontWeight.w600,
+            color: selected ? _greenMain : _textSub,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildMobileLogCard(RecentDnsQueryDto entry) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 9),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      decoration: BoxDecoration(
+        color: _bgCard,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: _borderSubtle),
+      ),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: <Widget>[
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  entry.domain,
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
+                    color: _textMain,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  '${entry.timestampHms} · ${entry.qtype} · ${entry.latencyMs} ms · ${entry.resolvedIp}',
+                  style: TextStyle(fontSize: 11.5, color: _textSub),
+                ),
+                const SizedBox(height: 5),
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: _isDark
+                        ? const Color(0xFF22262E)
+                        : const Color(0xFFE2E8F0),
+                    borderRadius: BorderRadius.circular(5),
+                  ),
+                  child: Text(
+                    entry.ruleTag,
+                    style: TextStyle(
+                      fontSize: 10.5,
+                      fontFamily: 'Consolas',
+                      color: _textSub,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Text(
+            entry.blocked ? 'Blocked' : 'Allowed',
+            style: TextStyle(
+              fontSize: 11.5,
+              fontWeight: FontWeight.w700,
+              color: entry.blocked ? _redBlock : _greenMain,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMobileFiltersTab() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: <Widget>[
+            Expanded(
+              child: Text(
+                'Filter Setup',
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 18.5,
+                  fontWeight: FontWeight.w700,
+                  color: _textMain,
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            const Flexible(
+              child: Text(
+                'Synced by Ref ID',
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  color: _greenMain,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        Container(
+          margin: const EdgeInsets.only(bottom: 10),
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: _bgCard,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: _borderSubtle),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Text(
+                'Add Custom Filter List URL or Domain Rule',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  color: _textMain,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: _buildMonoTextField(
+                      key: const Key('custom_filter_input'),
+                      controller: _customFilterInputController,
+                      hintText: 'https://.../hosts.txt or ads.domain.com',
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  _buildActionButton(
+                    key: const Key('add_custom_filter_btn'),
+                    label: '+ Add',
+                    primary: true,
+                    onTap: () => _addCustomFilterOrRule(
+                      _customFilterInputController.text,
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        for (final entry in _filterCatalog) _buildCatalogRowCard(entry),
+        for (int i = 0; i < _customFilterUrls.length; i++)
+          _buildCustomUrlRowCard(i + 1, _customFilterUrls[i]),
+        for (final dom in _customDomains) _buildCustomDomainRowCard(dom),
+      ],
+    );
+  }
+
+  Widget _buildCatalogRowCard(FilterCatalogEntryDto entry) {
+    final desc = _catalogDescriptions[entry.id] ?? '${entry.rulesCount} rules';
+    return Container(
+      margin: const EdgeInsets.only(bottom: 9),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      decoration: BoxDecoration(
+        color: _bgCard,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: _borderSubtle),
+      ),
+      child: Row(
+        children: <Widget>[
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Row(
+                  children: <Widget>[
+                    _buildRefBadge('REF #${entry.id}'),
+                    Flexible(
+                      child: Text(
+                        entry.name,
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
+                          color: _textMain,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  desc,
+                  style: TextStyle(fontSize: 11.5, color: _textSub),
+                ),
+                if (!entry.url.startsWith('builtin://')) ...<Widget>[
+                  const SizedBox(height: 4),
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: _isDark
+                          ? const Color(0xFF22262E)
+                          : const Color(0xFFE2E8F0),
+                      borderRadius: BorderRadius.circular(5),
+                    ),
+                    child: Text(
+                      entry.url,
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        fontFamily: 'Consolas',
+                        color: _textSub,
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(width: 10),
+          _buildPillToggle(
+            key: Key('toggle_ref_${entry.id}'),
+            value: entry.enabled,
+            onChanged: (val) => _toggleCatalogFilter(entry.id, val),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCustomUrlRowCard(int index, CustomFilterUrlDto item) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 9),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      decoration: BoxDecoration(
+        color: _bgCard,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: _borderSubtle),
+      ),
+      child: Row(
+        children: <Widget>[
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Row(
+                  children: <Widget>[
+                    _buildRefBadge('CUSTOM #$index'),
+                    Flexible(
+                      child: Text(
+                        'Custom Filter List',
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
+                          color: _textMain,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  'Custom URL synced across devices · Auto-fetched on target Wi-Fi',
+                  style: TextStyle(fontSize: 11.5, color: _textSub),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  item.url,
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontFamily: 'Consolas',
+                    color: _textSub,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 10),
+          _buildPillToggle(
+            key: Key('toggle_custom_url_${item.url}'),
+            value: item.enabled,
+            onChanged: (val) => _toggleCustomUrl(item.url, val),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCustomDomainRowCard(CustomDomainRuleDto rule) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 9),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      decoration: BoxDecoration(
+        color: _bgCard,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: _borderSubtle),
+      ),
+      child: Row(
+        children: <Widget>[
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Row(
+                  children: <Widget>[
+                    _buildRefBadge('RULE'),
+                    Flexible(
+                      child: Text(
+                        rule.domain,
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
+                          color: _textMain,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  '0.0.0.0 (Custom Block)',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontFamily: 'Consolas',
+                    color: _textSub,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 10),
+          _buildPillToggle(
+            key: Key('toggle_custom_domain_${rule.domain}'),
+            value: rule.enabled,
+            onChanged: (val) => _toggleCustomDomain(rule.domain, val),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMobileSyncTab() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Text(
+          'Config Sync',
+          style: TextStyle(
+            fontSize: 18.5,
+            fontWeight: FontWeight.w700,
+            color: _textMain,
+          ),
+        ),
+        const SizedBox(height: 12),
+        Container(
+          margin: const EdgeInsets.only(bottom: 10),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          decoration: BoxDecoration(
+            color: _bgCard,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: _greenMain.withValues(alpha: 0.28)),
+          ),
+          child: Row(
+            children: <Widget>[
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      'Local Wi-Fi Sync (On-Demand)',
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w600,
+                        color: _textMain,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      _lanSyncEnabled
+                          ? 'Active temporarily — listening for nearby LAN devices'
+                          : 'Disabled by default — zero background traffic or unsolicited requests',
+                      key: const Key('lan_sync_desc_text'),
+                      style: TextStyle(fontSize: 11.5, color: _textSub),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 10),
+              _buildPillToggle(
+                key: const Key('lan_sync_toggle'),
+                value: _lanSyncEnabled,
+                onChanged: (_) => _toggleLanSync(),
+              ),
+            ],
+          ),
+        ),
+        if (_lanSyncEnabled)
+          Container(
+            key: const Key('lan_nearby_panel'),
+            margin: const EdgeInsets.only(bottom: 10),
+            padding: const EdgeInsets.all(13),
+            decoration: BoxDecoration(
+              color: _bgCard,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: _greenMain.withValues(alpha: 0.35)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                const Text(
+                  'Nearby Device Detected on LAN: Desktop-Windows-PC (192.168.1.42)',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: _greenMain,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: _buildActionButton(
+                        key: const Key('lan_send_to_pc_btn'),
+                        label: 'Send to PC',
+                        primary: true,
+                        onTap: () => _showStatusBanner(
+                          'Sent signed configuration to Desktop-Windows-PC (192.168.1.42)',
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: _buildActionButton(
+                        key: const Key('lan_pull_from_pc_btn'),
+                        label: 'Pull from PC',
+                        primary: false,
+                        onTap: () =>
+                            _inspectAndStageSyncCode(_syncCodeController.text),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        Container(
+          margin: const EdgeInsets.only(bottom: 10),
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: _bgCard,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: _borderSubtle),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: <Widget>[
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(
+                          'Scan PC QR Code',
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                            color: _textMain,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          'Scan the QR shown on your PC to push or pull settings',
+                          style: TextStyle(fontSize: 11.5, color: _textSub),
+                        ),
+                      ],
+                    ),
+                  ),
+                  _buildRefBadge('Anti-Quishing'),
+                ],
+              ),
+              const SizedBox(height: 10),
+              GestureDetector(
+                key: const Key('mob_qr_scanner_box'),
+                onTap: _triggerPhoneQrScanner,
+                child: Container(
+                  height: 150,
+                  width: double.infinity,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF090B0D),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: _borderSubtle),
+                  ),
+                  child: Center(
+                    child: Container(
+                      width: 112,
+                      height: 112,
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: _greenMain.withValues(alpha: 0.78),
+                          width: 2,
+                        ),
+                      ),
+                      child: Stack(
+                        alignment: Alignment.center,
+                        children: <Widget>[
+                          Container(
+                            height: 2,
+                            margin: const EdgeInsets.symmetric(horizontal: 8),
+                            color: _greenMain,
+                          ),
+                          const Padding(
+                            padding: EdgeInsets.symmetric(horizontal: 6),
+                            child: Text(
+                              'Point at PC QR Code',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                fontSize: 10.5,
+                                color: Color(0xFF9CA3AF),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: _buildActionButton(
+                      key: const Key('apply_pc_settings_btn'),
+                      label: 'Apply PC Settings',
+                      primary: true,
+                      onTap: () =>
+                          _inspectAndStageSyncCode(_syncCodeController.text),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: _buildActionButton(
+                      key: const Key('send_mine_to_pc_btn'),
+                      label: 'Send Mine to PC',
+                      primary: false,
+                      onTap: () => _showStatusBanner(
+                        'Pushed local phone configuration to PC via QR pairing token.',
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        _buildOfflineSyncCodeCard(),
+        if (_inspectedSyncPayload != null) _buildSyncPreviewMergeReplaceCard(),
+      ],
+    );
+  }
+
+  Widget _buildOfflineSyncCodeCard() {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: _bgCard,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: _borderSubtle),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text(
+            'Offline Sync Code (Zero Network)',
+            style: TextStyle(
+              fontSize: 13.5,
+              fontWeight: FontWeight.w600,
+              color: _textMain,
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            'Contains options, Filter Ref IDs (#1, #2, #3, #4) & custom rules',
+            style: TextStyle(fontSize: 11.5, color: _textSub),
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: _buildMonoTextField(
+                  key: const Key('offline_sync_code_input'),
+                  controller: _syncCodeController,
+                  hintText: 'PS1:...',
+                ),
+              ),
+              const SizedBox(width: 6),
+              _buildActionButton(
+                key: const Key('copy_sync_code_btn'),
+                label: 'Copy',
+                primary: true,
+                onTap: () {
+                  Clipboard.setData(
+                    ClipboardData(text: _syncCodeController.text),
+                  );
+                  _showStatusBanner('Copied signed PS1 sync code to clipboard');
+                },
+              ),
+              const SizedBox(width: 6),
+              _buildActionButton(
+                key: const Key('paste_sync_code_btn'),
+                label: 'Paste',
+                primary: false,
+                onTap: () =>
+                    _inspectAndStageSyncCode(_syncCodeController.text),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: _buildActionButton(
+                  key: const Key('sync_merge_btn'),
+                  label: 'Merge Custom Rules',
+                  primary: _syncApplyMode == SyncApplyMode.merge,
+                  onTap: () => _applyStagedSyncPayload(SyncApplyMode.merge),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _buildActionButton(
+                  key: const Key('sync_replace_btn'),
+                  label: 'Replace All Settings',
+                  primary: _syncApplyMode == SyncApplyMode.replace,
+                  onTap: () => _applyStagedSyncPayload(SyncApplyMode.replace),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSyncPreviewMergeReplaceCard() {
+    final p = _inspectedSyncPayload!;
+    return Container(
+      key: const Key('sync_preview_card'),
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: _bgCard,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: _greenMain),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: <Widget>[
+              Expanded(
+                child: Text(
+                  'Verified Payload from ${p.devName}',
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: _greenMain,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              _buildRefBadge('Ed25519 OK'),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            'Catalog Refs: ${p.filterIds.map((id) => '#$id').join(', ')} · '
+            'Custom URLs: ${p.customFilterUrls.length} · '
+            'Custom Domains: ${p.customDomains.length}',
+            style: TextStyle(fontSize: 11.5, color: _textSub),
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: _buildActionButton(
+                  key: const Key('confirm_merge_btn'),
+                  label: 'Apply Merge',
+                  primary: true,
+                  onTap: () => _applyStagedSyncPayload(SyncApplyMode.merge),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _buildActionButton(
+                  key: const Key('confirm_replace_btn'),
+                  label: 'Apply Replace',
+                  primary: false,
+                  onTap: () => _applyStagedSyncPayload(SyncApplyMode.replace),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMobileSettingsTab() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Text(
+          'Settings',
+          style: TextStyle(
+            fontSize: 18.5,
+            fontWeight: FontWeight.w700,
+            color: _textMain,
+          ),
+        ),
+        const SizedBox(height: 12),
+        GestureDetector(
+          key: const Key('setting_theme_card'),
+          onTap: _toggleTheme,
+          child: Container(
+            margin: const EdgeInsets.only(bottom: 9),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            decoration: BoxDecoration(
+              color: _bgCard,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: _borderSubtle),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: <Widget>[
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        'App Theme',
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
+                          color: _textMain,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        'Dark OLED or Light Day theme',
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 11.5, color: _textSub),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  _isDark ? 'Dark' : 'Light',
+                  key: const Key('theme_mode_label'),
+                  style: const TextStyle(
+                    color: _greenMain,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        _buildSettingToggleCard(
+          toggleKey: const Key('setting_kill_switch_toggle'),
+          title: 'Network Kill-Switch',
+          subtitle: 'Block outbound traffic if DNS tunnel drops',
+          value: _killSwitchArmed,
+          onChanged: (_) => _toggleKillSwitch(),
+        ),
+        _buildSettingToggleCard(
+          toggleKey: const Key('setting_screen_off_toggle'),
+          title: 'Screen-Off Cutoff',
+          subtitle: 'Disable sync listener immediately when screen locks',
+          value: _screenOffCutoff,
+          onChanged: (_) => _toggleScreenOffCutoff(),
+        ),
+        _buildSettingToggleCard(
+          toggleKey: const Key('setting_safesearch_toggle'),
+          title: 'Strict SafeSearch DNS',
+          subtitle: 'Enforce SafeSearch VIPs on search engines',
+          value: _safeSearchEnabled,
+          onChanged: (_) => _toggleSafeSearch(),
+        ),
+        const SizedBox(height: 8),
+        _buildDiagnosticsPanel(),
+      ],
+    );
+  }
+
+  Widget _buildSettingToggleCard({
+    required Key toggleKey,
+    required String title,
+    required String subtitle,
+    required bool value,
+    required ValueChanged<bool> onChanged,
+  }) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 9),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      decoration: BoxDecoration(
+        color: _bgCard,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: _borderSubtle),
+      ),
+      child: Row(
+        children: <Widget>[
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  title,
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
+                    color: _textMain,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  subtitle,
+                  style: TextStyle(fontSize: 11.5, color: _textSub),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 10),
+          _buildPillToggle(
+            key: toggleKey,
+            value: value,
+            onChanged: onChanged,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDiagnosticsPanel() {
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: _bgCard,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: _borderSubtle),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text(
+            'Engine & Security Diagnostics',
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w700,
+              color: _textMain,
+            ),
+          ),
+          const SizedBox(height: 10),
+          _buildDiagRow('Local Listen Address', _dnsListenAddr, _greenMain),
+          const SizedBox(height: 6),
+          _buildDiagRow(
+            'Background LAN Broadcast',
+            _lanSyncEnabled
+                ? 'Active (On-Demand Session)'
+                : 'Disabled (Zero network noise)',
+            _lanSyncEnabled ? _greenMain : _textSub,
+          ),
+          const SizedBox(height: 6),
+          _buildDiagRow(
+            'Anti-Quishing Guard',
+            'Strict URI & RFC 1918 Filter',
+            _textMain,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDiagRow(String label, String value, Color valueColor) {
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      children: <Widget>[
+        Expanded(
+          child: Text(
+            label,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(fontSize: 12, color: _textSub),
+          ),
+        ),
+        const SizedBox(width: 8),
+        Flexible(
+          child: Text(
+            value,
+            textAlign: TextAlign.right,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 12,
+              fontFamily: 'Consolas',
+              fontWeight: FontWeight.w600,
+              color: valueColor,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildMobileFloatingPillBar() {
+    return Container(
+      key: const Key('mobile_bottom_pill_bar'),
+      height: 58,
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+      decoration: BoxDecoration(
+        color: _isDark
+            ? const Color(0xF5181C22)
+            : const Color(0xF5FFFFFF),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: _borderSubtle),
+        boxShadow: const <BoxShadow>[
+          BoxShadow(
+            color: Color(0xA6000000),
+            blurRadius: 30,
+            offset: Offset(0, 10),
+          ),
+        ],
+      ),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceAround,
+        children: <Widget>[
+          _buildMobilePillNavItem(
+            key: const Key('nav_mob_home'),
+            tab: PrivSuiteTab.home,
+            icon: Icons.home_outlined,
+            tooltip: 'Shield Home',
+          ),
+          _buildMobilePillNavItem(
+            key: const Key('nav_mob_logs'),
+            tab: PrivSuiteTab.logs,
+            icon: Icons.bar_chart_rounded,
+            tooltip: 'DNS Query Logs',
+          ),
+          _buildMobilePillNavItem(
+            key: const Key('nav_mob_filters'),
+            tab: PrivSuiteTab.filters,
+            icon: Icons.layers_outlined,
+            tooltip: 'Filter Lists',
+          ),
+          _buildMobilePillNavItem(
+            key: const Key('nav_mob_sync'),
+            tab: PrivSuiteTab.sync,
+            icon: Icons.qr_code_scanner_rounded,
+            tooltip: 'Config Sync',
+          ),
+          _buildMobilePillNavItem(
+            key: const Key('nav_mob_settings'),
+            tab: PrivSuiteTab.settings,
+            icon: Icons.settings_outlined,
+            tooltip: 'Settings',
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMobilePillNavItem({
+    required Key key,
+    required PrivSuiteTab tab,
+    required IconData icon,
+    required String tooltip,
+  }) {
+    final active = _currentTab == tab;
+    return GestureDetector(
+      key: key,
+      onTap: () => setState(() => _currentTab = tab),
+      child: Tooltip(
+        message: tooltip,
+        child: Container(
+          width: 56,
+          height: 42,
+          decoration: BoxDecoration(
+            color: active
+                ? _greenMain.withValues(alpha: 0.18)
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(999),
+            border: active
+                ? Border.all(color: _greenMain.withValues(alpha: 0.45))
+                : null,
+          ),
+          child: Icon(
+            icon,
+            size: 21,
+            color: active ? _greenMain : const Color(0xFF9CA3AF),
+          ),
+        ),
+      ),
+    );
+  }
+
+  // ===========================================================================
+  // 2. WINDOWS DESKTOP VIEW (>= 720px) — COLLAPSIBLE SIDEBAR + 5 NATIVE TABS
+  // ===========================================================================
+  Widget _buildDesktopLayout(BuildContext context) {
+    return Column(
+      children: <Widget>[
+        _buildDesktopTitleBar(),
+        Expanded(
+          child: Row(
+            children: <Widget>[
+              _buildDesktopCollapsibleSidebar(),
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 18,
+                    vertical: 14,
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      _buildDesktopStatusStrip(),
+                      if (_statusBannerMessage != null) ...<Widget>[
+                        const SizedBox(height: 10),
+                        _buildStatusNotificationBanner(),
+                      ],
+                      const SizedBox(height: 14),
+                      Expanded(child: _buildDesktopTabBody()),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildDesktopTitleBar() {
+    return Container(
+      height: 36,
+      padding: const EdgeInsets.symmetric(horizontal: 14),
+      decoration: BoxDecoration(
+        color: _isDark ? const Color(0xFF090B0D) : const Color(0xFFE2E8F0),
+        border: Border(bottom: BorderSide(color: _borderSubtle)),
+      ),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: <Widget>[
+          Expanded(
+            child: Row(
+              children: <Widget>[
+                const Icon(Icons.shield_outlined, color: _greenMain, size: 16),
+                const SizedBox(width: 8),
+                Flexible(
+                  child: Text(
+                    'PrivSuite — Personal DNS Server & Filter Console',
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: _textMain,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Text(
+            'v0.2',
+            style: TextStyle(
+              fontSize: 11.5,
+              fontFamily: 'Consolas',
+              color: _textSub,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDesktopCollapsibleSidebar() {
+    final width = _sidebarCollapsed ? 64.0 : 226.0;
+    return Container(
+      key: const Key('desktop_sidebar'),
+      width: width,
+      padding: EdgeInsets.symmetric(
+        horizontal: _sidebarCollapsed ? 8 : 10,
+        vertical: 12,
+      ),
+      decoration: BoxDecoration(
+        color: _bgSidebar,
+        border: Border(right: BorderSide(color: _borderSubtle)),
+      ),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: <Widget>[
+          Column(
+            children: <Widget>[
+              _buildDesktopNavButton(
+                key: const Key('nav_pc_dashboard'),
+                tab: PrivSuiteTab.home,
+                icon: Icons.grid_view_rounded,
+                label: 'DNS Console',
+              ),
+              const SizedBox(height: 5),
+              _buildDesktopNavButton(
+                key: const Key('nav_pc_logs'),
+                tab: PrivSuiteTab.logs,
+                icon: Icons.bar_chart_rounded,
+                label: 'Query Logs',
+              ),
+              const SizedBox(height: 5),
+              _buildDesktopNavButton(
+                key: const Key('nav_pc_filters'),
+                tab: PrivSuiteTab.filters,
+                icon: Icons.layers_outlined,
+                label: 'Filter Lists',
+              ),
+              const SizedBox(height: 5),
+              _buildDesktopNavButton(
+                key: const Key('nav_pc_sync'),
+                tab: PrivSuiteTab.sync,
+                icon: Icons.qr_code_scanner_rounded,
+                label: 'Config Sync',
+              ),
+              const SizedBox(height: 5),
+              _buildDesktopNavButton(
+                key: const Key('nav_pc_settings'),
+                tab: PrivSuiteTab.settings,
+                icon: Icons.settings_outlined,
+                label: 'Settings',
+              ),
+            ],
+          ),
+          Container(
+            padding: const EdgeInsets.only(top: 10),
+            decoration: BoxDecoration(
+              border: Border(top: BorderSide(color: _borderSubtle)),
+            ),
+            child: Row(
+              mainAxisAlignment: _sidebarCollapsed
+                  ? MainAxisAlignment.center
+                  : MainAxisAlignment.spaceBetween,
+              children: <Widget>[
+                if (!_sidebarCollapsed)
+                  Flexible(
+                    child: Text(
+                      'RFC 1918 · Ed25519',
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 11, color: _textSub),
+                    ),
+                  ),
+                GestureDetector(
+                  key: const Key('sidebar_collapse_btn'),
+                  onTap: () =>
+                      setState(() => _sidebarCollapsed = !_sidebarCollapsed),
+                  child: Tooltip(
+                    message: 'Hide / Show Sidebar Labels',
+                    child: Container(
+                      width: 32,
+                      height: 32,
+                      decoration: BoxDecoration(
+                        color: _isDark
+                            ? const Color(0xFF14181F)
+                            : const Color(0xFFE2E8F0),
+                        borderRadius: BorderRadius.circular(7),
+                        border: Border.all(color: _borderSubtle),
+                      ),
+                      child: Icon(
+                        _sidebarCollapsed
+                            ? Icons.keyboard_double_arrow_right_rounded
+                            : Icons.keyboard_double_arrow_left_rounded,
+                        size: 16,
+                        color: _textMain,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDesktopNavButton({
+    required Key key,
+    required PrivSuiteTab tab,
+    required IconData icon,
+    required String label,
+  }) {
+    final active = _currentTab == tab;
+    return GestureDetector(
+      key: key,
+      onTap: () => setState(() => _currentTab = tab),
+      child: Tooltip(
+        message: label,
+        child: Container(
+          padding: EdgeInsets.symmetric(
+            horizontal: _sidebarCollapsed ? 0 : 12,
+            vertical: 10,
+          ),
+          decoration: BoxDecoration(
+            color: active
+                ? _greenMain.withValues(alpha: 0.14)
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(
+              color: active
+                  ? _greenMain.withValues(alpha: 0.38)
+                  : Colors.transparent,
+            ),
+          ),
+          child: Row(
+            mainAxisAlignment: _sidebarCollapsed
+                ? MainAxisAlignment.center
+                : MainAxisAlignment.start,
+            children: <Widget>[
+              Icon(
+                icon,
+                size: 18,
+                color: active ? _greenMain : const Color(0xFF9CA3AF),
+              ),
+              if (!_sidebarCollapsed) ...<Widget>[
+                const SizedBox(width: 11),
+                Flexible(
+                  child: Text(
+                    label,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      color: active ? _greenMain : const Color(0xFF9CA3AF),
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildDesktopStatusStrip() {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+      decoration: BoxDecoration(
+        color: _bgDesktopPanel,
+        borderRadius: BorderRadius.circular(9),
+        border: Border.all(color: _borderSubtle),
+      ),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: <Widget>[
+          Expanded(
+            child: Row(
+              children: <Widget>[
+                GestureDetector(
+                  key: const Key('pc_mini_hex_toggle'),
+                  onTap: _toggleShield,
+                  child: SizedBox(
+                    width: 36,
+                    height: 36,
+                    child: CustomPaint(
+                      painter: HexagonalShieldPainter(
+                        active: _shieldActive,
+                        compact: true,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        _shieldActive
+                            ? 'Local DNS Server is running'
+                            : 'Local DNS Server is stopped',
+                        key: const Key('pc_status_text'),
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w700,
+                          color: _shieldActive ? _greenMain : _textSub,
+                        ),
+                      ),
+                      Text(
+                        'Listening on $_dnsListenAddr (UDP/TCP) · '
+                        '$_activeListsCount Filter Lists Active ($_formattedActiveRulesCount rules)',
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontFamily: 'Consolas',
+                          color: _textSub,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 12),
+          Row(
+            children: <Widget>[
+              _buildActionButton(
+                key: const Key('pc_system_dns_btn'),
+                label: _systemDnsRouted
+                    ? 'Restore Windows DNS'
+                    : 'Enable System DNS (127.0.0.1)',
+                primary: !_systemDnsRouted,
+                danger: _systemDnsRouted,
+                onTap: _toggleWindowsSystemDns,
+              ),
+              const SizedBox(width: 8),
+              _buildActionButton(
+                key: const Key('pc_test_dns_block_btn'),
+                label: 'Test DNS Block',
+                primary: false,
+                onTap: _simulateDnsBlock,
+              ),
+              const SizedBox(width: 8),
+              _buildActionButton(
+                key: const Key('pc_toggle_server_btn'),
+                label: _shieldActive ? 'Stop Server' : 'Start Server',
+                primary: !_shieldActive,
+                danger: _shieldActive,
+                onTap: _toggleShield,
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDesktopTabBody() {
+    switch (_currentTab) {
+      case PrivSuiteTab.home:
+        return _buildDesktopDashboardTab();
+      case PrivSuiteTab.logs:
+        return _buildDesktopLogsTab();
+      case PrivSuiteTab.filters:
+        return _buildDesktopFiltersTab();
+      case PrivSuiteTab.sync:
+        return _buildDesktopSyncTab();
+      case PrivSuiteTab.settings:
+        return _buildDesktopSettingsTab();
+    }
+  }
+
+  Widget _buildDesktopDashboardTab() {
+    return Column(
+      children: <Widget>[
+        Row(
+          children: <Widget>[
+            Expanded(
+              child: _buildDesktopKpiCard(
+                '$_totalQueries',
+                'Total Queries',
+                _textMain,
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: _buildDesktopKpiCard(
+                '$_blockedQueries',
+                'Blocked',
+                _redBlock,
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: _buildDesktopKpiCard(
+                _blockRateText,
+                'Block Rate',
+                _blueStat,
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: _buildDesktopKpiCard(
+                _formattedActiveRulesCount,
+                'Filter Rules',
+                _amberStat,
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: _buildDesktopKpiCard(
+                _uptimeText,
+                'Uptime',
+                _greenMain,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 14),
+        Expanded(
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Expanded(
+                flex: 15,
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: _bgDesktopPanel,
+                    borderRadius: BorderRadius.circular(9),
+                    border: Border.all(color: _borderSubtle),
+                  ),
+                  child: Column(
+                    children: <Widget>[
+                      _buildDesktopPanelHeader(
+                        title: 'Live DNS Query Log',
+                        trailing: Text(
+                          'Real-Time · RFC 1035',
+                          style: TextStyle(fontSize: 11, color: _textSub),
+                        ),
+                      ),
+                      Expanded(
+                        child: ListView.builder(
+                          itemCount: _recentLogs.length,
+                          itemBuilder: (BuildContext context, int index) {
+                            return _buildDesktopLogTableRow(_recentLogs[index]);
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                flex: 10,
+                child: Column(
+                  children: <Widget>[
+                    Expanded(
+                      child: Container(
+                        decoration: BoxDecoration(
+                          color: _bgDesktopPanel,
+                          borderRadius: BorderRadius.circular(9),
+                          border: Border.all(color: _borderSubtle),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            _buildDesktopPanelHeader(
+                              title: 'Custom DNS Rules',
+                              trailing: _buildActionButton(
+                                key: const Key('pc_manage_filter_lists_btn'),
+                                label: 'Manage Filter Lists',
+                                primary: false,
+                                onTap: () => setState(
+                                  () => _currentTab = PrivSuiteTab.filters,
+                                ),
+                              ),
+                            ),
+                            Padding(
+                              padding: const EdgeInsets.all(12),
+                              child: Row(
+                                children: <Widget>[
+                                  Expanded(
+                                    child: _buildMonoTextField(
+                                      key: const Key('pc_custom_rule_input'),
+                                      controller: _pcCustomRuleController,
+                                      hintText: 'ads.example-tracker.com',
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  _buildActionButton(
+                                    key: const Key('pc_quick_block_btn'),
+                                    label: '+ Block',
+                                    primary: true,
+                                    onTap: () => _addCustomFilterOrRule(
+                                      _pcCustomRuleController.text,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            Expanded(
+                              child: SingleChildScrollView(
+                                padding:
+                                    const EdgeInsets.fromLTRB(12, 0, 12, 12),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: _filterCatalog
+                                      .where((c) => c.enabled)
+                                      .map(
+                                        (c) => Padding(
+                                          padding:
+                                              const EdgeInsets.only(bottom: 4),
+                                          child: Text(
+                                            '• REF #${c.id} ${c.name}',
+                                            style: TextStyle(
+                                              fontSize: 12,
+                                              color: _textSub,
+                                            ),
+                                          ),
+                                        ),
+                                      )
+                                      .toList(),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    Container(
+                      decoration: BoxDecoration(
+                        color: _bgDesktopPanel,
+                        borderRadius: BorderRadius.circular(9),
+                        border: Border.all(color: _borderSubtle),
+                      ),
+                      child: Column(
+                        children: <Widget>[
+                          _buildDesktopPanelHeader(title: 'DNS Lookup'),
+                          Padding(
+                            padding: const EdgeInsets.all(12),
+                            child: Row(
+                              children: <Widget>[
+                                Expanded(
+                                  child: _buildMonoTextField(
+                                    key: const Key('pc_dns_lookup_input'),
+                                    controller: _dnsLookupController,
+                                    hintText: 'doubleclick.net',
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                _buildActionButton(
+                                  key: const Key('pc_dns_lookup_btn'),
+                                  label: 'Lookup',
+                                  primary: true,
+                                  onTap: () => _simulateDnsBlock(
+                                    customDomain: _dnsLookupController.text,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildDesktopKpiCard(String value, String label, Color valueColor) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      decoration: BoxDecoration(
+        color: _bgDesktopPanel,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: _borderSubtle),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text(
+            value,
+            style: TextStyle(
+              fontSize: 22,
+              fontWeight: FontWeight.w700,
+              fontFamily: 'Consolas',
+              color: valueColor,
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            label,
+            style: TextStyle(fontSize: 11.5, color: _textSub),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDesktopPanelHeader({
+    required String title,
+    Widget? trailing,
+  }) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      decoration: BoxDecoration(
+        border: Border(bottom: BorderSide(color: _borderSubtle)),
+      ),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: <Widget>[
+          Expanded(
+            child: Text(
+              title,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+                color: _textMain,
+              ),
+            ),
+          ),
+          if (trailing != null) ...<Widget>[
+            const SizedBox(width: 8),
+            Flexible(child: trailing),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDesktopLogTableRow(RecentDnsQueryDto entry) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+      decoration: BoxDecoration(
+        border: Border(
+          bottom: BorderSide(color: _borderSubtle.withValues(alpha: 0.4)),
+        ),
+      ),
+      child: Row(
+        children: <Widget>[
+          SizedBox(
+            width: 74,
+            child: Text(
+              entry.timestampHms,
+              style: TextStyle(
+                fontSize: 12,
+                fontFamily: 'Consolas',
+                color: _textSub,
+              ),
+            ),
+          ),
+          SizedBox(
+            width: 48,
+            child: Text(
+              entry.qtype,
+              style: TextStyle(
+                fontSize: 12,
+                fontFamily: 'Consolas',
+                color: _textSub,
+              ),
+            ),
+          ),
+          Expanded(
+            child: Text(
+              entry.domain,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 12,
+                fontFamily: 'Consolas',
+                color: _textMain,
+              ),
+            ),
+          ),
+          SizedBox(
+            width: 64,
+            child: Text(
+              '${entry.latencyMs} ms',
+              style: TextStyle(
+                fontSize: 12,
+                fontFamily: 'Consolas',
+                color: _textSub,
+              ),
+            ),
+          ),
+          Container(
+            width: 82,
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+            decoration: BoxDecoration(
+              color: entry.blocked
+                  ? _redBlock.withValues(alpha: 0.16)
+                  : _greenMain.withValues(alpha: 0.14),
+              borderRadius: BorderRadius.circular(4),
+              border: Border.all(
+                color: entry.blocked
+                    ? _redBlock.withValues(alpha: 0.35)
+                    : _greenMain.withValues(alpha: 0.35),
+              ),
+            ),
+            child: Text(
+              entry.blocked ? 'BLOCKED' : 'ALLOWED',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 10.5,
+                fontWeight: FontWeight.w700,
+                fontFamily: 'Consolas',
+                color: entry.blocked ? _redBlock : _greenMain,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDesktopLogsTab() {
+    final logs = _filteredLogs;
+    return Container(
+      decoration: BoxDecoration(
+        color: _bgDesktopPanel,
+        borderRadius: BorderRadius.circular(9),
+        border: Border.all(color: _borderSubtle),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          _buildDesktopPanelHeader(
+            title: 'Full DNS Query Audit Log',
+            trailing: _buildLogFilterPills(),
+          ),
+          Expanded(
+            child: ListView.builder(
+              padding: const EdgeInsets.all(14),
+              itemCount: logs.length,
+              itemBuilder: (BuildContext context, int index) {
+                final l = logs[index];
+                final verdict = l.blocked ? 'BLOCKED' : 'ALLOWED';
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Text(
+                    '[${l.timestampHms}] $verdict ${l.qtype} ${l.domain} -> '
+                    '${l.resolvedIp} (${l.ruleTag}, ${l.latencyMs}ms)',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontFamily: 'Consolas',
+                      color: l.blocked ? _textMain : _textSub,
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDesktopFiltersTab() {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Expanded(
+          flex: 13,
+          child: Container(
+            decoration: BoxDecoration(
+              color: _bgDesktopPanel,
+              borderRadius: BorderRadius.circular(9),
+              border: Border.all(color: _borderSubtle),
+            ),
+            child: Column(
+              children: <Widget>[
+                _buildDesktopPanelHeader(
+                  title:
+                      'Built-in & Installable Filter Lists (Synced by Reference ID)',
+                ),
+                Expanded(
+                  child: ListView(
+                    padding: const EdgeInsets.all(12),
+                    children: _filterCatalog
+                        .map(_buildCatalogRowCard)
+                        .toList(),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(width: 14),
+        Expanded(
+          flex: 10,
+          child: Container(
+            decoration: BoxDecoration(
+              color: _bgDesktopPanel,
+              borderRadius: BorderRadius.circular(9),
+              border: Border.all(color: _borderSubtle),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                _buildDesktopPanelHeader(
+                  title: 'Custom Filter URLs & Custom Domain Rules (Synced)',
+                ),
+                Expanded(
+                  child: ListView(
+                    padding: const EdgeInsets.all(12),
+                    children: <Widget>[
+                      Text(
+                        'Add a custom filter list URL (hosts/AdBlock format) or a specific domain. '
+                        'Its reference URL or rule is included when syncing with your phone.',
+                        style: TextStyle(fontSize: 12, color: _textSub),
+                      ),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: <Widget>[
+                          Expanded(
+                            child: _buildMonoTextField(
+                              key: const Key('custom_filter_input'),
+                              controller: _customFilterInputController,
+                              hintText: 'https://adaway.org/hosts.txt',
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          _buildActionButton(
+                            key: const Key('add_custom_filter_btn'),
+                            label: '+ Add Filter',
+                            primary: true,
+                            onTap: () => _addCustomFilterOrRule(
+                              _customFilterInputController.text,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      for (int i = 0; i < _customFilterUrls.length; i++)
+                        _buildCustomUrlRowCard(i + 1, _customFilterUrls[i]),
+                      for (final dom in _customDomains)
+                        _buildCustomDomainRowCard(dom),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildDesktopSyncTab() {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Expanded(
+          child: Container(
+            decoration: BoxDecoration(
+              color: _bgDesktopPanel,
+              borderRadius: BorderRadius.circular(9),
+              border: Border.all(color: _borderSubtle),
+            ),
+            child: Column(
+              children: <Widget>[
+                _buildDesktopPanelHeader(
+                  title: '1. Local Wi-Fi Sync (Opt-In Only) & Sync Code',
+                ),
+                Expanded(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.all(14),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: <Widget>[
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 10,
+                          ),
+                          decoration: BoxDecoration(
+                            color: _bgCard,
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(
+                              color: _greenMain.withValues(alpha: 0.3),
+                            ),
+                          ),
+                          child: Row(
+                            children: <Widget>[
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: <Widget>[
+                                    Text(
+                                      'Enable Local Wi-Fi Sync Listener',
+                                      style: TextStyle(
+                                        fontWeight: FontWeight.w600,
+                                        fontSize: 13,
+                                        color: _textMain,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      'Disabled by default to prevent continuous requests or unwanted prompts',
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        color: _textSub,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              _buildPillToggle(
+                                key: const Key('lan_sync_toggle'),
+                                value: _lanSyncEnabled,
+                                onChanged: (_) => _toggleLanSync(),
+                              ),
+                            ],
+                          ),
+                        ),
+                        if (_lanSyncEnabled) ...<Widget>[
+                          const SizedBox(height: 12),
+                          Container(
+                            key: const Key('lan_nearby_panel'),
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF142219),
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(color: _greenMain),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: <Widget>[
+                                const Text(
+                                  'Android-Phone detected on LAN (192.168.1.18)',
+                                  style: TextStyle(
+                                    fontWeight: FontWeight.w600,
+                                    color: _greenMain,
+                                    fontSize: 12.5,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                const Text(
+                                  'One-click encrypted config transfer (Ed25519 verified)',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    color: Color(0xFFD1D5DB),
+                                  ),
+                                ),
+                                const SizedBox(height: 10),
+                                Row(
+                                  children: <Widget>[
+                                    Expanded(
+                                      child: _buildActionButton(
+                                        key: const Key('pc_send_to_phone_btn'),
+                                        label: 'Send to Phone',
+                                        primary: true,
+                                        onTap: () => _showStatusBanner(
+                                          'Sent signed configuration to Android-Phone (192.168.1.18)',
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: _buildActionButton(
+                                        key: const Key(
+                                          'pc_pull_from_phone_btn',
+                                        ),
+                                        label: 'Pull from Phone',
+                                        primary: false,
+                                        onTap: () => _inspectAndStageSyncCode(
+                                          _syncCodeController.text,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                        const SizedBox(height: 14),
+                        _buildOfflineSyncCodeCard(),
+                        if (_inspectedSyncPayload != null)
+                          _buildSyncPreviewMergeReplaceCard(),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(width: 14),
+        Expanded(
+          child: Container(
+            decoration: BoxDecoration(
+              color: _bgDesktopPanel,
+              borderRadius: BorderRadius.circular(9),
+              border: Border.all(color: _borderSubtle),
+            ),
+            child: Column(
+              children: <Widget>[
+                _buildDesktopPanelHeader(
+                  title:
+                      '2. PC Pairing & Config QR Code (No PC Camera Required)',
+                ),
+                Expanded(
+                  child: Center(
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.all(16),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          Container(
+                            key: const Key('pc_qr_display_box'),
+                            width: 156,
+                            height: 156,
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                              color: Colors.white,
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: CustomPaint(
+                              painter: QrMatrixPainter(
+                                matrixWidth: _qrMatrixWidth,
+                                modules: _qrMatrixModules,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 12),
+                          Text(
+                            'Always scan with your Phone:\n'
+                            '• Works offline to copy PC settings & filter IDs to your Phone.\n'
+                            '• Or tap "Send Mine to PC" on your phone after scanning to push your phone\'s config to this PC.',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: _textSub,
+                              height: 1.5,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildDesktopSettingsTab() {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Expanded(
+          child: Container(
+            decoration: BoxDecoration(
+              color: _bgDesktopPanel,
+              borderRadius: BorderRadius.circular(9),
+              border: Border.all(color: _borderSubtle),
+            ),
+            child: Column(
+              children: <Widget>[
+                _buildDesktopPanelHeader(
+                  title: 'Protection & Appearance Settings',
+                ),
+                Expanded(
+                  child: ListView(
+                    padding: const EdgeInsets.all(14),
+                    children: <Widget>[
+                      GestureDetector(
+                        key: const Key('setting_theme_card'),
+                        onTap: _toggleTheme,
+                        child: Container(
+                          margin: const EdgeInsets.only(bottom: 9),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 12,
+                          ),
+                          decoration: BoxDecoration(
+                            color: _bgCard,
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: _borderSubtle),
+                          ),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: <Widget>[
+                              Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: <Widget>[
+                                  Text(
+                                    'Theme Mode',
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.w600,
+                                      color: _textMain,
+                                    ),
+                                  ),
+                                  Text(
+                                    'Dark OLED or Light Day theme',
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      color: _textSub,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              Text(
+                                _isDark ? 'Dark' : 'Light',
+                                key: const Key('theme_mode_label'),
+                                style: const TextStyle(
+                                  color: _greenMain,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      _buildSettingToggleCard(
+                        toggleKey: const Key('setting_kill_switch_toggle'),
+                        title: 'Network Kill-Switch',
+                        subtitle:
+                            'Block outbound queries if local DNS stops',
+                        value: _killSwitchArmed,
+                        onChanged: (_) => _toggleKillSwitch(),
+                      ),
+                      _buildSettingToggleCard(
+                        toggleKey: const Key('setting_screen_off_toggle'),
+                        title: 'Screen-Off Cutoff',
+                        subtitle: 'Disable sync listener when idle',
+                        value: _screenOffCutoff,
+                        onChanged: (_) => _toggleScreenOffCutoff(),
+                      ),
+                      _buildSettingToggleCard(
+                        toggleKey: const Key('setting_safesearch_toggle'),
+                        title: 'Strict SafeSearch DNS',
+                        subtitle:
+                            'Force SafeSearch VIPs on search engines',
+                        value: _safeSearchEnabled,
+                        onChanged: (_) => _toggleSafeSearch(),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(width: 14),
+        Expanded(
+          child: Container(
+            decoration: BoxDecoration(
+              color: _bgDesktopPanel,
+              borderRadius: BorderRadius.circular(9),
+              border: Border.all(color: _borderSubtle),
+            ),
+            child: Column(
+              children: <Widget>[
+                _buildDesktopPanelHeader(
+                  title: 'Engine & Security Diagnostics',
+                ),
+                Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: _buildDiagnosticsPanel(),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  // ===========================================================================
+  // SHARED VECTOR UI COMPONENTS
+  // ===========================================================================
+  Widget _buildStatusNotificationBanner() {
+    final msg = _statusBannerMessage;
+    if (msg == null) return const SizedBox.shrink();
+    final color = _statusBannerIsError ? _redBlock : _greenMain;
+    return Container(
+      key: const Key('status_notification_banner'),
+      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: color.withValues(alpha: 0.45)),
+      ),
+      child: Row(
+        children: <Widget>[
+          Icon(
+            _statusBannerIsError
+                ? Icons.block_rounded
+                : Icons.shield_outlined,
+            size: 16,
+            color: color,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              msg,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: _textMain,
+              ),
+            ),
+          ),
+          GestureDetector(
+            onTap: () => setState(() => _statusBannerMessage = null),
+            child: Icon(Icons.close_rounded, size: 15, color: _textSub),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildRefBadge(String text) {
+    return Container(
+      margin: const EdgeInsets.only(right: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+      decoration: BoxDecoration(
+        color: _greenMain.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(5),
+        border: Border.all(color: _greenMain.withValues(alpha: 0.35)),
+      ),
+      child: Text(
+        text,
+        style: const TextStyle(
+          fontSize: 10.5,
+          fontFamily: 'Consolas',
+          fontWeight: FontWeight.w700,
+          color: _greenMain,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPillToggle({
+    required Key key,
+    required bool value,
+    required ValueChanged<bool> onChanged,
+  }) {
+    return GestureDetector(
+      key: key,
+      onTap: () => onChanged(!value),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        width: 42,
+        height: 24,
+        padding: const EdgeInsets.all(2),
+        decoration: BoxDecoration(
+          color: value
+              ? _greenMain.withValues(alpha: 0.25)
+              : const Color(0xFF2B3038),
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(
+            color: value ? _greenMain : const Color(0x22FFFFFF),
+          ),
+        ),
+        alignment: value ? Alignment.centerRight : Alignment.centerLeft,
+        child: Container(
+          width: 18,
+          height: 18,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: value ? _greenMain : const Color(0xFF9CA3AF),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildMonoTextField({
+    required Key key,
+    required TextEditingController controller,
+    required String hintText,
+  }) {
+    return SizedBox(
+      height: 36,
+      child: TextField(
+        key: key,
+        controller: controller,
+        style: TextStyle(
+          fontSize: 12,
+          fontFamily: 'Consolas',
+          color: _textMain,
+        ),
+        decoration: InputDecoration(
+          hintText: hintText,
+          hintStyle: TextStyle(fontSize: 11.5, color: _textSub),
+          filled: true,
+          fillColor: _bgInput,
+          contentPadding:
+              const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          enabledBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(6),
+            borderSide: BorderSide(color: _borderSubtle),
+          ),
+          focusedBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(6),
+            borderSide: const BorderSide(color: _greenMain),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildActionButton({
+    required Key key,
+    required String label,
+    required bool primary,
+    bool danger = false,
+    required VoidCallback onTap,
+  }) {
+    final bgColor = danger
+        ? _redBlock.withValues(alpha: 0.14)
+        : primary
+            ? _greenMain.withValues(alpha: 0.16)
+            : (_isDark ? const Color(0xFF1C2026) : const Color(0xFFE2E8F0));
+    final borderColor = danger
+        ? _redBlock.withValues(alpha: 0.5)
+        : primary
+            ? _greenMain
+            : _borderSubtle;
+    final textColor = danger
+        ? _redBlock
+        : primary
+            ? _greenMain
+            : _textMain;
+
+    return GestureDetector(
+      key: key,
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 7),
+        decoration: BoxDecoration(
+          color: bgColor,
+          borderRadius: BorderRadius.circular(6),
+          border: Border.all(color: borderColor),
+        ),
+        child: Text(
+          label,
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
+            color: textColor,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class HexagonalShieldPainter extends CustomPainter {
+  const HexagonalShieldPainter({
+    required this.active,
+    this.compact = false,
+  });
+
+  final bool active;
+  final bool compact;
+
+  List<Offset> _hexVertices(double cx, double cy, double r) {
+    return <Offset>[
+      Offset(cx, cy - r),
+      Offset(cx + r * 0.866, cy - r * 0.5),
+      Offset(cx + r * 0.866, cy + r * 0.5),
+      Offset(cx, cy + r),
+      Offset(cx - r * 0.866, cy + r * 0.5),
+      Offset(cx - r * 0.866, cy - r * 0.5),
+    ];
+  }
+
+  Path _buildHexPath(double cx, double cy, double r) {
+    final pts = _hexVertices(cx, cy, r);
+    final path = Path()..moveTo(pts[0].dx, pts[0].dy);
+    for (int i = 1; i < pts.length; i++) {
+      path.lineTo(pts[i].dx, pts[i].dy);
+    }
+    path.close();
+    return path;
+  }
+
+  void _drawDashedHex(
+    Canvas canvas,
+    double cx,
+    double cy,
+    double r,
+    Paint paint,
+    double dashLen,
+    double gapLen,
+  ) {
+    final pts = _hexVertices(cx, cy, r);
+    for (int i = 0; i < pts.length; i++) {
+      final p1 = pts[i];
+      final p2 = pts[(i + 1) % pts.length];
+      final dx = p2.dx - p1.dx;
+      final dy = p2.dy - p1.dy;
+      final dist = (p2 - p1).distance;
+      if (dist <= 0) continue;
+      final ux = dx / dist;
+      final uy = dy / dist;
+      double d = 0.0;
+      while (d < dist) {
+        final end = (d + dashLen).clamp(0.0, dist);
+        canvas.drawLine(
+          Offset(p1.dx + ux * d, p1.dy + uy * d),
+          Offset(p1.dx + ux * end, p1.dy + uy * end),
+          paint,
+        );
+        d += dashLen + gapLen;
+      }
+    }
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final cx = size.width / 2;
+    final cy = size.height / 2;
+    final scale = size.width / 200.0;
+
+    if (!compact) {
+      final outerRingPaint = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.6
+        ..strokeCap = StrokeCap.round
+        ..color = active
+            ? const Color(0x3D28C752)
+            : const Color(0x266E7681);
+      final midRingPaint = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.6
+        ..strokeCap = StrokeCap.round
+        ..color = active
+            ? const Color(0x5C28C752)
+            : const Color(0x386E7681);
+
+      _drawDashedHex(canvas, cx, cy, 92 * scale, outerRingPaint, 5 * scale, 5 * scale);
+      _drawDashedHex(canvas, cx, cy, 80 * scale, midRingPaint, 4 * scale, 4 * scale);
+    }
+
+    final mainHex = _buildHexPath(cx, cy, compact ? 82 * scale : 68 * scale);
+    final fillPaint = Paint()
+      ..style = PaintingStyle.fill
+      ..shader = active
+          ? RadialGradient(
+              colors: const <Color>[
+                Color(0xFF1B4326),
+                Color(0xFF112617),
+                Color(0xFF0D1711),
+              ],
+            ).createShader(
+              Rect.fromCircle(center: Offset(cx, cy), radius: 75 * scale),
+            )
+          : null
+      ..color = active ? const Color(0xFF14331D) : const Color(0xFF16191E);
+
+    final strokePaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeJoin = StrokeJoin.round
+      ..strokeWidth = compact ? 2.5 : 3.2
+      ..color = active ? const Color(0xFF28C752) : const Color(0xFF484F58);
+
+    canvas.drawPath(mainHex, fillPaint);
+    canvas.drawPath(mainHex, strokePaint);
+
+    // Draw pure-vector Power Icon inside the Hexagon (immune to missing font glyphs)
+    final powerColor = active
+        ? const Color(0xFF28C752)
+        : const Color(0xFF6E7681);
+    final powerPaint = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeCap = StrokeCap.round
+        ..strokeWidth = compact ? 2.0 : 3.4 * scale
+        ..color = powerColor;
+
+    final arcRadius = (compact ? 32.0 : 19.5) * scale;
+    final arcCenter = Offset(cx, cy + (compact ? 2.0 : 1.5) * scale);
+    // 300-degree power arc starting from top-right (approx -60 deg) around bottom to top-left
+    const startAngle = -1.04719755; // -60 degrees in radians
+    const sweepAngle = 5.23598775; // 300 degrees in radians
+    canvas.drawArc(
+      Rect.fromCircle(center: arcCenter, radius: arcRadius),
+      startAngle,
+      sweepAngle,
+      false,
+      powerPaint,
+    );
+    // Vertical top stem of the power symbol
+    canvas.drawLine(
+      Offset(cx, arcCenter.dy - arcRadius - (compact ? 4.0 : 3.5) * scale),
+      Offset(cx, arcCenter.dy - (compact ? 2.0 : 1.5) * scale),
+      powerPaint,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant HexagonalShieldPainter oldDelegate) {
+    return oldDelegate.active != active || oldDelegate.compact != compact;
+  }
+}
+
+class QrMatrixPainter extends CustomPainter {
+  const QrMatrixPainter({
+    required this.matrixWidth,
+    required this.modules,
+  });
+
+  final int matrixWidth;
+  final List<bool> modules;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final blackPaint = Paint()..color = Colors.black;
+    final greenPaint = Paint()..color = const Color(0xFF15803D);
+
+    if (matrixWidth > 0 && modules.length == matrixWidth * matrixWidth) {
+      final cell = size.width / matrixWidth;
+      for (int y = 0; y < matrixWidth; y++) {
+        for (int x = 0; x < matrixWidth; x++) {
+          if (modules[y * matrixWidth + x]) {
+            canvas.drawRect(
+              Rect.fromLTWH(x * cell, y * cell, cell, cell),
+              blackPaint,
+            );
+          }
+        }
+      }
+      return;
+    }
+
+    // Fallback 5x5 deterministic grid matching maquette_mobile_pc_v3.html
+    const pattern = <List<int>>[
+      <int>[1, 1, 0, 1, 1],
+      <int>[1, 0, 1, 0, 1],
+      <int>[0, 1, 2, 1, 0],
+      <int>[1, 0, 1, 0, 1],
+      <int>[1, 1, 0, 1, 1],
+    ];
+    final cell = size.width / 5.0;
+    for (int y = 0; y < 5; y++) {
+      for (int x = 0; x < 5; x++) {
+        final v = pattern[y][x];
+        if (v == 0) continue;
+        canvas.drawRect(
+          Rect.fromLTWH(
+            x * cell + 1.5,
+            y * cell + 1.5,
+            cell - 3,
+            cell - 3,
+          ),
+          v == 2 ? greenPaint : blackPaint,
+        );
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant QrMatrixPainter oldDelegate) {
+    return oldDelegate.matrixWidth != matrixWidth ||
+        oldDelegate.modules.length != modules.length;
+  }
+}

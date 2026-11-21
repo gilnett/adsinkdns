@@ -1,0 +1,270 @@
+package com.privsuite.app
+
+/**
+ * Pure-Kotlin Flutter platform channel contract and single-flight consent/camera
+ * state machines. Zero `android.*` imports so JVM unit tests execute directly.
+ */
+object ChannelContract {
+    const val VPN_CHANNEL = "com.privsuite.app/vpn"
+    const val METHOD_START_VPN = "startVpn"
+    const val METHOD_STOP_VPN = "stopVpn"
+    const val METHOD_IS_VPN_ACTIVE = "isVpnActive"
+
+    const val QR_CAMERA_CHANNEL = "com.privsuite.app/qr_camera"
+    const val QR_CAMERA_FRAMES_EVENT_CHANNEL = "com.privsuite.app/qr_camera/frames"
+    const val METHOD_IS_CAMERA_AVAILABLE = "isCameraAvailable"
+    const val METHOD_HAS_CAMERA_PERMISSION = "hasCameraPermission"
+    const val METHOD_REQUEST_CAMERA_PERMISSION = "requestCameraPermission"
+    const val METHOD_START_LIVE_SCAN = "startLiveScan"
+    const val METHOD_STOP_LIVE_SCAN = "stopLiveScan"
+    const val METHOD_CAPTURE_QR_FRAME = "captureQrFrame"
+
+    const val ARG_INTERVAL_MS = "intervalMs"
+    const val ARG_DNS_PORT = "dnsPort"
+
+    const val EVENT_KEY_EVENT = "event"
+    const val EVENT_FRAME = "frame"
+    const val EVENT_CANCELLED = "cancelled"
+    const val EVENT_ERROR = "error"
+    const val EVENT_KEY_BYTES = "bytes"
+    const val EVENT_KEY_WIDTH = "width"
+    const val EVENT_KEY_HEIGHT = "height"
+    const val EVENT_KEY_CODE = "code"
+    const val EVENT_KEY_MESSAGE = "message"
+
+    const val EXTRA_QR_MODE = "qr_mode"
+    const val EXTRA_INTERVAL_MS = "interval_ms"
+    const val MODE_LIVE = "live"
+    const val MODE_SINGLE = "single"
+
+    const val DEFAULT_FRAME_INTERVAL_MS = 350
+    const val MIN_FRAME_INTERVAL_MS = 150
+    const val MAX_FRAME_INTERVAL_MS = 2000
+
+    const val REQUEST_CODE_VPN_PREPARE = 4101
+    const val REQUEST_CODE_CAMERA_PERMISSION = 4102
+    const val REQUEST_CODE_QR_CAPTURE = 4103
+
+    fun clampFrameIntervalMs(requestedMs: Int?): Int {
+        return (requestedMs ?: DEFAULT_FRAME_INTERVAL_MS)
+            .coerceIn(MIN_FRAME_INTERVAL_MS, MAX_FRAME_INTERVAL_MS)
+    }
+
+    /**
+     * Single-flight state machine for `VpnService.prepare(...)` consent flow.
+     */
+    class VpnConsentCoordinator {
+        enum class StartAction {
+            ALREADY_ACTIVE,
+            LAUNCH_CONSENT_INTENT,
+            START_SERVICE_IMMEDIATELY,
+            REJECT_BUSY,
+        }
+
+        enum class ActivityResultDecision {
+            IGNORE_FOREIGN_REQUEST,
+            CONSENT_GRANTED_START_SERVICE,
+            CONSENT_DENIED,
+        }
+
+        var hasPendingRequest: Boolean = false
+            private set
+
+        @Synchronized
+        fun onStartRequested(
+            needsConsentDialog: Boolean,
+            isAlreadyActive: Boolean,
+        ): StartAction {
+            if (hasPendingRequest) {
+                return StartAction.REJECT_BUSY
+            }
+            if (isAlreadyActive) {
+                return StartAction.ALREADY_ACTIVE
+            }
+            return if (needsConsentDialog) {
+                hasPendingRequest = true
+                StartAction.LAUNCH_CONSENT_INTENT
+            } else {
+                StartAction.START_SERVICE_IMMEDIATELY
+            }
+        }
+
+        @Synchronized
+        fun onActivityResult(
+            requestCode: Int,
+            isResultOk: Boolean,
+        ): ActivityResultDecision {
+            if (requestCode != REQUEST_CODE_VPN_PREPARE || !hasPendingRequest) {
+                return ActivityResultDecision.IGNORE_FOREIGN_REQUEST
+            }
+            hasPendingRequest = false
+            return if (isResultOk) {
+                ActivityResultDecision.CONSENT_GRANTED_START_SERVICE
+            } else {
+                ActivityResultDecision.CONSENT_DENIED
+            }
+        }
+
+        @Synchronized
+        fun reset() {
+            hasPendingRequest = false
+        }
+    }
+
+    /**
+     * Single-flight state machine for camera permission, live scan, and single-shot QR capture.
+     */
+    class QrCameraCoordinator {
+        enum class PermissionAction {
+            ALREADY_GRANTED,
+            LAUNCH_PERMISSION_REQUEST,
+            REJECT_BUSY,
+        }
+
+        enum class PermissionResultDecision {
+            IGNORE_FOREIGN_REQUEST,
+            GRANTED,
+            DENIED,
+        }
+
+        enum class LiveScanAction {
+            LAUNCH_LIVE_SCAN,
+            REQUEST_PERMISSION_FIRST,
+            REJECT_CAMERA_UNAVAILABLE,
+            REJECT_BUSY,
+        }
+
+        enum class CaptureAction {
+            LAUNCH_CAPTURE,
+            REQUEST_PERMISSION_FIRST,
+            REJECT_CAMERA_UNAVAILABLE,
+            REJECT_BUSY,
+        }
+
+        enum class CaptureResultDecision {
+            IGNORE_FOREIGN_REQUEST,
+            DELIVER_BYTES,
+            CANCELLED,
+            EMPTY_BYTES,
+        }
+
+        var hasPendingPermission: Boolean = false
+            private set
+
+        var hasPendingCapture: Boolean = false
+            private set
+
+        var isLiveScanActive: Boolean = false
+            private set
+
+        @Synchronized
+        fun onPermissionRequested(isAlreadyGranted: Boolean): PermissionAction {
+            if (hasPendingPermission) {
+                return PermissionAction.REJECT_BUSY
+            }
+            if (isAlreadyGranted) {
+                return PermissionAction.ALREADY_GRANTED
+            }
+            hasPendingPermission = true
+            return PermissionAction.LAUNCH_PERMISSION_REQUEST
+        }
+
+        @Synchronized
+        fun onPermissionResult(
+            requestCode: Int,
+            granted: Boolean,
+        ): PermissionResultDecision {
+            if (requestCode != REQUEST_CODE_CAMERA_PERMISSION || !hasPendingPermission) {
+                return PermissionResultDecision.IGNORE_FOREIGN_REQUEST
+            }
+            hasPendingPermission = false
+            return if (granted) {
+                PermissionResultDecision.GRANTED
+            } else {
+                PermissionResultDecision.DENIED
+            }
+        }
+
+        @Synchronized
+        fun onStartLiveScanRequested(
+            cameraAvailable: Boolean,
+            hasPermission: Boolean,
+        ): LiveScanAction {
+            if (!cameraAvailable) {
+                return LiveScanAction.REJECT_CAMERA_UNAVAILABLE
+            }
+            if (hasPendingPermission || hasPendingCapture || isLiveScanActive) {
+                return LiveScanAction.REJECT_BUSY
+            }
+            return if (hasPermission) {
+                isLiveScanActive = true
+                LiveScanAction.LAUNCH_LIVE_SCAN
+            } else {
+                hasPendingPermission = true
+                LiveScanAction.REQUEST_PERMISSION_FIRST
+            }
+        }
+
+        @Synchronized
+        fun onPendingLiveScanPermissionGranted() {
+            isLiveScanActive = true
+        }
+
+        @Synchronized
+        fun onLiveScanEnded() {
+            isLiveScanActive = false
+        }
+
+        @Synchronized
+        fun onCaptureRequested(
+            cameraAvailable: Boolean,
+            hasPermission: Boolean,
+        ): CaptureAction {
+            if (!cameraAvailable) {
+                return CaptureAction.REJECT_CAMERA_UNAVAILABLE
+            }
+            if (hasPendingPermission || hasPendingCapture || isLiveScanActive) {
+                return CaptureAction.REJECT_BUSY
+            }
+            return if (hasPermission) {
+                hasPendingCapture = true
+                CaptureAction.LAUNCH_CAPTURE
+            } else {
+                hasPendingPermission = true
+                CaptureAction.REQUEST_PERMISSION_FIRST
+            }
+        }
+
+        @Synchronized
+        fun onPendingCapturePermissionGranted() {
+            hasPendingCapture = true
+        }
+
+        @Synchronized
+        fun onCaptureActivityResult(
+            requestCode: Int,
+            isResultOk: Boolean,
+            capturedBytes: ByteArray?,
+        ): CaptureResultDecision {
+            if (requestCode != REQUEST_CODE_QR_CAPTURE || !hasPendingCapture) {
+                return CaptureResultDecision.IGNORE_FOREIGN_REQUEST
+            }
+            hasPendingCapture = false
+            if (!isResultOk) {
+                return CaptureResultDecision.CANCELLED
+            }
+            return if (capturedBytes != null && capturedBytes.isNotEmpty()) {
+                CaptureResultDecision.DELIVER_BYTES
+            } else {
+                CaptureResultDecision.EMPTY_BYTES
+            }
+        }
+
+        @Synchronized
+        fun reset() {
+            hasPendingPermission = false
+            hasPendingCapture = false
+            isLiveScanActive = false
+        }
+    }
+}

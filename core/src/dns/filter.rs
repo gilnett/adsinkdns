@@ -1,0 +1,1579 @@
+use std::collections::{HashMap, HashSet};
+use std::fs::File;
+use std::io::{BufRead, BufReader};
+use std::net::{IpAddr, Ipv6Addr};
+use std::path::Path;
+use std::str::FromStr;
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::{Error, Result};
+
+const MAX_CUSTOM_FILTER_URL_LEN: usize = 2048;
+
+const PRIVSUITE_CORE_SEED_DOMAINS: &[&str] = &[
+    // Google Ads, AdSense & DoubleClick
+    "doubleclick.net",
+    "ad.doubleclick.net",
+    "static.doubleclick.net",
+    "m.doubleclick.net",
+    "mediavisor.doubleclick.net",
+    "googleads.g.doubleclick.net",
+    "pagead2.googlesyndication.com",
+    "pagead2.googleadservices.com",
+    "googlesyndication.com",
+    "afs.googlesyndication.com",
+    "adservice.google.com",
+    "googleadservices.com",
+    // Analytics & Session Replay (d3ward / AdBlock Tester benchmark set)
+    "google-analytics.com",
+    "ssl.google-analytics.com",
+    "analytics.google.com",
+    "click.googleanalytics.com",
+    "app-measurement.com",
+    "hotjar.com",
+    "adm.hotjar.com",
+    "identify.hotjar.com",
+    "insights.hotjar.com",
+    "script.hotjar.com",
+    "surveys.hotjar.com",
+    "careers.hotjar.com",
+    "events.hotjar.io",
+    "mouseflow.com",
+    "cdn.mouseflow.com",
+    "o2.mouseflow.com",
+    "gtm.mouseflow.com",
+    "api.mouseflow.com",
+    "tools.mouseflow.com",
+    "cdn-test.mouseflow.com",
+    "freshmarketer.com",
+    "claritybt.freshmarketer.com",
+    "fwtracks.freshmarketer.com",
+    "luckyorange.com",
+    "api.luckyorange.com",
+    "realtime.luckyorange.com",
+    "cdn.luckyorange.com",
+    "w1.luckyorange.com",
+    "upload.luckyorange.net",
+    "cs.luckyorange.net",
+    "settings.luckyorange.net",
+    "stats.wp.com",
+    "bugsnag.com",
+    "notify.bugsnag.com",
+    "sessions.bugsnag.com",
+    "api.bugsnag.com",
+    "app.bugsnag.com",
+    "browser.sentry-cdn.com",
+    "app.getsentry.com",
+    // Major Ad Networks (Amazon, Yahoo, Media.net, Yandex, Criteo, Outbrain, Taboola)
+    "advertising-api-eu.amazon.com",
+    "aax.amazon-adsystem.com",
+    "c.amazon-adsystem.com",
+    "s.amazon-adsystem.com",
+    "amazon-adsystem.com",
+    "adtago.s3.amazonaws.com",
+    "analyticsengine.s3.amazonaws.com",
+    "analytics.s3.amazonaws.com",
+    "advice-ads.s3.amazonaws.com",
+    "ads.yahoo.com",
+    "analytics.yahoo.com",
+    "geo.yahoo.com",
+    "udc.yahoo.com",
+    "udcm.yahoo.com",
+    "analytics.query.yahoo.com",
+    "partnerads.ysm.yahoo.com",
+    "log.fc.yahoo.com",
+    "gemini.yahoo.com",
+    "adtech.yahooinc.com",
+    "media.net",
+    "static.media.net",
+    "adservetx.media.net",
+    "an.yandex.ru",
+    "appmetrica.yandex.ru",
+    "adfstat.yandex.ru",
+    "metrika.yandex.ru",
+    "offerwall.yandex.net",
+    "adfox.yandex.ru",
+    "bat.bing.com",
+    "adnxs.com",
+    "criteo.com",
+    "criteo.net",
+    "outbrain.com",
+    "taboola.com",
+    "scorecardresearch.com",
+    "quantserve.com",
+    "mixpanel.com",
+    "amplitude.com",
+    "appsflyer.com",
+    "adjust.com",
+    "branch.io",
+    "ads.pubmatic.com",
+    "rubiconproject.com",
+    "openx.net",
+    "casalemedia.com",
+    "smartadserver.com",
+    "moatads.com",
+    "exoclick.com",
+    "syndication.exdynsrv.com",
+    "popads.net",
+    "propellerads.com",
+    // Social & Mobile Ad SDKs (Facebook, TikTok, Twitter, LinkedIn, Pinterest, Reddit, Snapchat, Unity)
+    "analytics.tiktok.com",
+    "ads.tiktok.com",
+    "ads-api.tiktok.com",
+    "ads-sg.tiktok.com",
+    "analytics-sg.tiktok.com",
+    "business-api.tiktok.com",
+    "log.byteoversea.com",
+    "pixel.facebook.com",
+    "an.facebook.com",
+    "ads-api.twitter.com",
+    "analytics.twitter.com",
+    "ads.linkedin.com",
+    "analytics.pointdrive.linkedin.com",
+    "ads.pinterest.com",
+    "log.pinterest.com",
+    "trk.pinterest.com",
+    "events.reddit.com",
+    "events.redditmedia.com",
+    "tr.snapchat.com",
+    "auction.unityads.unity3d.com",
+    "webview.unityads.unity3d.com",
+    "config.unityads.unity3d.com",
+    "adserver.unityads.unity3d.com",
+    "applovin.com",
+    "vungle.com",
+    "chartboost.com",
+    "ironsrc.com",
+    // OEM & OS Telemetry (Xiaomi, Huawei, Samsung, Oppo, Realme, OnePlus, Apple, Microsoft)
+    "vortex.data.microsoft.com",
+    "settings-win.data.microsoft.com",
+    "telemetry.microsoft.com",
+    "watson.telemetry.microsoft.com",
+    "telemetry.mozilla.org",
+    "data.mistat.xiaomi.com",
+    "data.mistat.india.xiaomi.com",
+    "data.mistat.rus.xiaomi.com",
+    "sdkconfig.ad.xiaomi.com",
+    "sdkconfig.ad.intl.xiaomi.com",
+    "tracking.rus.miui.com",
+    "metrics.data.hicloud.com",
+    "metrics2.data.hicloud.com",
+    "grs.hicloud.com",
+    "logservice.hicloud.com",
+    "logservice1.hicloud.com",
+    "logbak.hicloud.com",
+    "samsungads.com",
+    "smetrics.samsung.com",
+    "nmetrics.samsung.com",
+    "samsung-com.112.2o7.net",
+    "analytics-api.samsunghealthcn.com",
+    "adsfs.oppomobile.com",
+    "adx.ads.oppomobile.com",
+    "ck.ads.oppomobile.com",
+    "data.ads.oppomobile.com",
+    "iot-eu-logser.realme.com",
+    "iot-logser.realme.com",
+    "bdapi-ads.realmemobile.com",
+    "bdapi-in-ads.realmemobile.com",
+    "click.oneplus.cn",
+    "open.oneplus.net",
+    "iadsdk.apple.com",
+    "metrics.icloud.com",
+    "metrics.mzstatic.com",
+    "api-adservices.apple.com",
+    "books-analytics-events.apple.com",
+    "weather-analytics-events.apple.com",
+    "notes-analytics-events.apple.com",
+    // CanYouBlockIt (Standard + Extreme Test) & Tag Managers / Consent / Popup Ad Networks
+    "googletagmanager.com",
+    "www.googletagmanager.com",
+    "tagmanager.google.com",
+    "12ezo5v60.com",
+    "fvcwqkkqmuv.com",
+    "ybs2ffs7v.com",
+    "steadfastsystem.com",
+    "bannersnack.com",
+    "cdn.bannersnack.com",
+    "fluidplayer.com",
+    "cdn.fluidplayer.com",
+    "iubenda.com",
+    "cdn.iubenda.com",
+    "www.iubenda.com",
+    "adcash.com",
+    "HilltopAds.net",
+    "hilltopads.net",
+    "clickadu.com",
+    "adsterra.com",
+    "juicyads.com",
+    "trafficjunky.net",
+    "trafficstars.com",
+    "revcontent.com",
+    "mgid.com",
+    "zedo.com",
+    "adroll.com",
+    "bidswitch.net",
+    "sharethrough.com",
+    "triplelift.com",
+    "indexww.com",
+    "33across.com",
+    "gumgum.com",
+    "sovrn.com",
+    "lijit.com",
+    "teads.tv",
+    "adform.net",
+    "flashtalking.com",
+    "serving-sys.com",
+    "sizmek.com",
+    "innovid.com",
+    "spotxchange.com",
+    "springserve.com",
+    "advertising.com",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DnsVerdict {
+    Allow,
+    Block(&'static str),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FilterCatalogEntry {
+    pub id: u16,
+    pub name: String,
+    pub url: String,
+    pub rules_count: usize,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomFilterList {
+    pub url: String,
+    pub enabled: bool,
+    pub rules_count: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomDomainRule {
+    pub domain: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct DnsFilterEngine {
+    catalog: Vec<FilterCatalogEntry>,
+    catalog_domains: HashMap<u16, HashSet<String>>,
+    custom_lists: Vec<CustomFilterList>,
+    custom_list_domains: HashMap<String, HashSet<String>>,
+    custom_domains: Vec<CustomDomainRule>,
+    manual_hosts_blocklist: HashSet<String>,
+    active_blocklist: HashSet<String>,
+    allowlist: HashSet<String>,
+}
+
+impl DnsFilterEngine {
+    pub fn new() -> Self {
+        let mut seed_domains = HashSet::with_capacity(PRIVSUITE_CORE_SEED_DOMAINS.len());
+        for domain in PRIVSUITE_CORE_SEED_DOMAINS {
+            let cleaned = normalize_domain(domain);
+            if !cleaned.is_empty() {
+                seed_domains.insert(cleaned);
+            }
+        }
+        let seed_count = seed_domains.len();
+
+        let catalog = vec![
+            FilterCatalogEntry {
+                id: 1,
+                name: "PrivSuite Core Ads & Trackers".to_string(),
+                url: "builtin://privsuite-core".to_string(),
+                rules_count: seed_count,
+                enabled: true,
+            },
+            FilterCatalogEntry {
+                id: 2,
+                name: "EasyPrivacy".to_string(),
+                url: "https://easylist.to/easylist/easyprivacy.txt".to_string(),
+                rules_count: 0,
+                enabled: true,
+            },
+            FilterCatalogEntry {
+                id: 3,
+                name: "StevenBlack Unified".to_string(),
+                url: "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts".to_string(),
+                rules_count: 0,
+                enabled: true,
+            },
+            FilterCatalogEntry {
+                id: 4,
+                name: "AdGuard DNS Filter".to_string(),
+                url: "https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt"
+                    .to_string(),
+                rules_count: 0,
+                enabled: true,
+            },
+            FilterCatalogEntry {
+                id: 5,
+                name: "Security & Anti-Phishing Shield".to_string(),
+                url: "https://phishing.army/download/phishing_army_blocklist.txt".to_string(),
+                rules_count: 0,
+                enabled: false,
+            },
+        ];
+
+        let mut catalog_domains = HashMap::new();
+        catalog_domains.insert(1, seed_domains);
+
+        let mut engine = Self {
+            catalog,
+            catalog_domains,
+            custom_lists: Vec::new(),
+            custom_list_domains: HashMap::new(),
+            custom_domains: Vec::new(),
+            manual_hosts_blocklist: HashSet::new(),
+            active_blocklist: HashSet::new(),
+            allowlist: HashSet::new(),
+        };
+        engine.rebuild_active_blocklist();
+        engine
+    }
+
+    pub fn add_block_rule(&mut self, domain: &str) {
+        let cleaned = normalize_domain(domain);
+        if cleaned.is_empty() {
+            return;
+        }
+        if let Some(existing) = self.custom_domains.iter_mut().find(|r| r.domain == cleaned) {
+            existing.enabled = true;
+        } else {
+            self.custom_domains.push(CustomDomainRule {
+                domain: cleaned,
+                enabled: true,
+            });
+        }
+        self.rebuild_active_blocklist();
+    }
+
+    pub fn remove_block_rule(&mut self, domain: &str) -> bool {
+        let cleaned = normalize_domain(domain);
+        if cleaned.is_empty() {
+            return false;
+        }
+        let orig_len = self.custom_domains.len();
+        self.custom_domains.retain(|r| r.domain != cleaned);
+        let removed_custom = self.custom_domains.len() != orig_len;
+        let removed_manual = self.manual_hosts_blocklist.remove(&cleaned);
+        let removed = removed_custom || removed_manual;
+        if removed {
+            self.rebuild_active_blocklist();
+        }
+        removed
+    }
+
+    pub fn add_allow_rule(&mut self, domain: &str) {
+        let cleaned = normalize_domain(domain);
+        if !cleaned.is_empty() {
+            self.allowlist.insert(cleaned);
+        }
+    }
+
+    pub fn remove_allow_rule(&mut self, domain: &str) -> bool {
+        let cleaned = normalize_domain(domain);
+        self.allowlist.remove(&cleaned)
+    }
+
+    /// Returns only manual/custom domain block rules (excluding built-in catalog `REF #1..#5`
+    /// and `custom_lists`) for backward compatibility with existing callers and storage tests.
+    pub fn blocklist_rules(&self) -> Vec<String> {
+        let mut combined: HashSet<String> = self.manual_hosts_blocklist.clone();
+        for rule in &self.custom_domains {
+            if rule.enabled {
+                combined.insert(rule.domain.clone());
+            }
+        }
+        let mut rules: Vec<String> = combined.into_iter().collect();
+        rules.sort();
+        rules
+    }
+
+    pub fn allowlist_rules(&self) -> Vec<String> {
+        let mut rules: Vec<String> = self.allowlist.iter().cloned().collect();
+        rules.sort();
+        rules
+    }
+
+    /// Loads standard `hosts`-format blocklists (`0.0.0.0 tracker.example` / `127.0.0.1 ...` / `:: ...`).
+    /// Returns the number of newly inserted unique domains.
+    pub fn load_hosts_file(&mut self, path: &Path) -> Result<usize> {
+        let file = File::open(path)?;
+        let mut reader = BufReader::new(file);
+        let mut added = 0usize;
+        let mut raw_line = Vec::new();
+
+        loop {
+            raw_line.clear();
+            let bytes_read = reader.read_until(b'\n', &mut raw_line)?;
+            if bytes_read == 0 {
+                break;
+            }
+            let lossy = String::from_utf8_lossy(&raw_line);
+            let line = lossy.trim_end_matches(&['\r', '\n'][..]);
+            let no_bom = line.trim_start_matches('\u{FEFF}');
+            let without_comment = no_bom.split('#').next().unwrap_or("");
+            let trimmed = without_comment.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+
+            let mut tokens = trimmed.split_ascii_whitespace();
+            let Some(ip_token) = tokens.next() else {
+                continue;
+            };
+            let Ok(ip) = IpAddr::from_str(ip_token) else {
+                continue;
+            };
+            if !ip.is_unspecified() && !ip.is_loopback() {
+                continue;
+            }
+
+            for host_token in tokens {
+                let cleaned = normalize_domain(host_token);
+                if is_ignorable_host_entry(&cleaned) || !is_valid_host_domain(&cleaned) {
+                    continue;
+                }
+                if self.manual_hosts_blocklist.insert(cleaned) {
+                    added += 1;
+                }
+            }
+        }
+
+        if added > 0 {
+            self.rebuild_active_blocklist();
+        }
+
+        Ok(added)
+    }
+
+    pub fn catalog_entries(&self) -> &[FilterCatalogEntry] {
+        &self.catalog
+    }
+
+    pub fn custom_lists(&self) -> &[CustomFilterList] {
+        &self.custom_lists
+    }
+
+    pub fn custom_domains(&self) -> &[CustomDomainRule] {
+        &self.custom_domains
+    }
+
+    pub fn enabled_catalog_ids(&self) -> Vec<u16> {
+        self.catalog
+            .iter()
+            .filter(|entry| entry.enabled)
+            .map(|entry| entry.id)
+            .collect()
+    }
+
+    pub fn catalog_cached_domains(&self, id: u16) -> Vec<String> {
+        let Some(domains) = self.catalog_domains.get(&id) else {
+            return Vec::new();
+        };
+        let mut list: Vec<String> = domains.iter().cloned().collect();
+        list.sort();
+        list
+    }
+
+    pub fn custom_list_cached_domains(&self, url: &str) -> Vec<String> {
+        let trimmed = url.trim();
+        let Some(domains) = self.custom_list_domains.get(trimmed) else {
+            return Vec::new();
+        };
+        let mut list: Vec<String> = domains.iter().cloned().collect();
+        list.sort();
+        list
+    }
+
+    pub fn toggle_catalog_entry(&mut self, id: u16, enabled: bool) -> Result<()> {
+        let Some(entry) = self.catalog.iter_mut().find(|entry| entry.id == id) else {
+            return Err(Error::MalformedPayload(format!(
+                "Unknown filter catalog ID: {id}"
+            )));
+        };
+        entry.enabled = enabled;
+        self.rebuild_active_blocklist();
+        Ok(())
+    }
+
+    pub fn add_custom_url(&mut self, url: &str) -> Result<()> {
+        let validated = validate_custom_filter_url(url)?;
+        if let Some(existing) = self.custom_lists.iter_mut().find(|l| l.url == validated) {
+            existing.enabled = true;
+        } else {
+            self.custom_lists.push(CustomFilterList {
+                url: validated,
+                enabled: true,
+                rules_count: 0,
+            });
+        }
+        self.rebuild_active_blocklist();
+        Ok(())
+    }
+
+    pub fn toggle_custom_url(&mut self, url: &str, enabled: bool) -> bool {
+        let target = url.trim();
+        let Some(entry) = self.custom_lists.iter_mut().find(|l| l.url == target) else {
+            return false;
+        };
+        entry.enabled = enabled;
+        self.rebuild_active_blocklist();
+        true
+    }
+
+    pub fn remove_custom_url(&mut self, url: &str) -> bool {
+        let target = url.trim();
+        let orig_len = self.custom_lists.len();
+        self.custom_lists.retain(|l| l.url != target);
+        self.custom_list_domains.remove(target);
+        let removed = self.custom_lists.len() != orig_len;
+        if removed {
+            self.rebuild_active_blocklist();
+        }
+        removed
+    }
+
+    pub fn add_custom_domain(&mut self, domain: &str) -> Result<()> {
+        let cleaned = normalize_domain(domain);
+        if cleaned.is_empty()
+            || is_ignorable_host_entry(&cleaned)
+            || !is_valid_host_domain(&cleaned)
+        {
+            return Err(Error::MalformedPayload(format!(
+                "Invalid custom domain rule: {domain}"
+            )));
+        }
+        if let Some(existing) = self.custom_domains.iter_mut().find(|r| r.domain == cleaned) {
+            existing.enabled = true;
+        } else {
+            self.custom_domains.push(CustomDomainRule {
+                domain: cleaned,
+                enabled: true,
+            });
+        }
+        self.rebuild_active_blocklist();
+        Ok(())
+    }
+
+    pub fn toggle_custom_domain(&mut self, domain: &str, enabled: bool) -> bool {
+        let cleaned = normalize_domain(domain);
+        let Some(entry) = self
+            .custom_domains
+            .iter_mut()
+            .find(|r| r.domain == cleaned)
+        else {
+            return false;
+        };
+        entry.enabled = enabled;
+        self.rebuild_active_blocklist();
+        true
+    }
+
+    pub fn remove_custom_domain(&mut self, domain: &str) -> bool {
+        self.remove_block_rule(domain)
+    }
+
+    pub fn import_url_rules(&mut self, url_or_catalog_id: &str, content: &str) -> Result<usize> {
+        let trimmed = url_or_catalog_id.trim();
+        if let Some(catalog_id) = self.resolve_catalog_target(trimmed) {
+            let parsed = parse_filter_list_content(content);
+            let count = parsed.len();
+            self.catalog_domains.insert(catalog_id, parsed);
+            if let Some(entry) = self.catalog.iter_mut().find(|e| e.id == catalog_id) {
+                entry.rules_count = count;
+            }
+            self.rebuild_active_blocklist();
+            return Ok(count);
+        }
+
+        let validated_url = validate_custom_filter_url(trimmed)?;
+        let parsed = parse_filter_list_content(content);
+        let count = parsed.len();
+        if let Some(existing) = self
+            .custom_lists
+            .iter_mut()
+            .find(|l| l.url == validated_url)
+        {
+            existing.rules_count = count;
+        } else {
+            self.custom_lists.push(CustomFilterList {
+                url: validated_url.clone(),
+                enabled: true,
+                rules_count: count,
+            });
+        }
+        self.custom_list_domains.insert(validated_url, parsed);
+        self.rebuild_active_blocklist();
+        Ok(count)
+    }
+
+    pub fn restore_catalog_cached_domains(
+        &mut self,
+        id: u16,
+        domains: &[String],
+    ) -> Result<()> {
+        if !self.catalog.iter().any(|entry| entry.id == id) {
+            return Err(Error::MalformedPayload(format!(
+                "Unknown filter catalog ID: {id}"
+            )));
+        }
+        let mut cleaned_set = HashSet::with_capacity(domains.len());
+        for raw in domains {
+            let cleaned = normalize_domain(raw);
+            if !is_ignorable_host_entry(&cleaned) && is_valid_host_domain(&cleaned) {
+                cleaned_set.insert(cleaned);
+            }
+        }
+        let count = cleaned_set.len();
+        self.catalog_domains.insert(id, cleaned_set);
+        if let Some(entry) = self.catalog.iter_mut().find(|entry| entry.id == id) {
+            entry.rules_count = count;
+        }
+        self.rebuild_active_blocklist();
+        Ok(())
+    }
+
+    pub fn restore_custom_list_entry(
+        &mut self,
+        url: &str,
+        enabled: bool,
+        rules_count: usize,
+        cached_domains: &[String],
+    ) -> Result<()> {
+        let validated_url = validate_custom_filter_url(url)?;
+        let mut cleaned_set = HashSet::new();
+        for raw in cached_domains {
+            let cleaned = normalize_domain(raw);
+            if !is_ignorable_host_entry(&cleaned) && is_valid_host_domain(&cleaned) {
+                cleaned_set.insert(cleaned);
+            }
+        }
+
+        let final_count = if cleaned_set.is_empty() {
+            rules_count
+        } else {
+            cleaned_set.len()
+        };
+
+        if let Some(existing) = self
+            .custom_lists
+            .iter_mut()
+            .find(|l| l.url == validated_url)
+        {
+            existing.enabled = enabled;
+            existing.rules_count = final_count;
+        } else {
+            self.custom_lists.push(CustomFilterList {
+                url: validated_url.clone(),
+                enabled,
+                rules_count: final_count,
+            });
+        }
+
+        if !cleaned_set.is_empty() {
+            self.custom_list_domains.insert(validated_url, cleaned_set);
+        }
+        self.rebuild_active_blocklist();
+        Ok(())
+    }
+
+    pub fn restore_custom_domain_entry(&mut self, domain: &str, enabled: bool) -> Result<()> {
+        let cleaned = normalize_domain(domain);
+        if cleaned.is_empty()
+            || is_ignorable_host_entry(&cleaned)
+            || !is_valid_host_domain(&cleaned)
+        {
+            return Err(Error::MalformedPayload(format!(
+                "Invalid persisted custom domain rule: {domain}"
+            )));
+        }
+        if let Some(existing) = self.custom_domains.iter_mut().find(|r| r.domain == cleaned) {
+            existing.enabled = enabled;
+        } else {
+            self.custom_domains.push(CustomDomainRule {
+                domain: cleaned,
+                enabled,
+            });
+        }
+        self.rebuild_active_blocklist();
+        Ok(())
+    }
+
+    pub fn rebuild_active_blocklist(&mut self) {
+        self.active_blocklist.clear();
+        for entry in &self.catalog {
+            if entry.enabled {
+                if let Some(domains) = self.catalog_domains.get(&entry.id) {
+                    self.active_blocklist.extend(domains.iter().cloned());
+                }
+            }
+        }
+        for list in &self.custom_lists {
+            if list.enabled {
+                if let Some(domains) = self.custom_list_domains.get(&list.url) {
+                    self.active_blocklist.extend(domains.iter().cloned());
+                }
+            }
+        }
+        for rule in &self.custom_domains {
+            if rule.enabled {
+                self.active_blocklist.insert(rule.domain.clone());
+            }
+        }
+        self.active_blocklist
+            .extend(self.manual_hosts_blocklist.iter().cloned());
+    }
+
+    pub fn active_rules_count(&self) -> usize {
+        self.active_blocklist.len()
+    }
+
+    pub fn enabled_catalog_count(&self) -> usize {
+        self.catalog.iter().filter(|entry| entry.enabled).count()
+    }
+
+    pub fn enabled_lists_count(&self) -> usize {
+        self.enabled_catalog_count() + self.custom_lists.iter().filter(|l| l.enabled).count()
+    }
+
+    pub fn apply_config_sync(
+        &mut self,
+        filter_ids: &[u16],
+        custom_urls: &[String],
+        custom_domains: &[String],
+        replace: bool,
+    ) -> Result<()> {
+        for &id in filter_ids {
+            if !self.catalog.iter().any(|entry| entry.id == id) {
+                return Err(Error::MalformedPayload(format!(
+                    "Unknown filter catalog ID in sync payload: {id}"
+                )));
+            }
+        }
+
+        let mut validated_urls = Vec::with_capacity(custom_urls.len());
+        let mut seen_urls = HashSet::with_capacity(custom_urls.len());
+        for raw_url in custom_urls {
+            let valid = validate_custom_filter_url(raw_url)?;
+            if seen_urls.insert(valid.clone()) {
+                validated_urls.push(valid);
+            }
+        }
+
+        let mut validated_domains = Vec::with_capacity(custom_domains.len());
+        let mut seen_domains = HashSet::with_capacity(custom_domains.len());
+        for raw_domain in custom_domains {
+            let cleaned = normalize_domain(raw_domain);
+            if cleaned.is_empty()
+                || is_ignorable_host_entry(&cleaned)
+                || !is_valid_host_domain(&cleaned)
+            {
+                return Err(Error::MalformedPayload(format!(
+                    "Invalid custom domain in sync payload: {raw_domain}"
+                )));
+            }
+            if seen_domains.insert(cleaned.clone()) {
+                validated_domains.push(cleaned);
+            }
+        }
+
+        if replace {
+            for entry in &mut self.catalog {
+                entry.enabled = filter_ids.contains(&entry.id);
+            }
+
+            let retained_urls: HashSet<String> = validated_urls.iter().cloned().collect();
+            let existing_counts: HashMap<String, usize> = self
+                .custom_lists
+                .iter()
+                .map(|l| (l.url.clone(), l.rules_count))
+                .collect();
+            self.custom_list_domains
+                .retain(|url, _| retained_urls.contains(url));
+
+            self.custom_lists = validated_urls
+                .into_iter()
+                .map(|url| {
+                    let cached_count = self.custom_list_domains.get(&url).map_or(0, HashSet::len);
+                    let rules_count = if cached_count > 0 {
+                        cached_count
+                    } else {
+                        existing_counts.get(&url).copied().unwrap_or(0)
+                    };
+                    CustomFilterList {
+                        url,
+                        enabled: true,
+                        rules_count,
+                    }
+                })
+                .collect();
+
+            self.custom_domains = validated_domains
+                .into_iter()
+                .map(|domain| CustomDomainRule {
+                    domain,
+                    enabled: true,
+                })
+                .collect();
+            self.manual_hosts_blocklist.clear();
+        } else {
+            for entry in &mut self.catalog {
+                if filter_ids.contains(&entry.id) {
+                    entry.enabled = true;
+                }
+            }
+
+            for url in validated_urls {
+                if let Some(existing) = self.custom_lists.iter_mut().find(|l| l.url == url) {
+                    existing.enabled = true;
+                } else {
+                    self.custom_lists.push(CustomFilterList {
+                        url,
+                        enabled: true,
+                        rules_count: 0,
+                    });
+                }
+            }
+
+            for domain in validated_domains {
+                if let Some(existing) = self.custom_domains.iter_mut().find(|r| r.domain == domain)
+                {
+                    existing.enabled = true;
+                } else {
+                    self.custom_domains.push(CustomDomainRule {
+                        domain,
+                        enabled: true,
+                    });
+                }
+            }
+        }
+
+        self.rebuild_active_blocklist();
+        Ok(())
+    }
+
+    pub fn evaluate_with_tag(&self, query_domain: &str) -> (DnsVerdict, String) {
+        let domain = normalize_domain(query_domain);
+        if domain.is_empty() {
+            return (DnsVerdict::Allow, "Allowed".to_string());
+        }
+
+        if matches_domain_or_parent(&domain, |candidate| self.allowlist.contains(candidate)) {
+            return (DnsVerdict::Allow, "Allowed".to_string());
+        }
+
+        if !matches_domain_or_parent(&domain, |candidate| self.active_blocklist.contains(candidate))
+        {
+            return (DnsVerdict::Allow, "Allowed".to_string());
+        }
+
+        if matches_domain_or_parent(&domain, |candidate| {
+            self.manual_hosts_blocklist.contains(candidate)
+                || self
+                    .custom_domains
+                    .iter()
+                    .any(|rule| rule.enabled && rule.domain == candidate)
+        }) {
+            return (
+                DnsVerdict::Block("Blocked by custom domain rule"),
+                "Custom Rule".to_string(),
+            );
+        }
+
+        for entry in &self.catalog {
+            if !entry.enabled {
+                continue;
+            }
+            if let Some(domains) = self.catalog_domains.get(&entry.id) {
+                if matches_domain_or_parent(&domain, |candidate| domains.contains(candidate)) {
+                    return (
+                        DnsVerdict::Block("Blocked by filter catalog"),
+                        format!("REF #{}", entry.id),
+                    );
+                }
+            }
+        }
+
+        for list in &self.custom_lists {
+            if !list.enabled {
+                continue;
+            }
+            if let Some(domains) = self.custom_list_domains.get(&list.url) {
+                if matches_domain_or_parent(&domain, |candidate| domains.contains(candidate)) {
+                    return (
+                        DnsVerdict::Block("Blocked by custom filter list"),
+                        "Custom List".to_string(),
+                    );
+                }
+            }
+        }
+
+        (DnsVerdict::Allow, "Allowed".to_string())
+    }
+
+    pub fn evaluate(&self, query_domain: &str) -> DnsVerdict {
+        let domain = normalize_domain(query_domain);
+        if domain.is_empty() {
+            return DnsVerdict::Allow;
+        }
+
+        if matches_domain_or_parent(&domain, |candidate| self.allowlist.contains(candidate)) {
+            return DnsVerdict::Allow;
+        }
+
+        if matches_domain_or_parent(&domain, |candidate| self.active_blocklist.contains(candidate))
+        {
+            return DnsVerdict::Block("Blocked by DNS filter ruleset");
+        }
+
+        DnsVerdict::Allow
+    }
+
+    fn resolve_catalog_target(&self, trimmed: &str) -> Option<u16> {
+        if let Some(entry) = self.catalog.iter().find(|entry| entry.url == trimmed) {
+            return Some(entry.id);
+        }
+        parse_catalog_id_alias(trimmed)
+            .filter(|id| self.catalog.iter().any(|entry| entry.id == *id))
+    }
+
+    /// Fetches a remote HTTPS filter list (`REF #2..#5` or a custom `https://` URL) with a short
+    /// timeout and imports its rules. If offline or unreachable, preserves existing cached rules.
+    pub fn fetch_and_import_url(&mut self, url_or_catalog_id: &str) -> Result<usize> {
+        let trimmed = url_or_catalog_id.trim();
+        let target_url = if let Some(catalog_id) = self.resolve_catalog_target(trimmed) {
+            if catalog_id == 1 {
+                return Ok(self
+                    .catalog
+                    .iter()
+                    .find(|e| e.id == 1)
+                    .map_or(0, |e| e.rules_count));
+            }
+            self.catalog
+                .iter()
+                .find(|e| e.id == catalog_id)
+                .map(|e| e.url.clone())
+                .ok_or_else(|| {
+                    Error::MalformedPayload(format!("Unknown filter catalog ID: {catalog_id}"))
+                })?
+        } else {
+            validate_custom_filter_url(trimmed)?
+        };
+
+        let content = fetch_https_filter_text(&target_url)?;
+        self.import_url_rules(trimmed, &content)
+    }
+}
+
+pub fn fetch_https_filter_text(url: &str) -> Result<String> {
+    let validated = validate_custom_filter_url(url)?;
+    let config = ureq::config::Config::builder()
+        .timeout_global(Some(std::time::Duration::from_secs(4)))
+        .build();
+    let agent = ureq::Agent::new_with_config(config);
+    let mut response = agent
+        .get(&validated)
+        .header("User-Agent", "PrivSuite-DNS-Filter/0.2")
+        .call()
+        .map_err(|e| Error::Network(format!("HTTPS filter list fetch failed for {validated}: {e}")))?;
+    let body = response
+        .body_mut()
+        .read_to_string()
+        .map_err(|e| Error::Network(format!("Failed reading filter list body from {validated}: {e}")))?;
+    Ok(body)
+}
+
+pub fn validate_custom_filter_url(raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_CUSTOM_FILTER_URL_LEN {
+        return Err(Error::MalformedPayload(
+            "Custom filter URL must be between 1 and 2048 characters".to_string(),
+        ));
+    }
+
+    if trimmed
+        .chars()
+        .any(|c| c.is_control() || c.is_whitespace() || is_bidi_control(c))
+    {
+        return Err(Error::MalformedPayload(
+            "Custom filter URL contains forbidden whitespace, control, or Bidi characters"
+                .to_string(),
+        ));
+    }
+
+    if !trimmed.starts_with("https://") {
+        return Err(Error::MalformedPayload(
+            "Custom filter URL must use https:// scheme".to_string(),
+        ));
+    }
+
+    let after_scheme = &trimmed["https://".len()..];
+    let authority = after_scheme.split('/').next().unwrap_or("");
+    if authority.is_empty()
+        || authority.contains('@')
+        || authority.contains('?')
+        || authority.contains('#')
+    {
+        return Err(Error::MalformedPayload(
+            "Custom filter URL has invalid authority or forbidden userinfo".to_string(),
+        ));
+    }
+
+    if !is_valid_url_authority(authority) {
+        return Err(Error::MalformedPayload(
+            "Custom filter URL has invalid host or port".to_string(),
+        ));
+    }
+
+    Ok(trimmed.to_string())
+}
+
+fn is_valid_url_authority(authority: &str) -> bool {
+    if let Some(rest) = authority.strip_prefix('[') {
+        let Some((ip_part, port_part)) = rest.split_once(']') else {
+            return false;
+        };
+        if Ipv6Addr::from_str(ip_part).is_err() {
+            return false;
+        }
+        if port_part.is_empty() {
+            return true;
+        }
+        let Some(port_str) = port_part.strip_prefix(':') else {
+            return false;
+        };
+        return port_str.parse::<u16>().is_ok_and(|p| p != 0);
+    }
+
+    let (host, port_opt) = match authority.split_once(':') {
+        Some((h, p)) => {
+            if p.contains(':') {
+                return false;
+            }
+            (h, Some(p))
+        }
+        None => (authority, None),
+    };
+
+    if let Some(port_str) = port_opt {
+        if !port_str.parse::<u16>().is_ok_and(|p| p != 0) {
+            return false;
+        }
+    }
+
+    if host.is_empty() {
+        return false;
+    }
+
+    if IpAddr::from_str(host).is_ok() {
+        return true;
+    }
+
+    let lower = host.to_ascii_lowercase();
+    !lower.starts_with('.') && !lower.ends_with('.') && is_valid_host_domain(&lower)
+}
+
+fn is_bidi_control(c: char) -> bool {
+    matches!(
+        c,
+        '\u{202A}'..='\u{202E}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{200E}'
+            | '\u{200F}'
+            | '\u{061C}'
+    )
+}
+
+fn parse_catalog_id_alias(raw: &str) -> Option<u16> {
+    let trimmed = raw.trim();
+    let upper = trimmed.to_ascii_uppercase();
+    let num_str = if let Some(rest) = upper.strip_prefix("REF #") {
+        rest.trim()
+    } else if let Some(rest) = upper.strip_prefix("REF#") {
+        rest.trim()
+    } else if let Some(rest) = upper.strip_prefix('#') {
+        rest.trim()
+    } else {
+        upper.as_str()
+    };
+    num_str.parse::<u16>().ok()
+}
+
+fn parse_filter_list_content(content: &str) -> HashSet<String> {
+    let mut domains = HashSet::new();
+
+    for raw_line in content.lines() {
+        let trimmed = raw_line
+            .trim_end_matches(&['\r', '\n'][..])
+            .trim_start_matches('\u{FEFF}')
+            .trim();
+        if trimmed.is_empty()
+            || trimmed.starts_with('#')
+            || trimmed.starts_with('!')
+            || trimmed.starts_with('[')
+            || trimmed.starts_with("@@")
+        {
+            continue;
+        }
+
+        if let Some(after_pipes) = trimmed.strip_prefix("||") {
+            let Some((candidate, remainder)) = after_pipes.split_once('^') else {
+                continue;
+            };
+            if candidate.contains(['/', '*', '?', '=', ':', '$', ' ']) {
+                continue;
+            }
+            if !is_supported_adblock_remainder(remainder) {
+                continue;
+            }
+            let cleaned = normalize_domain(candidate);
+            if !is_ignorable_host_entry(&cleaned) && is_valid_host_domain(&cleaned) {
+                domains.insert(cleaned);
+            }
+            continue;
+        }
+
+        let without_comment = trimmed.split('#').next().unwrap_or("").trim();
+        if without_comment.is_empty() {
+            continue;
+        }
+
+        let mut tokens = without_comment.split_ascii_whitespace();
+        let Some(first) = tokens.next() else {
+            continue;
+        };
+
+        if let Ok(ip) = IpAddr::from_str(first) {
+            if !ip.is_unspecified() && !ip.is_loopback() {
+                continue;
+            }
+            for host_token in tokens {
+                let cleaned = normalize_domain(host_token);
+                if !is_ignorable_host_entry(&cleaned) && is_valid_host_domain(&cleaned) {
+                    domains.insert(cleaned);
+                }
+            }
+        } else if tokens.next().is_none() && !first.contains(['/', '*', '|', '^', '$']) {
+            let cleaned = normalize_domain(first);
+            if !is_ignorable_host_entry(&cleaned) && is_valid_host_domain(&cleaned) {
+                domains.insert(cleaned);
+            }
+        }
+    }
+
+    domains
+}
+
+fn is_supported_adblock_remainder(remainder: &str) -> bool {
+    let trimmed = remainder.trim();
+    if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('!') {
+        return true;
+    }
+    let Some(mods) = trimmed.strip_prefix('$') else {
+        return false;
+    };
+    let mods_clean = mods
+        .split('#')
+        .next()
+        .unwrap_or("")
+        .split('!')
+        .next()
+        .unwrap_or("")
+        .trim();
+    if mods_clean.is_empty() {
+        return false;
+    }
+    mods_clean.split(',').all(|modifier| {
+        matches!(
+            modifier.trim().to_ascii_lowercase().as_str(),
+            "important" | "all"
+        )
+    })
+}
+
+fn matches_domain_or_parent(domain: &str, predicate: impl Fn(&str) -> bool) -> bool {
+    let mut current: &str = domain;
+    loop {
+        if predicate(current) {
+            return true;
+        }
+        match current.find('.') {
+            Some(idx) if idx + 1 < current.len() => {
+                current = &current[idx + 1..];
+            }
+            _ => break,
+        }
+    }
+    false
+}
+
+fn normalize_domain(domain: &str) -> String {
+    domain.trim().trim_end_matches('.').to_ascii_lowercase()
+}
+
+fn is_ignorable_host_entry(domain: &str) -> bool {
+    matches!(
+        domain,
+        "" | "localhost"
+            | "localhost.localdomain"
+            | "local"
+            | "broadcasthost"
+            | "ip6-localhost"
+            | "ip6-loopback"
+    ) || IpAddr::from_str(domain).is_ok()
+}
+
+fn is_valid_host_domain(domain: &str) -> bool {
+    if domain.is_empty() || domain.len() > 253 {
+        return false;
+    }
+    domain.split('.').all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+    })
+}
+
+impl Default for DnsFilterEngine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_filter_subdomain_blocking_and_whitelist() {
+        let mut filter = DnsFilterEngine::new();
+        filter.add_block_rule("doubleclick.net");
+        filter.add_block_rule("analytics.google.com");
+        filter.add_allow_rule("safe.doubleclick.net");
+
+        assert!(matches!(
+            filter.evaluate("doubleclick.net"),
+            DnsVerdict::Block(_)
+        ));
+        assert!(matches!(
+            filter.evaluate("ad.doubleclick.net"),
+            DnsVerdict::Block(_)
+        ));
+        assert!(matches!(
+            filter.evaluate("tracker.deep.ad.doubleclick.net"),
+            DnsVerdict::Block(_)
+        ));
+
+        // Whitelisted subdomain overrides block
+        assert_eq!(filter.evaluate("safe.doubleclick.net"), DnsVerdict::Allow);
+        assert_eq!(
+            filter.evaluate("sub.safe.doubleclick.net"),
+            DnsVerdict::Allow
+        );
+
+        // Unblocked domain
+        assert_eq!(filter.evaluate("crates.io"), DnsVerdict::Allow);
+    }
+
+    #[test]
+    fn test_load_hosts_file_and_rule_management() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let hosts_path = dir.path().join("hosts.txt");
+        let content = "\u{FEFF}# comment\n\
+            \n\
+            127.0.0.1 localhost\n\
+            ::1 ip6-localhost\n\
+            0.0.0.0 tracker.example.com ad.example.org # inline comment\n\
+            127.0.0.1 metrics.example.net.\n\
+            192.168.1.10 router.lan\n\
+            0.0.0.0 invalid..domain\n\
+            0.0.0.0 0.0.0.0\n";
+        std::fs::write(&hosts_path, content).expect("write hosts");
+
+        let mut filter = DnsFilterEngine::new();
+        let added = filter.load_hosts_file(&hosts_path).expect("load hosts");
+        assert_eq!(added, 3);
+        assert_eq!(
+            filter.blocklist_rules(),
+            vec![
+                "ad.example.org".to_string(),
+                "metrics.example.net".to_string(),
+                "tracker.example.com".to_string(),
+            ]
+        );
+
+        // Re-loading same file adds 0 new entries
+        assert_eq!(filter.load_hosts_file(&hosts_path).expect("reload"), 0);
+
+        // Allow rule + removal
+        filter.add_allow_rule("safe.tracker.example.com");
+        assert_eq!(
+            filter.allowlist_rules(),
+            vec!["safe.tracker.example.com".to_string()]
+        );
+        assert_eq!(
+            filter.evaluate("safe.tracker.example.com"),
+            DnsVerdict::Allow
+        );
+        assert!(filter.remove_allow_rule("safe.tracker.example.com"));
+        assert!(matches!(
+            filter.evaluate("safe.tracker.example.com"),
+            DnsVerdict::Block(_)
+        ));
+        assert!(filter.remove_block_rule("tracker.example.com"));
+        assert_eq!(filter.evaluate("tracker.example.com"), DnsVerdict::Allow);
+
+        // Missing file returns Error::Io
+        let missing = dir.path().join("does_not_exist.txt");
+        assert!(filter.load_hosts_file(&missing).is_err());
+    }
+
+    #[test]
+    fn test_load_hosts_file_tolerates_non_utf8_comments() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let hosts_path = dir.path().join("hosts_latin1.txt");
+        let raw = b"# comment with latin1 \xe9 byte\n0.0.0.0 tracker.example\n";
+        std::fs::write(&hosts_path, raw).expect("write hosts");
+
+        let mut filter = DnsFilterEngine::new();
+        let added = filter
+            .load_hosts_file(&hosts_path)
+            .expect("non-UTF-8 comment must not abort hosts load");
+        assert_eq!(added, 1);
+        assert!(matches!(
+            filter.evaluate("tracker.example"),
+            DnsVerdict::Block(_)
+        ));
+    }
+
+    #[test]
+    fn test_catalog_defaults_seed_blocking_and_toggle() {
+        let mut filter = DnsFilterEngine::new();
+        assert_eq!(filter.catalog_entries().len(), 5);
+        assert_eq!(filter.enabled_catalog_count(), 4);
+        assert_eq!(filter.enabled_lists_count(), 4);
+        assert_eq!(filter.enabled_catalog_ids(), vec![1, 2, 3, 4]);
+        assert!(filter.blocklist_rules().is_empty());
+
+        let ref1 = &filter.catalog_entries()[0];
+        assert_eq!(ref1.id, 1);
+        assert_eq!(ref1.url, "builtin://privsuite-core");
+        assert!(ref1.enabled);
+        assert!(ref1.rules_count >= 25);
+        assert!(!filter.catalog_entries()[4].enabled);
+
+        let initial_rules = filter.active_rules_count();
+        assert_eq!(initial_rules, ref1.rules_count);
+
+        let (verdict, tag) = filter.evaluate_with_tag("googleads.g.doubleclick.net");
+        assert!(matches!(verdict, DnsVerdict::Block(_)));
+        assert_eq!(tag, "REF #1");
+
+        filter.toggle_catalog_entry(1, false).expect("disable ref 1");
+        assert_eq!(filter.enabled_catalog_count(), 3);
+        assert_eq!(filter.active_rules_count(), 0);
+        assert_eq!(
+            filter.evaluate_with_tag("googleads.g.doubleclick.net"),
+            (DnsVerdict::Allow, "Allowed".to_string())
+        );
+
+        assert!(filter.toggle_catalog_entry(99, true).is_err());
+    }
+
+    #[test]
+    fn test_validate_custom_filter_url_strict_https() {
+        assert_eq!(
+            validate_custom_filter_url("  https://adaway.org/hosts.txt  ").expect("valid https"),
+            "https://adaway.org/hosts.txt"
+        );
+        assert!(validate_custom_filter_url("https://[::1]:8443/list.txt").is_ok());
+
+        for bad in [
+            "",
+            "http://adaway.org/hosts.txt",
+            "HTTPS://adaway.org/hosts.txt",
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "data:text/plain,evil",
+            "intent://scan/#Intent",
+            "https://user:pass@adaway.org/hosts.txt",
+            "https://adaway.org/hosts list.txt",
+            "https://adaway.org\n/hosts.txt",
+            "https://\u{202E}adaway.org/hosts.txt",
+            "https://",
+            "https://adaway.org:0/hosts.txt",
+        ] {
+            assert!(
+                validate_custom_filter_url(bad).is_err(),
+                "expected rejection for {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_import_url_rules_hosts_and_adblock_formats() {
+        let mut filter = DnsFilterEngine::new();
+        let content = "\u{FEFF}! Title: Test List\n\
+            [Adblock Plus 2.0]\n\
+            # hash comment\n\
+            0.0.0.0 host-blocked.example\n\
+            127.0.0.1 localhost\n\
+            ::1 loopback-blocked.example\n\
+            ||adblock-domain.example^\n\
+            ||important-rule.example^$important\n\
+            ||all-rule.example^$all\n\
+            @@||exception-domain.example^\n\
+            ||path-rule.example/ads.js^\n\
+            ||wildcard*.example^\n\
+            ||unsupported.example^$badfilter\n\
+            plain-domain.example\n";
+
+        let count = filter
+            .import_url_rules("REF #2", content)
+            .expect("import REF #2");
+        assert_eq!(count, 6);
+
+        for domain in [
+            "host-blocked.example",
+            "loopback-blocked.example",
+            "adblock-domain.example",
+            "important-rule.example",
+            "all-rule.example",
+            "plain-domain.example",
+        ] {
+            let (verdict, tag) = filter.evaluate_with_tag(domain);
+            assert!(matches!(verdict, DnsVerdict::Block(_)), "missing {domain}");
+            assert_eq!(tag, "REF #2");
+        }
+
+        for skipped in [
+            "exception-domain.example",
+            "path-rule.example",
+            "unsupported.example",
+        ] {
+            assert_eq!(filter.evaluate(skipped), DnsVerdict::Allow);
+        }
+
+        // Importing to REF #5 (disabled by default) stores rules_count without blocking until enabled
+        let count_5 = filter
+            .import_url_rules("5", "||phish.bad.example^\n")
+            .expect("import REF #5");
+        assert_eq!(count_5, 1);
+        assert_eq!(filter.catalog_entries()[4].rules_count, 1);
+        assert_eq!(filter.evaluate("phish.bad.example"), DnsVerdict::Allow);
+        filter.toggle_catalog_entry(5, true).expect("enable ref 5");
+        assert_eq!(
+            filter.evaluate_with_tag("sub.phish.bad.example").1,
+            "REF #5"
+        );
+    }
+
+    #[test]
+    fn test_evaluate_with_tag_precedence_and_custom_list_toggles() {
+        let mut filter = DnsFilterEngine::new();
+        filter
+            .import_url_rules(
+                "https://lists.example.org/custom.txt",
+                "||custom-only.example^\n||shared.example^\n",
+            )
+            .expect("import custom list");
+        filter
+            .import_url_rules("2", "||shared.example^\n")
+            .expect("import ref 2");
+
+        // REF #2 takes precedence over Custom List
+        assert_eq!(filter.evaluate_with_tag("shared.example").1, "REF #2");
+        assert_eq!(
+            filter.evaluate_with_tag("sub.custom-only.example").1,
+            "Custom List"
+        );
+
+        // Custom Rule takes precedence over REF #1..#5 and Custom List
+        filter
+            .add_custom_domain("shared.example")
+            .expect("add custom rule");
+        assert_eq!(filter.evaluate_with_tag("shared.example").1, "Custom Rule");
+
+        // Allowlist overrides everything
+        filter.add_allow_rule("safe.shared.example");
+        assert_eq!(
+            filter.evaluate_with_tag("safe.shared.example"),
+            (DnsVerdict::Allow, "Allowed".to_string())
+        );
+
+        // Toggle custom rule & custom URL off/on
+        assert!(filter.toggle_custom_domain("shared.example", false));
+        assert_eq!(filter.evaluate_with_tag("shared.example").1, "REF #2");
+        assert!(filter.toggle_custom_url("https://lists.example.org/custom.txt", false));
+        assert_eq!(filter.evaluate("custom-only.example"), DnsVerdict::Allow);
+        assert!(filter.remove_custom_url("https://lists.example.org/custom.txt"));
+        assert!(!filter.remove_custom_url("https://lists.example.org/custom.txt"));
+    }
+
+    #[test]
+    fn test_apply_config_sync_merge_replace_and_atomicity() {
+        let mut filter = DnsFilterEngine::new();
+        filter
+            .add_custom_url("https://existing.example.org/list.txt")
+            .expect("add url");
+        filter
+            .add_custom_domain("existing-rule.example")
+            .expect("add domain");
+
+        // Invalid input must be rejected atomically without mutating existing state
+        let err = filter.apply_config_sync(
+            &[5],
+            &["http://insecure.example.org/list.txt".to_string()],
+            &["valid-new.example".to_string()],
+            true,
+        );
+        assert!(err.is_err());
+        assert_eq!(filter.enabled_catalog_ids(), vec![1, 2, 3, 4]);
+        assert_eq!(filter.custom_lists().len(), 1);
+        assert_eq!(filter.custom_domains().len(), 1);
+
+        // Merge mode preserves existing enabled items and adds new ones
+        filter
+            .apply_config_sync(
+                &[5],
+                &["https://merged.example.org/list.txt".to_string()],
+                &["merged-rule.example".to_string()],
+                false,
+            )
+            .expect("merge sync");
+        assert_eq!(filter.enabled_catalog_ids(), vec![1, 2, 3, 4, 5]);
+        assert_eq!(filter.custom_lists().len(), 2);
+        assert_eq!(filter.custom_domains().len(), 2);
+
+        // Replace mode replaces catalog toggles, custom URLs, and custom domains
+        filter
+            .apply_config_sync(
+                &[1, 3],
+                &["https://replaced.example.org/list.txt".to_string()],
+                &["replaced-rule.example".to_string()],
+                true,
+            )
+            .expect("replace sync");
+        assert_eq!(filter.enabled_catalog_ids(), vec![1, 3]);
+        assert_eq!(filter.custom_lists().len(), 1);
+        assert_eq!(
+            filter.custom_lists()[0].url,
+            "https://replaced.example.org/list.txt"
+        );
+        assert_eq!(filter.custom_domains().len(), 1);
+        assert_eq!(filter.custom_domains()[0].domain, "replaced-rule.example");
+        assert_eq!(filter.evaluate("existing-rule.example"), DnsVerdict::Allow);
+    }
+}

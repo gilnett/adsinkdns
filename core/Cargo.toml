@@ -1,0 +1,29 @@
+[package]
+name = "privsuite-core"
+version = "0.2.0"
+edition = "2021"
+authors = ["gilnett"]
+license = "GPL-3.0-only"
+repository = "https://codeberg.org/gilnett/privsuite"
+publish = false
+description = "High-performance privacy-first local P2P networking, pairing, and filtering engine"
+
+[dependencies]
+tokio = { version = "1.38", features = ["full"] }
+bytes = "1.6"
+blake3 = "1.5"
+chacha20poly1305 = "0.10"
+ed25519-dalek = { version = "2.1", features = ["rand_core"] }
+x25519-dalek = { version = "2.0", features = ["static_secrets"] }
+rand = "0.8"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "1.0"
+tracing = "0.1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+rqrr = { version = "0.11", default-features = false }
+ureq = { version = "3.4.2", default-features = false, features = ["rustls", "gzip"] }
+qrcode = { version = "0.15", default-features = false }
+
+[dev-dependencies]
+tempfile = "3.10"

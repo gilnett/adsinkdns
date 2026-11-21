@@ -1,0 +1,45 @@
+# Rust / Cargo build outputs
+/target/
+**/target/
+
+# Compiled native FFI libraries & backups
+*.dll
+*.dll.old
+*.so
+*.dylib
+*.pdb
+*.lib
+*.exp
+/app/android/app/src/main/jniLibs/
+
+# Flutter / Dart / Gradle build outputs
+/app/build/
+/app/.dart_tool/
+/app/.flutter-plugins
+/app/.flutter-plugins-dependencies
+/app/.packages
+/app/.pub-cache/
+/app/.pub/
+/app/coverage/
+/app/android/.gradle/
+/app/android/captures/
+/app/android/local.properties
+/app/android/app/debug/
+/app/android/app/profile/
+/app/android/app/release/
+/app/windows/flutter/ephemeral/
+/app/linux/flutter/ephemeral/
+/app/macos/Flutter/ephemeral/
+
+# Local E2E scratch & temporary harnesses
+/tests_e2e/
+/tests_e2e_v02/
+
+# IDE & OS metadata
+.idea/
+.vscode/
+*.iml
+*.swp
+*.log
+.DS_Store
+Thumbs.db

@@ -1,0 +1,411 @@
+package com.privsuite.app.privsuite_app
+
+import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.hardware.camera2.CameraAccessException
+import android.hardware.camera2.CameraManager
+import android.net.VpnService
+import android.os.Build
+import com.privsuite.app.ChannelContract
+import com.privsuite.app.DnsVpnPacketCodec
+import com.privsuite.app.PrivSuiteVpnService
+import com.privsuite.app.QrCameraSessionBridge
+import com.privsuite.app.QrCaptureActivity
+import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.EventChannel
+import io.flutter.plugin.common.MethodCall
+import io.flutter.plugin.common.MethodChannel
+
+class MainActivity : FlutterActivity() {
+
+    private val vpnConsentCoordinator = ChannelContract.VpnConsentCoordinator()
+    private val qrCameraCoordinator = ChannelContract.QrCameraCoordinator()
+
+    private var pendingVpnResult: MethodChannel.Result? = null
+    private var pendingVpnDnsPort: Int = DnsVpnPacketCodec.DEFAULT_LOCAL_DNS_PORT
+
+    private var pendingPermissionResult: MethodChannel.Result? = null
+    private var pendingCaptureResult: MethodChannel.Result? = null
+    private var pendingLiveScanResult: MethodChannel.Result? = null
+    private var pendingLiveScanIntervalMs: Int = ChannelContract.DEFAULT_FRAME_INTERVAL_MS
+    private var pendingSingleCaptureAfterPerm: Boolean = false
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            ChannelContract.VPN_CHANNEL,
+        ).setMethodCallHandler { call, result ->
+            handleVpnMethodCall(call, result)
+        }
+
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            ChannelContract.QR_CAMERA_CHANNEL,
+        ).setMethodCallHandler { call, result ->
+            handleQrCameraMethodCall(call, result)
+        }
+
+        EventChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            ChannelContract.QR_CAMERA_FRAMES_EVENT_CHANNEL,
+        ).setStreamHandler(object : EventChannel.StreamHandler {
+            override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                QrCameraSessionBridge.setEventSink(events)
+            }
+
+            override fun onCancel(arguments: Any?) {
+                QrCameraSessionBridge.setEventSink(null)
+            }
+        })
+
+        QrCameraSessionBridge.setOnLiveClosedCallback {
+            qrCameraCoordinator.onLiveScanEnded()
+        }
+    }
+
+    private fun handleVpnMethodCall(call: MethodCall, result: MethodChannel.Result) {
+        when (call.method) {
+            ChannelContract.METHOD_START_VPN -> {
+                val requestedPort = call.argument<Int>(ChannelContract.ARG_DNS_PORT)
+                    ?: DnsVpnPacketCodec.DEFAULT_LOCAL_DNS_PORT
+                val dnsPort = if (requestedPort in 1..65535) {
+                    requestedPort
+                } else {
+                    DnsVpnPacketCodec.DEFAULT_LOCAL_DNS_PORT
+                }
+
+                val prepareIntent = VpnService.prepare(this)
+                val action = vpnConsentCoordinator.onStartRequested(
+                    needsConsentDialog = prepareIntent != null,
+                    isAlreadyActive = PrivSuiteVpnService.isRunning.get(),
+                )
+
+                when (action) {
+                    ChannelContract.VpnConsentCoordinator.StartAction.REJECT_BUSY -> {
+                        result.error(
+                            "VPN_PREPARE_IN_PROGRESS",
+                            "VPN consent dialog is already pending",
+                            null,
+                        )
+                    }
+                    ChannelContract.VpnConsentCoordinator.StartAction.ALREADY_ACTIVE -> {
+                        result.success(true)
+                    }
+                    ChannelContract.VpnConsentCoordinator.StartAction.START_SERVICE_IMMEDIATELY -> {
+                        startVpnServiceWithResult(dnsPort, result)
+                    }
+                    ChannelContract.VpnConsentCoordinator.StartAction.LAUNCH_CONSENT_INTENT -> {
+                        pendingVpnDnsPort = dnsPort
+                        pendingVpnResult = result
+                        try {
+                            @Suppress("DEPRECATION")
+                            startActivityForResult(
+                                prepareIntent,
+                                ChannelContract.REQUEST_CODE_VPN_PREPARE,
+                            )
+                        } catch (e: Exception) {
+                            vpnConsentCoordinator.reset()
+                            pendingVpnResult = null
+                            result.error(
+                                "VPN_PREPARE_FAILED",
+                                e.message ?: "Unable to launch VPN consent dialog",
+                                null,
+                            )
+                        }
+                    }
+                }
+            }
+
+            ChannelContract.METHOD_STOP_VPN -> {
+                if (PrivSuiteVpnService.isRunning.get()) {
+                    val stopIntent = Intent(this, PrivSuiteVpnService::class.java).apply {
+                        action = PrivSuiteVpnService.ACTION_STOP
+                    }
+                    startService(stopIntent)
+                }
+                result.success(true)
+            }
+
+            ChannelContract.METHOD_IS_VPN_ACTIVE -> {
+                result.success(PrivSuiteVpnService.isRunning.get())
+            }
+
+            else -> result.notImplemented()
+        }
+    }
+
+    private fun startVpnServiceWithResult(dnsPort: Int, result: MethodChannel.Result) {
+        val intent = Intent(this, PrivSuiteVpnService::class.java).apply {
+            action = PrivSuiteVpnService.ACTION_START
+            putExtra(PrivSuiteVpnService.EXTRA_DNS_PORT, dnsPort)
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(intent)
+            } else {
+                startService(intent)
+            }
+            result.success(true)
+        } catch (e: SecurityException) {
+            result.error("VPN_START_FAILED", e.message ?: "SecurityException starting VPN", null)
+        } catch (e: IllegalStateException) {
+            result.error("VPN_START_FAILED", e.message ?: "IllegalStateException starting VPN", null)
+        }
+    }
+
+    private fun handleQrCameraMethodCall(call: MethodCall, result: MethodChannel.Result) {
+        when (call.method) {
+            ChannelContract.METHOD_IS_CAMERA_AVAILABLE -> {
+                result.success(isCameraHardwareAvailable())
+            }
+
+            ChannelContract.METHOD_HAS_CAMERA_PERMISSION -> {
+                result.success(hasCameraPermissionGranted())
+            }
+
+            ChannelContract.METHOD_REQUEST_CAMERA_PERMISSION -> {
+                when (qrCameraCoordinator.onPermissionRequested(hasCameraPermissionGranted())) {
+                    ChannelContract.QrCameraCoordinator.PermissionAction.ALREADY_GRANTED -> {
+                        result.success(true)
+                    }
+                    ChannelContract.QrCameraCoordinator.PermissionAction.REJECT_BUSY -> {
+                        result.error(
+                            "CAMERA_PERMISSION_IN_PROGRESS",
+                            "Camera permission request already pending",
+                            null,
+                        )
+                    }
+                    ChannelContract.QrCameraCoordinator.PermissionAction.LAUNCH_PERMISSION_REQUEST -> {
+                        pendingPermissionResult = result
+                        pendingSingleCaptureAfterPerm = false
+                        requestPermissions(
+                            arrayOf(Manifest.permission.CAMERA),
+                            ChannelContract.REQUEST_CODE_CAMERA_PERMISSION,
+                        )
+                    }
+                }
+            }
+
+            ChannelContract.METHOD_START_LIVE_SCAN -> {
+                val intervalMs = ChannelContract.clampFrameIntervalMs(
+                    call.argument<Int>(ChannelContract.ARG_INTERVAL_MS),
+                )
+                val action = qrCameraCoordinator.onStartLiveScanRequested(
+                    cameraAvailable = isCameraHardwareAvailable(),
+                    hasPermission = hasCameraPermissionGranted(),
+                )
+                when (action) {
+                    ChannelContract.QrCameraCoordinator.LiveScanAction.REJECT_CAMERA_UNAVAILABLE -> {
+                        result.error("CAMERA_UNAVAILABLE", "No camera available on device", null)
+                    }
+                    ChannelContract.QrCameraCoordinator.LiveScanAction.REJECT_BUSY -> {
+                        result.error("CAMERA_BUSY", "Camera scan or permission already active", null)
+                    }
+                    ChannelContract.QrCameraCoordinator.LiveScanAction.LAUNCH_LIVE_SCAN -> {
+                        launchLiveQrActivity(intervalMs, result)
+                    }
+                    ChannelContract.QrCameraCoordinator.LiveScanAction.REQUEST_PERMISSION_FIRST -> {
+                        pendingLiveScanIntervalMs = intervalMs
+                        pendingLiveScanResult = result
+                        pendingSingleCaptureAfterPerm = false
+                        requestPermissions(
+                            arrayOf(Manifest.permission.CAMERA),
+                            ChannelContract.REQUEST_CODE_CAMERA_PERMISSION,
+                        )
+                    }
+                }
+            }
+
+            ChannelContract.METHOD_STOP_LIVE_SCAN -> {
+                QrCameraSessionBridge.requestCloseActiveActivity()
+                qrCameraCoordinator.onLiveScanEnded()
+                result.success(true)
+            }
+
+            ChannelContract.METHOD_CAPTURE_QR_FRAME -> {
+                val action = qrCameraCoordinator.onCaptureRequested(
+                    cameraAvailable = isCameraHardwareAvailable(),
+                    hasPermission = hasCameraPermissionGranted(),
+                )
+                when (action) {
+                    ChannelContract.QrCameraCoordinator.CaptureAction.REJECT_CAMERA_UNAVAILABLE -> {
+                        result.error("CAMERA_UNAVAILABLE", "No camera available on device", null)
+                    }
+                    ChannelContract.QrCameraCoordinator.CaptureAction.REJECT_BUSY -> {
+                        result.error("CAMERA_BUSY", "Camera capture or scan already active", null)
+                    }
+                    ChannelContract.QrCameraCoordinator.CaptureAction.LAUNCH_CAPTURE -> {
+                        launchSingleCaptureActivity(result)
+                    }
+                    ChannelContract.QrCameraCoordinator.CaptureAction.REQUEST_PERMISSION_FIRST -> {
+                        pendingCaptureResult = result
+                        pendingSingleCaptureAfterPerm = true
+                        requestPermissions(
+                            arrayOf(Manifest.permission.CAMERA),
+                            ChannelContract.REQUEST_CODE_CAMERA_PERMISSION,
+                        )
+                    }
+                }
+            }
+
+            else -> result.notImplemented()
+        }
+    }
+
+    private fun launchLiveQrActivity(intervalMs: Int, result: MethodChannel.Result) {
+        val intent = Intent(this, QrCaptureActivity::class.java).apply {
+            putExtra(ChannelContract.EXTRA_QR_MODE, ChannelContract.MODE_LIVE)
+            putExtra(ChannelContract.EXTRA_INTERVAL_MS, intervalMs)
+        }
+        try {
+            startActivity(intent)
+            result.success(true)
+        } catch (e: Exception) {
+            qrCameraCoordinator.onLiveScanEnded()
+            result.error("CAMERA_LAUNCH_FAILED", e.message ?: "Unable to launch QR camera", null)
+        }
+    }
+
+    private fun launchSingleCaptureActivity(result: MethodChannel.Result) {
+        QrCameraSessionBridge.setSingleCaptureBytes(null)
+        pendingCaptureResult = result
+        val intent = Intent(this, QrCaptureActivity::class.java).apply {
+            putExtra(ChannelContract.EXTRA_QR_MODE, ChannelContract.MODE_SINGLE)
+        }
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, ChannelContract.REQUEST_CODE_QR_CAPTURE)
+        } catch (e: Exception) {
+            pendingCaptureResult = null
+            qrCameraCoordinator.reset()
+            result.error("CAMERA_LAUNCH_FAILED", e.message ?: "Unable to launch QR capture", null)
+        }
+    }
+
+    private fun isCameraHardwareAvailable(): Boolean {
+        if (!packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)) {
+            return false
+        }
+        val manager = getSystemService(Context.CAMERA_SERVICE) as? CameraManager ?: return false
+        return try {
+            manager.cameraIdList.isNotEmpty()
+        } catch (_: CameraAccessException) {
+            false
+        }
+    }
+
+    private fun hasCameraPermissionGranted(): Boolean {
+        return checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        val isOk = resultCode == Activity.RESULT_OK
+
+        when (vpnConsentCoordinator.onActivityResult(requestCode, isOk)) {
+            ChannelContract.VpnConsentCoordinator.ActivityResultDecision.CONSENT_GRANTED_START_SERVICE -> {
+                val pending = pendingVpnResult
+                pendingVpnResult = null
+                if (pending != null) {
+                    startVpnServiceWithResult(pendingVpnDnsPort, pending)
+                }
+                return
+            }
+            ChannelContract.VpnConsentCoordinator.ActivityResultDecision.CONSENT_DENIED -> {
+                val pending = pendingVpnResult
+                pendingVpnResult = null
+                pending?.success(false)
+                return
+            }
+            ChannelContract.VpnConsentCoordinator.ActivityResultDecision.IGNORE_FOREIGN_REQUEST -> Unit
+        }
+
+        val capturedBytes = if (requestCode == ChannelContract.REQUEST_CODE_QR_CAPTURE) {
+            QrCameraSessionBridge.consumeSingleCaptureBytes()
+        } else {
+            null
+        }
+        when (qrCameraCoordinator.onCaptureActivityResult(requestCode, isOk, capturedBytes)) {
+            ChannelContract.QrCameraCoordinator.CaptureResultDecision.DELIVER_BYTES -> {
+                val pending = pendingCaptureResult
+                pendingCaptureResult = null
+                pending?.success(capturedBytes)
+                return
+            }
+            ChannelContract.QrCameraCoordinator.CaptureResultDecision.CANCELLED,
+            ChannelContract.QrCameraCoordinator.CaptureResultDecision.EMPTY_BYTES -> {
+                val pending = pendingCaptureResult
+                pendingCaptureResult = null
+                pending?.success(null)
+                return
+            }
+            ChannelContract.QrCameraCoordinator.CaptureResultDecision.IGNORE_FOREIGN_REQUEST -> Unit
+        }
+
+        super.onActivityResult(requestCode, resultCode, data)
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
+        when (qrCameraCoordinator.onPermissionResult(requestCode, granted)) {
+            ChannelContract.QrCameraCoordinator.PermissionResultDecision.GRANTED -> {
+                val permRes = pendingPermissionResult
+                pendingPermissionResult = null
+                permRes?.success(true)
+
+                val liveRes = pendingLiveScanResult
+                pendingLiveScanResult = null
+                if (liveRes != null) {
+                    qrCameraCoordinator.onPendingLiveScanPermissionGranted()
+                    launchLiveQrActivity(pendingLiveScanIntervalMs, liveRes)
+                }
+
+                val capRes = pendingCaptureResult
+                if (pendingSingleCaptureAfterPerm && capRes != null) {
+                    pendingSingleCaptureAfterPerm = false
+                    qrCameraCoordinator.onPendingCapturePermissionGranted()
+                    launchSingleCaptureActivity(capRes)
+                }
+                return
+            }
+            ChannelContract.QrCameraCoordinator.PermissionResultDecision.DENIED -> {
+                val permRes = pendingPermissionResult
+                pendingPermissionResult = null
+                permRes?.success(false)
+
+                val liveRes = pendingLiveScanResult
+                pendingLiveScanResult = null
+                liveRes?.success(false)
+
+                val capRes = pendingCaptureResult
+                if (pendingSingleCaptureAfterPerm && capRes != null) {
+                    pendingSingleCaptureAfterPerm = false
+                    pendingCaptureResult = null
+                    capRes.success(null)
+                }
+                return
+            }
+            ChannelContract.QrCameraCoordinator.PermissionResultDecision.IGNORE_FOREIGN_REQUEST -> Unit
+        }
+
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+    }
+
+    override fun onDestroy() {
+        QrCameraSessionBridge.setOnLiveClosedCallback(null)
+        QrCameraSessionBridge.setEventSink(null)
+        vpnConsentCoordinator.reset()
+        qrCameraCoordinator.reset()
+        super.onDestroy()
+    }
+}

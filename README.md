@@ -1,0 +1,123 @@
+<p align="center">
+  <img src="assets/logo.svg" alt="PrivSuite Logo" width="128" height="128" />
+</p>
+
+<h1 align="center">PrivSuite</h1>
+
+<p align="center">
+  <strong>Local-first DNS sinkhole, ad &amp; tracker blocker, SafeSearch enforcer, and signed config sync in Rust &amp; Flutter.</strong>
+</p>
+
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0--only-28C752.svg" alt="License: GPL-3.0-only" /></a>
+  <a href="https://codeberg.org/gilnett/privsuite"><img src="https://img.shields.io/badge/Codeberg-Primary%20EU%20Repo-2185D0?logo=codeberg&logoColor=white" alt="Codeberg Primary EU Repo" /></a>
+  <a href="SECURITY.md"><img src="https://img.shields.io/badge/Security-Policy-E3B341.svg" alt="Security Policy" /></a>
+  <a href="docs/ARCHITECTURE.md"><img src="https://img.shields.io/badge/Docs-Architecture-A371F7.svg" alt="Architecture Docs" /></a>
+</p>
+
+<p align="center">
+  <a href="#overview">Overview</a> •
+  <a href="#windows-desktop-screenshots">Windows Desktop</a> •
+  <a href="#android-mobile-screenshots">Android Mobile</a> •
+  <a href="#key-features">Key Features</a> •
+  <a href="#building-from-source">Build</a> •
+  <a href="docs/ARCHITECTURE.md">Architecture</a> •
+  <a href="SECURITY.md">Security</a> •
+  <a href="CONTRIBUTING.md">Contributing</a> •
+  <a href="CODE_OF_CONDUCT.md">Code of Conduct</a> •
+  <a href="LICENSE">License</a>
+</p>
+
+---
+
+## Overview
+
+**PrivSuite** is a zero-telemetry, local-first DNS sinkhole and ad/tracker filtering suite built in **Rust** (`privsuite-core`, `privsuite-bridge`) with a cross-platform **Flutter** interface (`app/`) for **Windows Desktop** and **Android**:
+
+- **Primary Repository (EU)**: [https://codeberg.org/gilnett/privsuite](https://codeberg.org/gilnett/privsuite)
+- **GitHub Mirror**: *Not available yet (pending mirror setup)*
+- **Technical Architecture**: See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+
+---
+
+## Windows Desktop Screenshots
+
+<p align="center">
+  <img src="assets/pc-console.jpg" alt="Windows DNS Console" width="420" />
+  <img src="assets/pc-logs.jpg" alt="Windows Query Audit Logs" width="420" />
+</p>
+
+<p align="center">
+  <img src="assets/pc-filters.jpg" alt="Windows Reference-ID Filter Lists" width="420" />
+  <img src="assets/pc-sync.jpg" alt="Windows QR &amp; PS1 Config Sync" width="420" />
+</p>
+
+---
+
+## Android Mobile Screenshots
+
+<p align="center">
+  <img src="assets/android-home.jpg" alt="Android Hexagonal Shield Home" width="205" />
+  <img src="assets/android-logs.jpg" alt="Android Live DNS Query Logs" width="205" />
+  <img src="assets/android-sync.jpg" alt="Android Anti-Quishing QR Config Sync" width="205" />
+  <img src="assets/android-settings.jpg" alt="Android Protection Settings" width="205" />
+</p>
+
+---
+
+## Key Features
+
+- **Local DNS Sinkhole & Upstream Forwarder** (Windows & Android)
+- **Rootless Android DNS VPN** (User-space interception without root)
+- **1-Click Windows System DNS Toggle** (IPv4 & IPv6 routing with automatic DHCP restore)
+- **Built-in & Custom Filter Lists** (Offline core list, EasyPrivacy, StevenBlack, AdGuard DNS, Phishing Army, and custom HTTPS lists)
+- **Strict SafeSearch Enforcement** (Search engine VIP rewriting at the DNS level)
+- **Signed QR & Offline Config Sync** (One-way/two-way PC and Phone sync with Anti-Quishing protection and Opt-In LAN mode)
+
+---
+
+## Building from Source
+
+### 1. Rust Core & FFI Bridge
+
+```powershell
+cargo test --workspace -- --test-threads=1
+cargo clippy --workspace --all-targets -- -D warnings
+cargo build --release -p privsuite-bridge
+```
+
+### 2. Windows Desktop Release
+
+```powershell
+Copy-Item target\release\privsuite_bridge.dll app\privsuite_bridge.dll -Force
+Set-Location app
+flutter test
+flutter build windows --release
+Copy-Item privsuite_bridge.dll build\windows\x64\runner\Release\privsuite_bridge.dll -Force
+```
+
+### 3. Android Release APK (`cargo-ndk`)
+
+```powershell
+cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o app\android\app\src\main\jniLibs build --release -p privsuite-bridge
+Set-Location app
+flutter build apk --release
+```
+
+---
+
+## Project Governance & Community Files
+
+- **Architecture Specification**: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+- **Security Policy & Vulnerability Reporting**: [SECURITY.md](SECURITY.md)
+- **Contribution Guidelines**: [CONTRIBUTING.md](CONTRIBUTING.md)
+- **Code of Conduct**: [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
+- **License**: [LICENSE](LICENSE) (`GPL-3.0-only`)
+
+---
+
+## License
+
+Copyright (C) 2026 gilnett
+
+This program is free software: you can redistribute it and/or modify it under the terms of the **GNU General Public License version 3 only** (`GPL-3.0-only`) as published by the Free Software Foundation. See [LICENSE](LICENSE) for the full text.
