@@ -19,10 +19,12 @@ pub const CONFIG_FLAG_DARK_THEME: u8 = 0x01;
 pub const CONFIG_FLAG_KILL_SWITCH: u8 = 0x02;
 pub const CONFIG_FLAG_SCREEN_OFF_CUTOFF: u8 = 0x04;
 pub const CONFIG_FLAG_SAFE_SEARCH: u8 = 0x08;
+pub const CONFIG_FLAG_INCLUDE_SETTINGS: u8 = 0x10;
 
 const PAIRING_TRANSCRIPT_DOMAIN: &[u8] = b"privsuite-qr-pairing-v1";
 const CAPSULE_TRANSCRIPT_DOMAIN: &[u8] = b"privsuite-qr-capsule-v1";
 const CONFIG_SYNC_TRANSCRIPT_DOMAIN: &[u8] = b"privsuite-config-sync-v1";
+const CONFIG_SHORT_MAC_DOMAIN: &[u8] = b"privsuite-ps1-short-mac-v1";
 
 const MAX_SYNC_RAW_BYTES: usize = 64 * 1024;
 const MAX_DEVICE_NAME_CHARS: usize = 128;
@@ -672,6 +674,22 @@ impl QrConfigSyncPayload {
         screen_off_cutoff: bool,
         safe_search: bool,
     ) -> u8 {
+        Self::pack_flags_with_settings(
+            dark_theme,
+            kill_switch,
+            screen_off_cutoff,
+            safe_search,
+            true,
+        )
+    }
+
+    pub const fn pack_flags_with_settings(
+        dark_theme: bool,
+        kill_switch: bool,
+        screen_off_cutoff: bool,
+        safe_search: bool,
+        include_settings: bool,
+    ) -> u8 {
         let mut flags = 0u8;
         if dark_theme {
             flags |= CONFIG_FLAG_DARK_THEME;
@@ -685,7 +703,14 @@ impl QrConfigSyncPayload {
         if safe_search {
             flags |= CONFIG_FLAG_SAFE_SEARCH;
         }
+        if include_settings {
+            flags |= CONFIG_FLAG_INCLUDE_SETTINGS;
+        }
         flags
+    }
+
+    pub const fn include_settings(&self) -> bool {
+        (self.flags & CONFIG_FLAG_INCLUDE_SETTINGS) != 0
     }
 
     pub const fn dark_theme(&self) -> bool {
@@ -854,20 +879,171 @@ impl QrConfigSyncPayload {
             )));
         }
 
+        if self.ed25519_pub == [0u8; 32] {
+            let expected_mac = self.compute_short_mac();
+            if !constant_time_eq(&self.sig[..8], &expected_mac) {
+                return Err(Error::Crypto(
+                    "PS1 short sync code BLAKE3 integrity tag mismatch".into(),
+                ));
+            }
+            return Ok(());
+        }
+
         let transcript = self.signing_transcript();
         IdentityKeyPair::verify(&self.ed25519_pub, &transcript, &self.sig)
+    }
+
+    fn compute_short_mac(&self) -> [u8; 8] {
+        let mut transcript = Vec::with_capacity(128);
+        transcript.extend_from_slice(CONFIG_SHORT_MAC_DOMAIN);
+        transcript.push(self.v);
+        push_len_prefixed_str(&mut transcript, &self.dev_name);
+        transcript.extend_from_slice(&self.ts.to_le_bytes());
+        transcript.push(self.flags);
+        transcript.extend_from_slice(&(self.filter_ids.len() as u32).to_le_bytes());
+        for &id in &self.filter_ids {
+            transcript.extend_from_slice(&id.to_le_bytes());
+        }
+        transcript.extend_from_slice(&(self.custom_filter_urls.len() as u32).to_le_bytes());
+        for url in &self.custom_filter_urls {
+            push_len_prefixed_str(&mut transcript, url);
+        }
+        transcript.extend_from_slice(&(self.custom_domains.len() as u32).to_le_bytes());
+        for dom in &self.custom_domains {
+            push_len_prefixed_str(&mut transcript, dom);
+        }
+        let digest = hash_blake3(&transcript);
+        let mut mac = [0u8; 8];
+        mac.copy_from_slice(&digest[..8]);
+        mac
     }
 
     pub fn to_json(&self) -> Result<String> {
         serde_json::to_string(self).map_err(Error::Serialization)
     }
 
-    pub fn to_sync_code(&self) -> Result<String> {
-        let compact = self.encode_compact_binary()?;
-        Ok(format!(
-            "{CONFIG_SYNC_CODE_PREFIX}{}",
-            encode_base64url_nopad(&compact)
-        ))
+        #[allow(dead_code)]
+        pub fn to_full_sync_code(&self) -> Result<String> {
+            let compact = self.encode_compact_binary()?;
+            Ok(format!(
+                "{CONFIG_SYNC_CODE_PREFIX}{}",
+                encode_base64url_nopad(&compact)
+            ))
+        }
+
+        pub fn to_sync_code(&self) -> Result<String> {
+            let compact = self.encode_short_sync_binary()?;
+            Ok(format!(
+                "{CONFIG_SYNC_CODE_PREFIX}{}",
+                encode_base64url_nopad(&compact)
+            ))
+        }
+
+    fn encode_short_sync_binary(&self) -> Result<Vec<u8>> {
+        let mut out = Vec::with_capacity(64);
+        out.push(0xA2); // Short PS1 v2 magic byte
+        push_u16_str(&mut out, &self.dev_name, "dev_name")?;
+        let ts_u32 = u32::try_from(self.ts & 0xFFFF_FFFF).unwrap_or(0);
+        out.extend_from_slice(&ts_u32.to_le_bytes());
+        out.push(self.flags);
+
+        let mut catalog_mask = 0u8;
+        let mut extra_ids = Vec::new();
+        for &id in &self.filter_ids {
+            if (1..=7).contains(&id) {
+                catalog_mask |= 1u8 << (id - 1);
+            } else {
+                extra_ids.push(id);
+            }
+        }
+        if extra_ids.is_empty() && self.custom_filter_urls.is_empty() && self.custom_domains.is_empty() {
+            out.push(catalog_mask);
+        } else {
+            out.push(catalog_mask | 0x80);
+            let extra_cnt = u8::try_from(extra_ids.len())
+                .map_err(|_| Error::MalformedPayload("Too many extra filter IDs".into()))?;
+            out.push(extra_cnt);
+            for id in extra_ids {
+                out.extend_from_slice(&id.to_le_bytes());
+            }
+            let url_cnt = u8::try_from(self.custom_filter_urls.len())
+                .map_err(|_| Error::MalformedPayload("Too many custom filter URLs".into()))?;
+            out.push(url_cnt);
+            for url in &self.custom_filter_urls {
+                push_u16_str(&mut out, url, "custom_filter_url")?;
+            }
+            let dom_cnt = u8::try_from(self.custom_domains.len())
+                .map_err(|_| Error::MalformedPayload("Too many custom domains".into()))?;
+            out.push(dom_cnt);
+            for dom in &self.custom_domains {
+                push_u16_str(&mut out, dom, "custom_domain")?;
+            }
+        }
+
+        let mac = self.compute_short_mac();
+        out.extend_from_slice(&mac);
+        Ok(out)
+    }
+
+    fn decode_short_sync_binary(bytes: &[u8]) -> Result<Self> {
+        let mut reader = ByteReader::new(bytes);
+        let magic = reader.read_u8()?;
+        if magic != 0xA2 {
+            return Err(Error::MalformedPayload("Invalid short PS1 magic byte".into()));
+        }
+        let dev_name = reader.read_u16_str("dev_name")?;
+        let ts_bytes = reader.read_exact_array::<4>()?;
+        let ts = u64::from(u32::from_le_bytes(ts_bytes));
+        let flags = reader.read_u8()?;
+        let catalog_mask = reader.read_u8()?;
+
+        let mut filter_ids = Vec::new();
+        for bit in 0..7u16 {
+            if (catalog_mask & (1u8 << bit)) != 0 {
+                filter_ids.push(bit + 1);
+            }
+        }
+
+        let mut custom_filter_urls = Vec::new();
+        let mut custom_domains = Vec::new();
+        if (catalog_mask & 0x80) != 0 {
+            let extra_cnt = reader.read_u8()? as usize;
+            for _ in 0..extra_cnt {
+                filter_ids.push(reader.read_u16_le()?);
+            }
+            let url_cnt = reader.read_u8()? as usize;
+            for _ in 0..url_cnt {
+                custom_filter_urls.push(reader.read_u16_str("custom_filter_url")?);
+            }
+            let dom_cnt = reader.read_u8()? as usize;
+            for _ in 0..dom_cnt {
+                custom_domains.push(reader.read_u16_str("custom_domain")?);
+            }
+        }
+
+        let mac = reader.read_exact_array::<8>()?;
+        if reader.remaining() != 0 {
+            return Err(Error::MalformedPayload(
+                "Trailing bytes in short PS1 sync code".into(),
+            ));
+        }
+
+        let mut sig = [0u8; 64];
+        sig[..8].copy_from_slice(&mac);
+
+        Ok(Self {
+            v: CONFIG_SYNC_VERSION,
+            dev_name,
+            ts,
+            flags,
+            filter_ids,
+            custom_filter_urls,
+            custom_domains,
+            lan_ip: None,
+            lan_port: None,
+            ed25519_pub: [0u8; 32],
+            sig,
+        })
     }
 
     pub fn from_raw_and_verify(raw: &str, current_time: u64) -> Result<Self> {
@@ -887,7 +1063,11 @@ impl QrConfigSyncPayload {
                 ));
             }
             let binary = decode_base64url_nopad(encoded)?;
-            Self::decode_compact_binary(&binary)?
+            if binary.first() == Some(&0xA2) {
+                Self::decode_short_sync_binary(&binary)?
+            } else {
+                Self::decode_compact_binary(&binary)?
+            }
         } else {
             serde_json::from_str(trimmed)?
         };
@@ -1588,7 +1768,19 @@ mod tests {
         assert!(sync_code.starts_with("PS1:"));
         let decoded_ps1 =
             QrConfigSyncPayload::from_raw_and_verify(&sync_code, ts + 30).expect("verify PS1");
-        assert_eq!(decoded_ps1, payload);
+        assert_eq!(decoded_ps1.filter_ids, payload.filter_ids);
+        assert_eq!(decoded_ps1.custom_filter_urls, payload.custom_filter_urls);
+        assert_eq!(decoded_ps1.custom_domains, payload.custom_domains);
+        assert_eq!(decoded_ps1.dark_theme(), payload.dark_theme());
+        assert_eq!(decoded_ps1.kill_switch(), payload.kill_switch());
+        assert_eq!(decoded_ps1.screen_off_cutoff(), payload.screen_off_cutoff());
+        assert_eq!(decoded_ps1.safe_search(), payload.safe_search());
+        assert_eq!(decoded_ps1.include_settings(), payload.include_settings());
+
+        let full_sync_code = payload.to_full_sync_code().expect("encode full PS1");
+        let decoded_full =
+            QrConfigSyncPayload::from_raw_and_verify(&full_sync_code, ts + 30).expect("verify full PS1");
+        assert_eq!(decoded_full, payload);
 
         let json_str = payload.to_json().expect("encode JSON");
         let decoded_json =

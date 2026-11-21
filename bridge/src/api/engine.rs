@@ -401,8 +401,8 @@ impl PrivSuiteEngine {
         dns_lookup_test_inner(&self.inner, domain, qtype)
     }
 
-    pub async fn config_sync_export(&self) -> Result<ConfigSyncExportDto, BridgeError> {
-        config_sync_export_inner(&self.inner)
+    pub async fn config_sync_export(&self, include_settings: bool) -> Result<ConfigSyncExportDto, BridgeError> {
+        config_sync_export_inner(&self.inner, include_settings)
     }
 
     pub async fn config_sync_inspect(

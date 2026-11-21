@@ -260,6 +260,7 @@ pub struct ConfigSyncInspectDto {
     pub kill_switch: bool,
     pub screen_off_cutoff: bool,
     pub safe_search: bool,
+    pub include_settings: bool,
     pub filter_ids: Vec<u16>,
     pub custom_filter_urls: Vec<String>,
     pub custom_domains: Vec<String>,

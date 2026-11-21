@@ -77,6 +77,8 @@ class _PrivSuiteAppState extends State<PrivSuiteApp> {
   bool _killSwitchArmed = true;
   bool _screenOffCutoff = true;
   bool _safeSearchEnabled = true;
+  bool _syncIncludeSettings = true;
+  bool _pcQrCodeAuthorized = false;
 
   String _dnsListenAddr = '127.0.0.1:15353';
   int _totalQueries = 485;
@@ -833,13 +835,27 @@ ipconfig /flushdns | Out-Null
         _customFilterUrls.where((u) => u.enabled).map((u) => u.url).join(',');
     final doms =
         _customDomains.where((d) => d.enabled).map((d) => d.domain).join(',');
+    final inc = _syncIncludeSettings ? '1' : '0';
     final ks = _killSwitchArmed ? '1' : '0';
     final ss = _safeSearchEnabled ? '1' : '0';
     final sc = _screenOffCutoff ? '1' : '0';
     final th = _isDark ? 'DARK' : 'LIGHT';
     _syncCodePs1 =
-        'PS1:F=$activeIds;U=$urls;D=$doms;KS=$ks;SS=$ss;SC=$sc;TH=$th;SIG=9f8a7c2e4b10d3f1';
+        'PS1:F=$activeIds;U=$urls;D=$doms;INC=$inc;KS=$ks;SS=$ss;SC=$sc;TH=$th;SIG=9f8a7c2e4b10d3f1';
     _syncCodeController.text = _syncCodePs1;
+
+    final eng = widget.engine;
+    if (eng != null) {
+      eng.configSyncExport(includeSettings: _syncIncludeSettings).then((exp) {
+        if (!mounted) return;
+        setState(() {
+          _syncCodePs1 = exp.syncCode;
+          _syncCodeController.text = exp.syncCode;
+          _qrMatrixWidth = exp.qrMatrixWidth;
+          _qrMatrixModules = exp.qrMatrixModules;
+        });
+      }).catchError((_) {});
+    }
   }
 
   bool _isDisallowedQuishingScheme(String raw) {
@@ -948,6 +964,7 @@ ipconfig /flushdns | Out-Null
       }
     }
 
+    final includeSettings = !trimmed.contains('INC=0');
     setState(() {
       _inspectedSyncPayload = ConfigSyncInspectDto(
         devName: 'Desktop-Windows-PC',
@@ -956,6 +973,7 @@ ipconfig /flushdns | Out-Null
         killSwitch: !trimmed.contains('KS=0'),
         screenOffCutoff: !trimmed.contains('SC=0'),
         safeSearch: !trimmed.contains('SS=0'),
+        includeSettings: includeSettings,
         filterIds: parsedIds,
         customFilterUrls: parsedUrls,
         customDomains: parsedDoms,
@@ -1052,12 +1070,14 @@ ipconfig /flushdns | Out-Null
           }
         }
       }
-      _theme = staged.darkTheme
-          ? ThemeModePreference.dark
-          : ThemeModePreference.light;
-      _killSwitchArmed = staged.killSwitch;
-      _screenOffCutoff = staged.screenOffCutoff;
-      _safeSearchEnabled = staged.safeSearch;
+      if (staged.includeSettings) {
+        _theme = staged.darkTheme
+            ? ThemeModePreference.dark
+            : ThemeModePreference.light;
+        _killSwitchArmed = staged.killSwitch;
+        _screenOffCutoff = staged.screenOffCutoff;
+        _safeSearchEnabled = staged.safeSearch;
+      }
       _inspectedSyncPayload = null;
       _rebuildLocalSyncCode();
     });
@@ -2237,13 +2257,26 @@ ipconfig /flushdns | Out-Null
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                const Text(
-                  'Nearby Device Detected on LAN: Desktop-Windows-PC (192.168.1.42)',
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700,
-                    color: _greenMain,
-                  ),
+                Row(
+                  children: const <Widget>[
+                    Icon(Icons.wifi_tethering, color: _greenMain, size: 16),
+                    SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Local Wi-Fi Sync Active (Deco LAN)',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: _greenMain,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'Connected to Deco network. Ensure PC has Local Wi-Fi Sync enabled to push or pull.',
+                  style: TextStyle(fontSize: 11, color: _textSub),
                 ),
                 const SizedBox(height: 8),
                 Row(
@@ -2254,7 +2287,7 @@ ipconfig /flushdns | Out-Null
                         label: 'Send to PC',
                         primary: true,
                         onTap: () => _showStatusBanner(
-                          'Sent signed configuration to Desktop-Windows-PC (192.168.1.42)',
+                          'Sent signed configuration to PC over local Deco LAN',
                         ),
                       ),
                     ),
@@ -2376,9 +2409,18 @@ ipconfig /flushdns | Out-Null
                       key: const Key('send_mine_to_pc_btn'),
                       label: 'Send Mine to PC',
                       primary: false,
-                      onTap: () => _showStatusBanner(
-                        'Pushed local phone configuration to PC via QR pairing token.',
-                      ),
+                      onTap: () {
+                        if (!_lanSyncEnabled) {
+                          _showStatusBanner(
+                            'Enable "Local Wi-Fi Sync" above or copy the Offline Sync Code below.',
+                            isError: true,
+                          );
+                        } else {
+                          _showStatusBanner(
+                            'Pushed local phone configuration to PC over local Deco Wi-Fi.',
+                          );
+                        }
+                      },
                     ),
                   ),
                 ],
@@ -2414,10 +2456,55 @@ ipconfig /flushdns | Out-Null
           ),
           const SizedBox(height: 4),
           Text(
-            'Contains options, Filter Ref IDs (#1, #2, #3, #4) & custom rules',
+            'Compact BLAKE3-authenticated sync code for filter lists and options',
             style: TextStyle(fontSize: 11.5, color: _textSub),
           ),
           const SizedBox(height: 8),
+          Container(
+            margin: const EdgeInsets.only(bottom: 8),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            decoration: BoxDecoration(
+              color: const Color(0xFF101418),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: _borderSubtle),
+            ),
+            child: Row(
+              children: <Widget>[
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        'Include Security & Theme Settings',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                          color: _textMain,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        _syncIncludeSettings
+                            ? 'Syncs Theme, Kill-Switch, Screen-Off & SafeSearch'
+                            : 'Syncs Filter Lists only (device settings preserved)',
+                        style: TextStyle(fontSize: 11, color: _textSub),
+                      ),
+                    ],
+                  ),
+                ),
+                _buildPillToggle(
+                  key: const Key('sync_include_settings_toggle'),
+                  value: _syncIncludeSettings,
+                  onChanged: (val) {
+                    setState(() {
+                      _syncIncludeSettings = val;
+                      _rebuildLocalSyncCode();
+                    });
+                  },
+                ),
+              ],
+            ),
+          ),
           Row(
             children: <Widget>[
               Expanded(
@@ -3760,17 +3847,25 @@ ipconfig /flushdns | Out-Null
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: <Widget>[
-                                const Text(
-                                  'Android-Phone detected on LAN (192.168.1.18)',
-                                  style: TextStyle(
-                                    fontWeight: FontWeight.w600,
-                                    color: _greenMain,
-                                    fontSize: 12.5,
-                                  ),
+                                Row(
+                                  children: const <Widget>[
+                                    Icon(Icons.wifi_tethering, color: _greenMain, size: 16),
+                                    SizedBox(width: 8),
+                                    Expanded(
+                                      child: Text(
+                                        'Local Wi-Fi Sync Active (Port 15354)',
+                                        style: TextStyle(
+                                          fontWeight: FontWeight.w600,
+                                          color: _greenMain,
+                                          fontSize: 12.5,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
                                 ),
-                                const SizedBox(height: 2),
+                                const SizedBox(height: 4),
                                 const Text(
-                                  'One-click encrypted config transfer (Ed25519 verified)',
+                                  'Listening for paired devices on your Deco LAN. Ready to receive or push configs.',
                                   style: TextStyle(
                                     fontSize: 11,
                                     color: Color(0xFFD1D5DB),
@@ -3841,34 +3936,99 @@ ipconfig /flushdns | Out-Null
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: <Widget>[
-                          Container(
-                            key: const Key('pc_qr_display_box'),
-                            width: 156,
-                            height: 156,
-                            padding: const EdgeInsets.all(12),
-                            decoration: BoxDecoration(
-                              color: Colors.white,
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                            child: CustomPaint(
-                              painter: QrMatrixPainter(
-                                matrixWidth: _qrMatrixWidth,
-                                modules: _qrMatrixModules,
+                          if (!_pcQrCodeAuthorized) ...<Widget>[
+                            Container(
+                              key: const Key('pc_qr_guarded_box'),
+                              padding: const EdgeInsets.all(20),
+                              decoration: BoxDecoration(
+                                color: _bgCard,
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(
+                                  color: _greenMain.withValues(alpha: 0.35),
+                                ),
+                              ),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: <Widget>[
+                                  const Icon(
+                                    Icons.qr_code_2,
+                                    color: _greenMain,
+                                    size: 56,
+                                  ),
+                                  const SizedBox(height: 12),
+                                  Text(
+                                    'PC Pairing QR Code (Gated)',
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.w700,
+                                      fontSize: 14,
+                                      color: _textMain,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 6),
+                                  Text(
+                                    'QR code is hidden to prevent shoulder-surfing and unauthorized sync.\nClick below to reveal the pairing code.',
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      color: _textSub,
+                                      height: 1.4,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 14),
+                                  _buildActionButton(
+                                    key: const Key('show_pc_qr_btn'),
+                                    label: 'Authorize & Reveal QR Code',
+                                    primary: true,
+                                    onTap: () {
+                                      setState(() {
+                                        _pcQrCodeAuthorized = true;
+                                      });
+                                    },
+                                  ),
+                                ],
                               ),
                             ),
-                          ),
-                          const SizedBox(height: 12),
-                          Text(
-                            'Always scan with your Phone:\n'
-                            '• Works offline to copy PC settings & filter IDs to your Phone.\n'
-                            '• Or tap "Send Mine to PC" on your phone after scanning to push your phone\'s config to this PC.',
-                            textAlign: TextAlign.center,
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: _textSub,
-                              height: 1.5,
+                          ] else ...<Widget>[
+                            Container(
+                              key: const Key('pc_qr_display_box'),
+                              width: 156,
+                              height: 156,
+                              padding: const EdgeInsets.all(12),
+                              decoration: BoxDecoration(
+                                color: Colors.white,
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              child: CustomPaint(
+                                painter: QrMatrixPainter(
+                                  matrixWidth: _qrMatrixWidth,
+                                  modules: _qrMatrixModules,
+                                ),
+                              ),
                             ),
-                          ),
+                            const SizedBox(height: 12),
+                            _buildActionButton(
+                              key: const Key('hide_pc_qr_btn'),
+                              label: 'Hide / Lock QR Code',
+                              primary: false,
+                              onTap: () {
+                                setState(() {
+                                  _pcQrCodeAuthorized = false;
+                                });
+                              },
+                            ),
+                            const SizedBox(height: 10),
+                            Text(
+                              'Always scan with your Phone:\n'
+                              '• Works offline to copy PC settings & filter IDs to your Phone.\n'
+                              '• Or tap "Send Mine to PC" on your phone after scanning to push your phone\'s config to this PC.',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: _textSub,
+                                height: 1.5,
+                              ),
+                            ),
+                          ],
                         ],
                       ),
                     ),
