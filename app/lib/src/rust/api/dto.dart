@@ -666,6 +666,7 @@ class ConfigSyncInspectDto {
     required this.killSwitch,
     required this.screenOffCutoff,
     required this.safeSearch,
+    this.includeSettings = true,
     required this.filterIds,
     required this.customFilterUrls,
     required this.customDomains,
@@ -685,6 +686,7 @@ class ConfigSyncInspectDto {
       killSwitch: _parseBool(json['kill_switch'] ?? json['killSwitch']),
       screenOffCutoff: _parseBool(json['screen_off_cutoff'] ?? json['screenOffCutoff']),
       safeSearch: _parseBool(json['safe_search'] ?? json['safeSearch'], true),
+      includeSettings: _parseBool(json['include_settings'] ?? json['includeSettings'], true),
       filterIds: idsRaw is List ? idsRaw.map(_parseInt).toList() : const <int>[],
       customFilterUrls: urlsRaw is List ? urlsRaw.map((e) => e.toString()).toList() : const <String>[],
       customDomains: domsRaw is List ? domsRaw.map((e) => e.toString()).toList() : const <String>[],
@@ -699,6 +701,7 @@ class ConfigSyncInspectDto {
   final bool killSwitch;
   final bool screenOffCutoff;
   final bool safeSearch;
+  final bool includeSettings;
   final List<int> filterIds;
   final List<String> customFilterUrls;
   final List<String> customDomains;

@@ -802,11 +802,12 @@ class PrivSuiteEngine {
     return DnsLookupResultDto.fromJson(res);
   }
 
-  Future<ConfigSyncExportDto> configSyncExport() async {
+  Future<ConfigSyncExportDto> configSyncExport({bool includeSettings = true}) async {
     final res = RustLib.instance.callJson(
       'config_sync_export',
       <String, Object?>{
         'engine_id': _engineId,
+        'include_settings': includeSettings,
       },
     ) as Map<String, dynamic>;
     return ConfigSyncExportDto.fromJson(res);

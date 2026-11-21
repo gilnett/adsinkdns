@@ -3033,6 +3033,7 @@ pub fn dns_lookup_test_inner(
 
 pub fn config_sync_export_inner(
     inner: &Arc<EngineInner>,
+    include_settings: bool,
 ) -> Result<ConfigSyncExportDto, BridgeError> {
     inner.ensure_not_shutdown()?;
     let dark_theme = *inner
@@ -3043,7 +3044,13 @@ pub fn config_sync_export_inner(
     let kill_switch = inner.kill_switch_armed.load(Ordering::Relaxed);
     let screen_off = inner.screen_off_cutoff.load(Ordering::Relaxed);
     let safe_search = inner.safesearch_enabled.load(Ordering::Relaxed);
-    let flags = QrConfigSyncPayload::pack_flags(dark_theme, kill_switch, screen_off, safe_search);
+    let flags = QrConfigSyncPayload::pack_flags_with_settings(
+        dark_theme,
+        kill_switch,
+        screen_off,
+        safe_search,
+        include_settings,
+    );
 
     let (filter_ids, custom_filter_urls, custom_domains) = {
         let guard = inner
@@ -3119,6 +3126,7 @@ pub fn config_sync_inspect_inner(
         kill_switch: payload.kill_switch(),
         screen_off_cutoff: payload.screen_off_cutoff(),
         safe_search: payload.safe_search(),
+        include_settings: payload.include_settings(),
         filter_ids: payload.filter_ids,
         custom_filter_urls: payload.custom_filter_urls,
         custom_domains: payload.custom_domains,
@@ -3158,26 +3166,28 @@ pub fn config_sync_apply_inner(
         )?;
     }
 
-    {
-        let mut theme_guard = inner
-            .theme
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        *theme_guard = if payload.dark_theme() {
-            ThemeModePreference::Dark
-        } else {
-            ThemeModePreference::Light
-        };
+    if payload.include_settings() {
+        {
+            let mut theme_guard = inner
+                .theme
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *theme_guard = if payload.dark_theme() {
+                ThemeModePreference::Dark
+            } else {
+                ThemeModePreference::Light
+            };
+        }
+        inner
+            .kill_switch_armed
+            .store(payload.kill_switch(), Ordering::Relaxed);
+        inner
+            .screen_off_cutoff
+            .store(payload.screen_off_cutoff(), Ordering::Relaxed);
+        inner
+            .safesearch_enabled
+            .store(payload.safe_search(), Ordering::Relaxed);
     }
-    inner
-        .kill_switch_armed
-        .store(payload.kill_switch(), Ordering::Relaxed);
-    inner
-        .screen_off_cutoff
-        .store(payload.screen_off_cutoff(), Ordering::Relaxed);
-    inner
-        .safesearch_enabled
-        .store(payload.safe_search(), Ordering::Relaxed);
 
     inner.persist_dns_rules()?;
     inner.persist_firewall_rules()?;

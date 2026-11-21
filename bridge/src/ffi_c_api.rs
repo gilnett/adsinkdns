@@ -665,7 +665,11 @@ fn dispatch_ffi_action(action: &str, args: Value) -> Result<Value, BridgeError> 
         }
         "config_sync_export" => {
             let engine = get_engine(req_u64(&args, "engine_id")?)?;
-            let exported = rt.block_on(engine.config_sync_export())?;
+            let include_settings = args
+                .get("include_settings")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            let exported = rt.block_on(engine.config_sync_export(include_settings))?;
             ok_json(exported)
         }
         "config_sync_inspect" => {
