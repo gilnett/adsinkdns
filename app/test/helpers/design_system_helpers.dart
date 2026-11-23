@@ -46,7 +46,7 @@ Future<void> pumpPrivSuiteApp(
   tester.view.devicePixelRatio = devicePixelRatio;
 
   // Register a tear down to reset the view after the test completes.
-  tester.addTearDown(tester.view.reset);
+  addTearDown(tester.view.reset);
 
   // Create a mock MethodChannel for the VPN functionality.
   final vpnChannel = const MethodChannel('com.privsuite.app/vpn');
@@ -68,7 +68,7 @@ Future<void> pumpPrivSuiteApp(
   );
 
   // Register a tear down to clean up the mock handler.
-  tester.addTearDown(() {
+  addTearDown(() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
       vpnChannel,
       null,
@@ -103,38 +103,32 @@ Future<List<FlutterErrorDetails>> captureAllFlutterErrors(Future<void> Function(
 /// Asserts that a widget with the given key exists and has dimensions at least as large as the specified minimum.
 void expectTargetAtLeast(WidgetTester tester, Key key, {required double minWidth, required double minHeight}) {
   final finder = find.byKey(key);
-  testWidgets('widget $key should exist and have sufficient size', (tester) async {
-    await tester.pumpAndSettle();
-    expect(finder, findsOneWidget, reason: 'Expected widget with key $key to be found.');
+  expect(finder, findsOneWidget, reason: 'Expected widget with key $key to be found.');
 
-    final renderBox = tester.renderObject<RenderBox>(finder);
-    expect(renderBox.hasSize, isTrue, reason: 'Widget $key should have a size.');
-    expect(
-      renderBox.size.width,
-      greaterThanOrEqualTo(minWidth),
-      reason: 'Widget $key width (${renderBox.size.width}) should be at least $minWidth.',
-    );
-    expect(
-      renderBox.size.height,
-      greaterThanOrEqualTo(minHeight),
-      reason: 'Widget $key height (${renderBox.size.height}) should be at least $minHeight.',
-    );
-  });
+  final renderBox = tester.renderObject<RenderBox>(finder);
+  expect(renderBox.hasSize, isTrue, reason: 'Widget $key should have a size.');
+  expect(
+    renderBox.size.width,
+    greaterThanOrEqualTo(minWidth),
+    reason: 'Widget $key width (${renderBox.size.width}) should be at least $minWidth.',
+  );
+  expect(
+    renderBox.size.height,
+    greaterThanOrEqualTo(minHeight),
+    reason: 'Widget $key height (${renderBox.size.height}) should be at least $minHeight.',
+  );
 }
 
 /// Asserts that a widget with the given key exists and contains an Icon with the expected IconData.
 void expectNavIcon(WidgetTester tester, Key key, IconData expectedIcon) {
   final finder = find.byKey(key);
-  testWidgets('widget $key should contain icon $expectedIcon', (tester) async {
-    await tester.pumpAndSettle();
-    expect(finder, findsOneWidget, reason: 'Expected widget with key $key to be found.');
+  expect(finder, findsOneWidget, reason: 'Expected widget with key $key to be found.');
 
-    final iconFinder = find.descendant(of: finder, matching: find.byType(Icon));
-    expect(iconFinder, findsOneWidget, reason: 'Expected Icon descendant within widget $key to be found.');
+  final iconFinder = find.descendant(of: finder, matching: find.byType(Icon));
+  expect(iconFinder, findsOneWidget, reason: 'Expected Icon descendant within widget $key to be found.');
 
-    final icon = tester.widget<Icon>(iconFinder);
-    expect(icon.icon, expectedIcon, reason: 'Icon in widget $key should have data $expectedIcon, but has ${icon.icon}.');
-  });
+  final icon = tester.widget<Icon>(iconFinder);
+  expect(icon.icon, expectedIcon, reason: 'Icon in widget $key should have data $expectedIcon, but has ${icon.icon}.');
 }
 
 /// Resolves the lib directory of the privsuite_app package.
@@ -199,12 +193,12 @@ List<SourceHygieneViolation> validateDartSourceHygiene(String source, {String fi
 
   // Regex for French accented characters and ligatures.
   final frenchDiacriticRegex = RegExp(
-    r'[Ã Ã¢Ã¤Ã§Ã©Ã¨ÃªÃ«Ã®Ã¯Ã´Ã¶Ã¹Ã»Ã¼Ã¿ÅÃ¦ÃÃÃÃÃÃÃÃÃÃÃÃÃÃÃÅ¸ÅÃ]',
+    r'[\u00C0-\u00FF\u0152\u0153\u0178]',
   );
 
   // Regex for French UI/domain terms with word boundaries.
   final frenchLexiconRegex = RegExp(
-    r'\b[P2P]|INACTIF|TRAFIC DIRECT|Navigateur Web|Notes Locales|Flux Video|Parametres|Accueil|Journaux|Filtrage|Synchronisation|Bouclier|Activer|Desactiver|Bloquer|Autoriser|Aucun|Connexion|Enregistrer|Annuler|Supprimer|Fermer|Rechercher|Reseau|Protege|Non protege\b',
+    r'\b(INACTIF|TRAFIC DIRECT|Navigateur Web|Notes Locales|Flux Video|Parametres|Accueil|Journaux|Filtrage|Synchronisation|Bouclier|Activer|Desactiver|Bloquer|Autoriser|Aucun|Connexion|Enregistrer|Annuler|Supprimer|Fermer|Rechercher|Reseau|Protege|Non protege)\b',
     caseSensitive: false,
   );
 
@@ -265,10 +259,12 @@ List<SourceHygieneViolation> validateDirectoryDartHygiene(Directory libDir) {
     throw StateError('Directory $libDir does not exist.');
   }
 
-  final allFiles = libDir.listSync(recursive: true).where((entity) => entity is File && entity.path.endsWith('.dart'));
-  
-  // Sort files deterministically by path.
-  allFiles.sort((a, b) => a.path.compareTo(b.path));
+  final allFiles = libDir
+      .listSync(recursive: true)
+      .whereType<File>()
+      .where((file) => file.path.endsWith('.dart'))
+      .toList()
+    ..sort((a, b) => a.path.compareTo(b.path));
 
   if (allFiles.isEmpty) {
     throw StateError('No .dart files found in $libDir.');
