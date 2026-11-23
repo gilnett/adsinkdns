@@ -190,6 +190,8 @@ pub struct EngineInner {
     pub message_subscribers: Mutex<Vec<mpsc::Sender<PeerMessageDto>>>,
     pub recent_messages: Mutex<Vec<PeerMessageDto>>,
     pub dropped_logs_count: Arc<AtomicU64>,
+    #[cfg(test)]
+    pub test_clock_override_ms: AtomicU64,
 }
 
 impl EngineInner {
@@ -202,12 +204,34 @@ impl EngineInner {
         Ok(())
     }
 
+    pub fn current_unix_ms(&self) -> u64 {
+        #[cfg(test)]
+        {
+            let override_ms = self.test_clock_override_ms.load(Ordering::SeqCst);
+            if override_ms > 0 {
+                return override_ms;
+            }
+        }
+        now_unix_ms()
+    }
+
+    pub fn current_unix_secs(&self) -> u64 {
+        #[cfg(test)]
+        {
+            let override_ms = self.test_clock_override_ms.load(Ordering::SeqCst);
+            if override_ms > 0 {
+                return override_ms / 1000;
+            }
+        }
+        now_unix_secs()
+    }
+
     pub fn snapshot_state(&self) -> EngineStateDto {
         let status = *self
             .status
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let now_ms = now_unix_ms();
+        let now_ms = self.current_unix_ms();
         let pause_until = self.pause_until_unix_ms.load(Ordering::Relaxed);
         let pause_remaining_secs = if status == ProtectionStatus::Paused && pause_until > now_ms {
             (pause_until - now_ms).div_ceil(1000)
@@ -644,6 +668,8 @@ pub async fn init_engine_inner(
         message_subscribers: Mutex::new(Vec::new()),
         recent_messages: Mutex::new(Vec::new()),
         dropped_logs_count: Arc::new(AtomicU64::new(0)),
+        #[cfg(test)]
+        test_clock_override_ms: AtomicU64::new(0),
     });
 
     {
@@ -1075,7 +1101,7 @@ pub async fn pause_protection_millis_inner(
 ) -> Result<EngineStateDto, BridgeError> {
     inner.ensure_not_shutdown()?;
     let duration_ms = millis.max(50);
-    let until_ms = now_unix_ms().saturating_add(duration_ms);
+    let until_ms = inner.current_unix_ms().saturating_add(duration_ms);
     inner.pause_until_unix_ms.store(until_ms, Ordering::Relaxed);
     {
         let mut st = inner
@@ -1232,7 +1258,7 @@ pub fn import_qr_payload_inner(
     raw_json: String,
 ) -> Result<PairingSessionDto, BridgeError> {
     inner.ensure_not_shutdown()?;
-    let now = now_unix_secs();
+    let now = inner.current_unix_secs();
     let payload = QrPairingPayload::parse_and_verify(&raw_json, now)?;
     let peer_pk = decode_hex_fixed::<32>(&payload.pk_hex, "peer public key")?;
     let local_pk = inner.identity.public_key_bytes();
@@ -3080,9 +3106,10 @@ pub fn config_sync_export_inner(
         (None, None)
     };
 
-    let payload = QrConfigSyncPayload::create_signed_now(
+    let payload = QrConfigSyncPayload::create_signed(
         &inner.identity,
         &inner.device_name,
+        inner.current_unix_secs(),
         flags,
         filter_ids,
         custom_filter_urls,
@@ -3117,7 +3144,7 @@ pub fn config_sync_inspect_inner(
     raw_payload: String,
 ) -> Result<ConfigSyncInspectDto, BridgeError> {
     inner.ensure_not_shutdown()?;
-    let now = now_unix_secs();
+    let now = inner.current_unix_secs();
     let payload = QrConfigSyncPayload::from_raw_and_verify(&raw_payload, now)?;
     Ok(ConfigSyncInspectDto {
         dev_name: payload.dev_name.clone(),
@@ -3141,7 +3168,7 @@ pub fn config_sync_apply_inner(
     mode: String,
 ) -> Result<DashboardStateDto, BridgeError> {
     inner.ensure_not_shutdown()?;
-    let now = now_unix_secs();
+    let now = inner.current_unix_secs();
     let payload = QrConfigSyncPayload::from_raw_and_verify(&raw_payload, now)?;
     let replace = match mode.trim().to_ascii_lowercase().as_str() {
         "replace" | "replace_all" | "replaceall" => true,

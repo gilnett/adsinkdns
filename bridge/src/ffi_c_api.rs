@@ -76,7 +76,12 @@ use crate::internal_helpers::global_runtime;
 
 static NEXT_HANDLE_ID: AtomicU64 = AtomicU64::new(1);
 static ENGINE_HANDLES: OnceLock<Mutex<HashMap<u64, PrivSuiteEngine>>> = OnceLock::new();
-static STREAM_SUBS: OnceLock<Mutex<HashMap<u64, FfiStreamReceiver>>> = OnceLock::new();
+static STREAM_SUBS: OnceLock<Mutex<HashMap<u64, StreamSubEntry>>> = OnceLock::new();
+
+struct StreamSubEntry {
+    engine_id: u64,
+    receiver: FfiStreamReceiver,
+}
 
 enum FfiStreamReceiver {
     EngineState(Receiver<EngineStateDto>),
@@ -89,8 +94,27 @@ fn engine_handles() -> &'static Mutex<HashMap<u64, PrivSuiteEngine>> {
     ENGINE_HANDLES.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn stream_subs() -> &'static Mutex<HashMap<u64, FfiStreamReceiver>> {
+fn stream_subs() -> &'static Mutex<HashMap<u64, StreamSubEntry>> {
     STREAM_SUBS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+#[cfg(test)]
+pub(crate) fn has_engine_handle(engine_id: u64) -> bool {
+    engine_handles()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .contains_key(&engine_id)
+}
+
+#[cfg(test)]
+pub(crate) fn set_engine_test_clock_secs(engine_id: u64, secs: Option<u64>) {
+    if let Ok(engine) = get_engine(engine_id) {
+        let ms = secs.map(|s| s.saturating_mul(1000)).unwrap_or(0);
+        engine
+            .inner
+            .test_clock_override_ms
+            .store(ms, Ordering::SeqCst);
+    }
 }
 
 fn get_engine(engine_id: u64) -> Result<PrivSuiteEngine, BridgeError> {
@@ -244,11 +268,17 @@ fn dispatch_ffi_action(action: &str, args: Value) -> Result<Value, BridgeError> 
         "shutdown" => {
             let engine_id = req_u64(&args, "engine_id")?;
             let maybe_engine = {
-                let map = engine_handles()
+                let mut map = engine_handles()
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                map.get(&engine_id).cloned()
+                map.remove(&engine_id)
             };
+            {
+                let mut subs = stream_subs()
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                subs.retain(|_, entry| entry.engine_id != engine_id);
+            }
             if let Some(engine) = maybe_engine {
                 rt.block_on(engine.shutdown())?;
             }
@@ -512,7 +542,8 @@ fn dispatch_ffi_action(action: &str, args: Value) -> Result<Value, BridgeError> 
             ok_json(true)
         }
         "subscribe_stream" => {
-            let engine = get_engine(req_u64(&args, "engine_id")?)?;
+            let engine_id = req_u64(&args, "engine_id")?;
+            let engine = get_engine(engine_id)?;
             let stream_kind = req_str(&args, "stream")?;
             let receiver = match stream_kind.as_str() {
                 "engine_state" => FfiStreamReceiver::EngineState(
@@ -537,7 +568,7 @@ fn dispatch_ffi_action(action: &str, args: Value) -> Result<Value, BridgeError> 
             stream_subs()
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .insert(sub_id, receiver);
+                .insert(sub_id, StreamSubEntry { engine_id, receiver });
             ok_json(json!({ "sub_id": sub_id }))
         }
         "poll_stream" => {
@@ -550,12 +581,12 @@ fn dispatch_ffi_action(action: &str, args: Value) -> Result<Value, BridgeError> 
             let mut subs = stream_subs()
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let Some(rx) = subs.get_mut(&sub_id) else {
+            let Some(entry) = subs.get_mut(&sub_id) else {
                 return ok_json(Vec::<Value>::new());
             };
             let mut items = Vec::new();
             for _ in 0..max_items {
-                match rx {
+                match &mut entry.receiver {
                     FfiStreamReceiver::EngineState(r) => match r.try_recv() {
                         Ok(item) => {
                             if let Ok(v) = serde_json::to_value(item) {
@@ -785,348 +816,9 @@ pub unsafe extern "C" fn privsuite_ffi_free_buf(ptr: *mut u8, len: u32) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use tempfile::TempDir;
+#[path = "ffi_c_api_tests.rs"]
+mod tests;
 
-    fn call_ffi(action: &str, args: &Value) -> Value {
-        let action_bytes = action.as_bytes();
-        let args_bytes = serde_json::to_vec(args).expect("serialize args");
-        let mut out_len: u32 = 0;
-        let ptr = unsafe {
-            privsuite_ffi_json_call(
-                action_bytes.as_ptr(),
-                action_bytes.len() as u32,
-                args_bytes.as_ptr(),
-                args_bytes.len() as u32,
-                &mut out_len as *mut u32,
-            )
-        };
-        assert!(!ptr.is_null());
-        let slice = unsafe { slice::from_raw_parts(ptr, out_len as usize) };
-        let parsed: Value = serde_json::from_slice(slice).expect("parse ffi response");
-        unsafe {
-            privsuite_ffi_free_buf(ptr, out_len);
-        }
-        parsed
-    }
-
-    #[test]
-    fn test_c_abi_ffi_roundtrip_and_streams() {
-        let dir = TempDir::new().expect("temp dir");
-        let init_resp = call_ffi(
-            "init",
-            &json!({
-                "data_dir": dir.path().to_string_lossy(),
-                "device_name": "C-ABI-Node",
-                "dns_port": 0
-            }),
-        );
-        assert_eq!(init_resp["ok"], json!(true));
-        let engine_id = init_resp["data"]["engine_id"]
-            .as_u64()
-            .expect("engine_id u64");
-
-        let sub_resp = call_ffi(
-            "subscribe_stream",
-            &json!({
-                "engine_id": engine_id,
-                "stream": "network_logs"
-            }),
-        );
-        assert_eq!(sub_resp["ok"], json!(true));
-        let sub_id = sub_resp["data"]["sub_id"].as_u64().expect("sub_id");
-
-        let qr_resp = call_ffi("create_qr_payload", &json!({ "engine_id": engine_id }));
-        assert_eq!(qr_resp["ok"], json!(true));
-        assert_eq!(qr_resp["data"]["dev_name"], json!("C-ABI-Node"));
-
-        let diag_resp = call_ffi(
-            "test_dns_and_firewall",
-            &json!({
-                "engine_id": engine_id,
-                "domain": "rust-lang.org",
-                "dest_ip": "192.168.1.10",
-                "app_id": "com.cabi.test",
-                "foreground": true
-            }),
-        );
-        assert_eq!(diag_resp["ok"], json!(true));
-        assert_eq!(diag_resp["data"]["route_action"], json!("DirectBypass"));
-
-        let poll_resp = call_ffi("poll_stream", &json!({ "sub_id": sub_id }));
-        assert_eq!(poll_resp["ok"], json!(true));
-        assert_eq!(
-            poll_resp["data"].as_array().expect("events array").len(),
-            1
-        );
-
-        let _ = call_ffi("unsubscribe_stream", &json!({ "sub_id": sub_id }));
-        let shut_resp = call_ffi("shutdown", &json!({ "engine_id": engine_id }));
-        assert_eq!(shut_resp["ok"], json!(true));
-    }
-
-    #[test]
-    fn test_v02_ffi_actions_dashboard_filter_lists_lan_opt_in_and_config_sync() {
-        let dir = TempDir::new().expect("temp dir");
-        let init_resp = call_ffi(
-            "init",
-            &json!({
-                "data_dir": dir.path().to_string_lossy(),
-                "device_name": "Desktop-Windows-PC",
-                "dns_port": 0
-            }),
-        );
-        assert_eq!(init_resp["ok"], json!(true));
-        let engine_id = init_resp["data"]["engine_id"]
-            .as_u64()
-            .expect("engine_id u64");
-
-        // 1. Default dashboard state has lan_sync_enabled = false and 4 enabled catalog lists
-        let dash = call_ffi("get_dashboard_state", &json!({ "engine_id": engine_id }));
-        assert_eq!(dash["ok"], json!(true));
-        assert_eq!(dash["data"]["lan_sync_enabled"], json!(false));
-        assert_eq!(dash["data"]["active_lists_count"], json!(4));
-        assert_eq!(
-            dash["data"]["filter_catalog"]
-                .as_array()
-                .expect("catalog")
-                .len(),
-            5
-        );
-
-        // 2. Toggle REF #5 on
-        let toggled = call_ffi(
-            "toggle_filter_list",
-            &json!({ "engine_id": engine_id, "id": 5, "enabled": true }),
-        );
-        assert_eq!(toggled["ok"], json!(true));
-        assert_eq!(toggled["data"]["active_lists_count"], json!(5));
-
-        // 3. Add custom filter URL and custom domain rule
-        let added_url = call_ffi(
-            "add_custom_filter_or_rule",
-            &json!({ "engine_id": engine_id, "input": "https://adaway.org/hosts.txt" }),
-        );
-        assert_eq!(added_url["ok"], json!(true));
-        assert_eq!(added_url["data"]["active_lists_count"], json!(6));
-
-        let added_dom = call_ffi(
-            "add_custom_filter_or_rule",
-            &json!({ "engine_id": engine_id, "input": "telemetry.custom-app.io" }),
-        );
-        assert_eq!(added_dom["ok"], json!(true));
-
-        // 4. DNS lookup test records into metrics & ring buffer
-        let lookup_blocked = call_ffi(
-            "dns_lookup_test",
-            &json!({ "engine_id": engine_id, "domain": "googleads.g.doubleclick.net" }),
-        );
-        assert_eq!(lookup_blocked["ok"], json!(true));
-        assert_eq!(lookup_blocked["data"]["blocked"], json!(true));
-        assert_eq!(lookup_blocked["data"]["rule_tag"], json!("REF #1"));
-
-        let lookup_custom = call_ffi(
-            "dns_lookup_test",
-            &json!({ "engine_id": engine_id, "domain": "telemetry.custom-app.io" }),
-        );
-        assert_eq!(lookup_custom["ok"], json!(true));
-        assert_eq!(lookup_custom["data"]["blocked"], json!(true));
-        assert_eq!(lookup_custom["data"]["rule_tag"], json!("Custom Rule"));
-
-        // 5. Export Config Sync (with lan_sync_enabled = false -> lan_ip is null)
-        let exported = call_ffi("config_sync_export", &json!({ "engine_id": engine_id }));
-        assert_eq!(exported["ok"], json!(true));
-        let sync_code = exported["data"]["sync_code"]
-            .as_str()
-            .expect("sync_code")
-            .to_string();
-        assert!(sync_code.starts_with("PS1:"));
-        assert!(exported["data"]["lan_ip"].is_null());
-
-        // 6. Enable LAN sync -> export includes RFC 1918 lan_ip
-        let lan_on = call_ffi(
-            "set_lan_sync_enabled",
-            &json!({ "engine_id": engine_id, "enabled": true }),
-        );
-        assert_eq!(lan_on["ok"], json!(true));
-        assert_eq!(lan_on["data"]["lan_sync_enabled"], json!(true));
-
-        // 7. Inspect & apply PS1 sync code on a second engine in Merge and Replace modes
-        let dir2 = TempDir::new().expect("temp dir 2");
-        let init2 = call_ffi(
-            "init",
-            &json!({
-                "data_dir": dir2.path().to_string_lossy(),
-                "device_name": "Android-Phone",
-                "dns_port": 0
-            }),
-        );
-        let engine2 = init2["data"]["engine_id"].as_u64().expect("engine2");
-
-        let _ = call_ffi(
-            "add_custom_filter_or_rule",
-            &json!({ "engine_id": engine2, "input": "phone-only.example.com" }),
-        );
-        let _ = call_ffi(
-            "toggle_filter_list",
-            &json!({ "engine_id": engine2, "id": 2, "enabled": false }),
-        );
-
-        let inspected = call_ffi(
-            "config_sync_inspect",
-            &json!({ "engine_id": engine2, "raw_payload": sync_code }),
-        );
-        assert_eq!(inspected["ok"], json!(true));
-        assert_eq!(inspected["data"]["dev_name"], json!("Desktop-Windows-PC"));
-
-        // Merge mode keeps phone-only.example.com and adds telemetry.custom-app.io
-        let merged = call_ffi(
-            "config_sync_apply",
-            &json!({
-                "engine_id": engine2,
-                "raw_payload": sync_code,
-                "mode": "Merge"
-            }),
-        );
-        assert_eq!(merged["ok"], json!(true));
-        assert_eq!(
-            merged["data"]["custom_domains"]
-                .as_array()
-                .expect("custom_domains")
-                .len(),
-            2
-        );
-
-        // Replace mode replaces with PC's exact 1 custom domain
-        let replaced = call_ffi(
-            "config_sync_apply",
-            &json!({
-                "engine_id": engine2,
-                "raw_payload": sync_code,
-                "mode": "Replace"
-            }),
-        );
-        assert_eq!(replaced["ok"], json!(true));
-        assert_eq!(
-            replaced["data"]["custom_domains"]
-                .as_array()
-                .expect("custom_domains")
-                .len(),
-            1
-        );
-
-        // Anti-quishing rejection over FFI
-        let quish = call_ffi(
-            "config_sync_inspect",
-            &json!({
-                "engine_id": engine2,
-                "raw_payload": "https://evil-phishing.example/login"
-            }),
-        );
-        assert_eq!(quish["ok"], json!(false));
-
-        let _ = call_ffi("shutdown", &json!({ "engine_id": engine_id }));
-        let _ = call_ffi("shutdown", &json!({ "engine_id": engine2 }));
-    }
-
-    #[test]
-    fn test_qr_and_ps1_strict_gating_matrix_one_by_one() {
-        let dir = TempDir::new().expect("temp dir");
-        let init_resp = call_ffi(
-            "init",
-            &json!({
-                "data_dir": dir.path().to_string_lossy(),
-                "device_name": "Gating-Node",
-                "dns_port": 0
-            }),
-        );
-        let engine_id = init_resp["data"]["engine_id"].as_u64().expect("engine_id");
-
-        // Case 1: Fresh engine has 0 queries, 0 blocked, 0.0% block rate, lan_sync_enabled = false
-        let dash0 = call_ffi("get_dashboard_state", &json!({ "engine_id": engine_id }));
-        assert_eq!(dash0["data"]["total_queries"], json!(0));
-        assert_eq!(dash0["data"]["blocked_queries"], json!(0));
-        assert_eq!(dash0["data"]["block_rate_pct"], json!(0.0));
-        assert_eq!(dash0["data"]["lan_sync_enabled"], json!(false));
-
-        // Case 2: Export when lan_sync_enabled is false MUST omit lan_ip & lan_port
-        let exp_no_lan = call_ffi("config_sync_export", &json!({ "engine_id": engine_id }));
-        assert!(exp_no_lan["data"]["lan_ip"].is_null());
-        assert!(exp_no_lan["data"]["lan_port"].is_null());
-
-        // Case 3: Export when lan_sync_enabled is true MUST include RFC 1918 lan_ip & lan_port
-        let _ = call_ffi(
-            "set_lan_sync_enabled",
-            &json!({ "engine_id": engine_id, "enabled": true }),
-        );
-        let exp_lan = call_ffi("config_sync_export", &json!({ "engine_id": engine_id }));
-        assert_eq!(exp_lan["data"]["lan_ip"], json!("192.168.1.42"));
-        assert!(exp_lan["data"]["lan_port"].as_u64().unwrap_or(0) > 0);
-
-        // Case 4: Every forbidden OWASP Anti-Quishing URI scheme is rejected 1-by-1
-        for bad_uri in [
-            "http://evil.example/payload",
-            "https://evil.example/payload",
-            "javascript:alert(document.cookie)",
-            "vbscript:msgbox(1)",
-            "intent://scan/#Intent;scheme=zxing;end",
-            "file:///data/data/com.privsuite.app/identity.key",
-            "tel:+33123456789",
-            "sms:+33123456789",
-            "mailto:attacker@evil.example",
-            "data:text/html,<script>evil()</script>",
-        ] {
-            let res = call_ffi(
-                "config_sync_inspect",
-                &json!({ "engine_id": engine_id, "raw_payload": bad_uri }),
-            );
-            assert_eq!(
-                res["ok"],
-                json!(false),
-                "URI scheme must be rejected: {bad_uri}"
-            );
-            assert_eq!(res["error_kind"], json!("MalformedPayload"));
-        }
-
-        // Case 5: Tampered signature in QR JSON must be rejected with Crypto error
-        let valid_qr_json = exp_lan["data"]["qr_json"]
-            .as_str()
-            .expect("qr_json")
-            .to_string();
-        let mut parsed_qr: Value = serde_json::from_str(&valid_qr_json).expect("parse qr_json");
-        parsed_qr["dev_name"] = json!("Tampered-Attacker-PC");
-        let tampered_qr_str = serde_json::to_string(&parsed_qr).expect("serialize tampered");
-        let tampered_res = call_ffi(
-            "config_sync_inspect",
-            &json!({ "engine_id": engine_id, "raw_payload": tampered_qr_str }),
-        );
-        assert_eq!(tampered_res["ok"], json!(false));
-        assert_eq!(tampered_res["error_kind"], json!("Crypto"));
-
-        // Case 6: Expired QR JSON (ts - 300s > 180s window) must be rejected with TokenExpired
-        let mut expired_qr: Value = serde_json::from_str(&valid_qr_json).expect("parse qr_json");
-        let old_ts = expired_qr["ts"].as_u64().expect("ts").saturating_sub(300);
-        expired_qr["ts"] = json!(old_ts);
-        let expired_str = serde_json::to_string(&expired_qr).expect("serialize expired");
-        let expired_res = call_ffi(
-            "config_sync_inspect",
-            &json!({ "engine_id": engine_id, "raw_payload": expired_str }),
-        );
-        assert_eq!(expired_res["ok"], json!(false));
-        assert_eq!(expired_res["error_kind"], json!("TokenExpired"));
-
-        // Case 7: Non-RFC1918 public lan_ip (e.g. 8.8.8.8) in QR JSON must be rejected
-        let mut public_ip_qr: Value = serde_json::from_str(&valid_qr_json).expect("parse qr_json");
-        public_ip_qr["lan_ip"] = json!("8.8.8.8");
-        let public_ip_str = serde_json::to_string(&public_ip_qr).expect("serialize public ip");
-        let public_ip_res = call_ffi(
-            "config_sync_inspect",
-            &json!({ "engine_id": engine_id, "raw_payload": public_ip_str }),
-        );
-        assert_eq!(public_ip_res["ok"], json!(false));
-        assert_eq!(public_ip_res["error_kind"], json!("MalformedPayload"));
-
-        let _ = call_ffi("shutdown", &json!({ "engine_id": engine_id }));
-    }
-}
+#[cfg(test)]
+#[path = "ffi_c_api_sync_tests.rs"]
+mod sync_tests;
