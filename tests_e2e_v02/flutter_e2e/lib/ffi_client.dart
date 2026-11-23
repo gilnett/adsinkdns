@@ -1,0 +1,280 @@
+import 'dart:convert';
+import 'dart:ffi' as ffi;
+import 'dart:io';
+
+import 'package:ffi/ffi.dart';
+
+typedef _FfiJsonCallNative = ffi.Pointer<ffi.Uint8> Function(
+  ffi.Pointer<ffi.Uint8> actionPtr,
+  ffi.Uint32 actionLen,
+  ffi.Pointer<ffi.Uint8> argsPtr,
+  ffi.Uint32 argsLen,
+  ffi.Pointer<ffi.Uint32> outLen,
+);
+
+typedef _FfiJsonCallDart = ffi.Pointer<ffi.Uint8> Function(
+  ffi.Pointer<ffi.Uint8> actionPtr,
+  int actionLen,
+  ffi.Pointer<ffi.Uint8> argsPtr,
+  int argsLen,
+  ffi.Pointer<ffi.Uint32> outLen,
+);
+
+typedef _FfiFreeBufNative = ffi.Void Function(
+  ffi.Pointer<ffi.Uint8> ptr,
+  ffi.Uint32 len,
+);
+
+typedef _FfiFreeBufDart = void Function(
+  ffi.Pointer<ffi.Uint8> ptr,
+  int len,
+);
+
+class FfiCallException implements Exception {
+  FfiCallException({
+    required this.errorKind,
+    required this.message,
+    required this.envelope,
+  });
+
+  final String errorKind;
+  final String message;
+  final Map<String, dynamic> envelope;
+
+  @override
+  String toString() => 'FfiCallException($errorKind): $message';
+}
+
+String _joinPath(String base, List<String> segments) {
+  final sep = Platform.pathSeparator;
+  final trimmedBase = base.endsWith(sep) || base.endsWith('/')
+      ? base.substring(0, base.length - 1)
+      : base;
+  return <String>[trimmedBase, ...segments].join(sep);
+}
+
+List<String> _buildDllCandidates(List<String> relativeSuffix) {
+  final candidates = <String>[
+    _joinPath('.', <String>['..', '..', ...relativeSuffix]),
+    _joinPath('.', relativeSuffix),
+    _joinPath('.', <String>['privsuite', ...relativeSuffix]),
+  ];
+
+  Directory current = Directory.current.absolute;
+  for (int i = 0; i < 6; i++) {
+    candidates.add(_joinPath(current.path, relativeSuffix));
+    final parent = current.parent;
+    if (parent.path == current.path) {
+      break;
+    }
+    current = parent;
+  }
+  return candidates;
+}
+
+/// Resolves the PrivSuite bridge DLL path using explicit override,
+/// `PRIVSUITE_BRIDGE_DLL`, `app/privsuite_bridge.dll`, and
+/// `target/release/privsuite_bridge.dll` in order.
+String resolveBridgeDllPath({String? explicitPath}) {
+  final trimmedExplicit = explicitPath?.trim();
+  if (trimmedExplicit != null && trimmedExplicit.isNotEmpty) {
+    final file = File(trimmedExplicit);
+    if (!file.existsSync()) {
+      throw StateError(
+        'Explicit bridge DLL path does not exist: $trimmedExplicit',
+      );
+    }
+    return file.absolute.path;
+  }
+
+  final envPath = Platform.environment['PRIVSUITE_BRIDGE_DLL']?.trim();
+  if (envPath != null && envPath.isNotEmpty) {
+    final file = File(envPath);
+    if (!file.existsSync()) {
+      throw StateError(
+        'PRIVSUITE_BRIDGE_DLL points to a missing file: $envPath',
+      );
+    }
+    return file.absolute.path;
+  }
+
+  final searched = <String>{};
+  final appCandidates = _buildDllCandidates(
+    const <String>['app', 'privsuite_bridge.dll'],
+  );
+  final releaseCandidates = _buildDllCandidates(
+    const <String>['target', 'release', 'privsuite_bridge.dll'],
+  );
+
+  for (final candidate in <String>[...appCandidates, ...releaseCandidates]) {
+    final normalized = File(candidate).absolute.path;
+    searched.add(normalized);
+    if (File(normalized).existsSync()) {
+      return normalized;
+    }
+  }
+
+  throw StateError(
+    'Unable to locate privsuite_bridge.dll from ${Directory.current.path}. '
+    'Searched: ${searched.join(', ')}',
+  );
+}
+
+/// Opaque-box C-ABI client wrapping `privsuite_ffi_json_call` and
+/// `privsuite_ffi_free_buf` with zero dependency on `package:privsuite_app`.
+class FfiBridgeClient {
+  FfiBridgeClient._(this.dllPath, ffi.DynamicLibrary library)
+      : _jsonCall = library.lookupFunction<_FfiJsonCallNative, _FfiJsonCallDart>(
+          'privsuite_ffi_json_call',
+        ),
+        _freeBuf = library.lookupFunction<_FfiFreeBufNative, _FfiFreeBufDart>(
+          'privsuite_ffi_free_buf',
+        );
+
+  /// Opens the native bridge DLL lazily at call time (never at import time).
+  factory FfiBridgeClient.open({String? dllPath}) {
+    final resolvedPath = resolveBridgeDllPath(explicitPath: dllPath);
+    final library = ffi.DynamicLibrary.open(resolvedPath);
+    return FfiBridgeClient._(resolvedPath, library);
+  }
+
+  final String dllPath;
+  final _FfiJsonCallDart _jsonCall;
+  final _FfiFreeBufDart _freeBuf;
+
+  /// Invokes `privsuite_ffi_json_call` and returns the full JSON envelope
+  /// (`{ok, data?, error_kind?, error?}`).
+  Map<String, dynamic> call(
+    String action, [
+    Map<String, dynamic> args = const <String, dynamic>{},
+  ]) {
+    final actionBytes = utf8.encode(action);
+    final argsBytes = utf8.encode(jsonEncode(args));
+
+    ffi.Pointer<ffi.Uint8>? actionPtr;
+    ffi.Pointer<ffi.Uint8>? argsPtr;
+    ffi.Pointer<ffi.Uint32>? outLenPtr;
+
+    try {
+      actionPtr = calloc<ffi.Uint8>(actionBytes.length + 1);
+      if (actionBytes.isNotEmpty) {
+        actionPtr.asTypedList(actionBytes.length).setAll(0, actionBytes);
+      }
+
+      argsPtr = calloc<ffi.Uint8>(argsBytes.length + 1);
+      if (argsBytes.isNotEmpty) {
+        argsPtr.asTypedList(argsBytes.length).setAll(0, argsBytes);
+      }
+
+      outLenPtr = calloc<ffi.Uint32>(1);
+      outLenPtr.value = 0;
+
+      final resPtr = _jsonCall(
+        actionPtr,
+        actionBytes.length,
+        argsPtr,
+        argsBytes.length,
+        outLenPtr,
+      );
+      final outLen = outLenPtr.value;
+
+      if (resPtr == ffi.nullptr) {
+        throw StateError(
+          'privsuite_ffi_json_call returned null pointer for action "$action".',
+        );
+      }
+
+      late final String rawJson;
+      try {
+        if (outLen == 0) {
+          throw StateError(
+            'privsuite_ffi_json_call returned zero-length output for "$action".',
+          );
+        }
+        rawJson = utf8.decode(resPtr.asTypedList(outLen));
+      } finally {
+        if (outLen > 0) {
+          _freeBuf(resPtr, outLen);
+        }
+      }
+
+      final decoded = jsonDecode(rawJson);
+      if (decoded is! Map<String, dynamic>) {
+        throw FormatException(
+          'Expected JSON object envelope from FFI action "$action", '
+          'got ${decoded.runtimeType}.',
+        );
+      }
+      return decoded;
+    } finally {
+      if (outLenPtr != null) {
+        calloc.free(outLenPtr);
+      }
+      if (argsPtr != null) {
+        calloc.free(argsPtr);
+      }
+      if (actionPtr != null) {
+        calloc.free(actionPtr);
+      }
+    }
+  }
+
+  /// Invokes [call] and returns `res['data']`, or throws [FfiCallException]
+  /// when `ok != true`.
+  dynamic callData(
+    String action, [
+    Map<String, dynamic> args = const <String, dynamic>{},
+  ]) {
+    final res = call(action, args);
+    if (res['ok'] != true) {
+      throw FfiCallException(
+        errorKind: (res['error_kind'] ?? 'Unknown').toString(),
+        message: (res['error'] ?? 'Unknown FFI error').toString(),
+        envelope: res,
+      );
+    }
+    return res['data'];
+  }
+
+  /// Initializes an isolated engine instance using `'init'` and returns its
+  /// `engine_id`.
+  int initEngine(
+    Directory tempDir, {
+    String deviceName = 'PrivSuite-E2E',
+    int dnsPort = 0,
+  }) {
+    final data = callData(
+      'init',
+      <String, dynamic>{
+        'data_dir': tempDir.path,
+        'device_name': deviceName,
+        'dns_port': dnsPort,
+      },
+    );
+    if (data is! Map<String, dynamic> || data['engine_id'] is! num) {
+      throw StateError('Unexpected init response payload: $data');
+    }
+    return (data['engine_id'] as num).toInt();
+  }
+
+  /// Shuts down a previously initialized engine using `'shutdown'`.
+  bool shutdownEngine(int engineId) {
+    final res = call(
+      'shutdown',
+      <String, dynamic>{'engine_id': engineId},
+    );
+    return res['ok'] == true;
+  }
+
+  /// Creates an isolated temporary `data_dir` for a test case.
+  static Directory createTempDataDir([String prefix = 'privsuite_e2e_']) {
+    return Directory.systemTemp.createTempSync(prefix);
+  }
+
+  /// Recursively deletes a temporary `data_dir` created for a test case.
+  static void cleanupTempDataDir(Directory dir) {
+    if (dir.existsSync()) {
+      dir.deleteSync(recursive: true);
+    }
+  }
+}
