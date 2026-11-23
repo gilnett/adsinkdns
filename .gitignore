@@ -15,6 +15,8 @@
 # Flutter / Dart / Gradle build outputs
 /app/build/
 /app/.dart_tool/
+/tests_e2e_v02/flutter_e2e/build/
+/tests_e2e_v02/flutter_e2e/.dart_tool/
 /app/.flutter-plugins
 /app/.flutter-plugins-dependencies
 /app/.packages
@@ -33,7 +35,6 @@
 
 # Local E2E scratch & temporary harnesses
 /tests_e2e/
-/tests_e2e_v02/
 
 # IDE & OS metadata
 .idea/
