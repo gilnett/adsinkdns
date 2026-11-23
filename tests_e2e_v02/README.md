@@ -45,13 +45,14 @@ tests_e2e_v02/
 Invoke from the repository root with PowerShell 7+:
 
 ```powershell
-pwsh tests_e2e_v02/run_e2e.ps1 [-Tier <1|2|3|4|all>] [-StaticOnly] [-DllPath <path>]
+pwsh tests_e2e_v02/run_e2e.ps1 [-Tier <1|2|3|4|all>] [-StaticOnly] [-ReleaseDist] [-DllPath <path>]
 ```
 
 ### Flags
 
 - `-Tier <1|2|3|4|all>`: Selects a specific tier or `all` (default: `all`).
 - `-StaticOnly`: Runs PowerShell AST parsing across `tests_e2e_v02/**/*.ps1`, `flutter analyze` in `tests_e2e_v02/flutter_e2e`, Zero-GMS / zero-emoji / English-only hygiene checks, and per-tier test counting without executing runtime suites.
+- `-ReleaseDist`: Opt-in flag enabling `T4-PS-01` release artifact verification against `dist/SHA256SUMS.txt` (skipped cleanly when omitted on clean checkouts).
 - `-DllPath <path>`: Explicit path override for `privsuite_bridge.dll` (fails immediately if missing).
 
 ### DLL Resolution Precedence
@@ -60,6 +61,7 @@ pwsh tests_e2e_v02/run_e2e.ps1 [-Tier <1|2|3|4|all>] [-StaticOnly] [-DllPath <pa
 2. `PRIVSUITE_BRIDGE_DLL` environment variable (if set)
 3. `app/privsuite_bridge.dll`
 4. `target/release/privsuite_bridge.dll`
+5. `target/debug/privsuite_bridge.dll`
 
 ### Policy
 

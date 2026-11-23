@@ -5,6 +5,8 @@ param(
 
     [switch]$StaticOnly,
 
+    [switch]$ReleaseDist,
+
     [string]$DllPath = ""
 )
 
@@ -372,10 +374,14 @@ try {
         else {
             foreach ($script in $psScripts) {
                 Write-Host "[RUN] $($script.Name)"
+                $scriptArgs = @()
+                if ($script.Name -eq "tier4_release_hygiene.ps1" -and $ReleaseDist) {
+                    $scriptArgs += "-ReleaseDist"
+                }
                 $prevPref = $ErrorActionPreference
                 try {
                     $ErrorActionPreference = "Continue"
-                    & $pwshExe -NoProfile -ExecutionPolicy Bypass -File $script.FullName
+                    & $pwshExe -NoProfile -ExecutionPolicy Bypass -File $script.FullName @scriptArgs
                     $psExit = $LASTEXITCODE
                 }
                 finally {

@@ -1,89 +1,94 @@
 import 'dart:io';
 
+import 'package:flutter/widgets.dart' show Key;
 import 'package:flutter_test/flutter_test.dart';
-
-import '../../lib/ffi_client.dart';
-import '../../lib/ui_harness.dart';
+import 'package:privsuite_v02_flutter_e2e/ffi_client.dart';
+import 'package:privsuite_v02_flutter_e2e/ui_harness.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   group('Tier 4: Release Hygiene, Zero-Emoji and English-Only AST', () {
-    late Directory appLibDir;
+    test('T4-FL-01: Zero-Emoji invariant across all Flutter UI source files', () {
+      // Arrange
+      final repoRoot = resolveRepoRoot();
+      final sep = Platform.pathSeparator;
+      final appLibDir = Directory('${repoRoot.path}${sep}app${sep}lib');
+
+      // Act
+      final violations = findEmojiViolationsInDartTree(appLibDir);
+
+      // Assert
+      expect(
+        violations,
+        isEmpty,
+        reason: 'Disallowed emoji found in app/lib: ${violations.join('; ')}',
+      );
+    });
+  });
+
+  group('Tier 4: Bounded Query Ring Buffer & Lifecycle', () {
+    late Directory tempDir;
+    late FfiBridgeClient client;
+    int? activeEngineId;
 
     setUp(() {
-      final cwd = Directory.current.path;
-      appLibDir = Directory(
-        cwd.contains('flutter_e2e')
-            ? '../../app/lib'
-            : 'app/lib',
-      );
+      activeEngineId = null;
+      tempDir = FfiBridgeClient.createTempDataDir('privsuite_t4_smoke_');
+      client = FfiBridgeClient.open();
     });
 
-    test('T4-FL-01: Zero-Emoji invariant across all Flutter UI source files', () {
-      expect(appLibDir.existsSync(), isTrue);
-
-      final dartFiles = appLibDir
-          .listSync(recursive: true)
-          .whereType<File>()
-          .where((f) => f.path.endsWith('.dart'));
-
-      final emojiRegex = RegExp(
-        r'[\u{1F300}-\u{1F64F}\u{1F680}-\u{1F6FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}\u{1F900}-\u{1F9FF}\u{1F1E0}-\u{1F1FF}]',
-        unicode: true,
-      );
-
-      for (final file in dartFiles) {
-        final content = file.readAsStringSync();
-        final matches = emojiRegex.allMatches(content);
-        expect(
-          matches.isEmpty,
-          isTrue,
-          reason: 'Disallowed emoji found in ${file.path}: '
-              '${matches.map((m) => m.group(0)).join(', ')}',
-        );
-      }
-    });
-
-    test('T4-FL-02: Bounded query metrics and clean engine smoke cycle', () {
-      final tempDir = Directory.systemTemp.createTempSync('privsuite_t4_smoke_');
-      final client = FfiBridgeClient.open();
+    tearDown(() {
       try {
-        final engineId = client.initEngine(tempDir, deviceName: 'T4SmokeEngine');
-
-        // Run 25 test queries
-        for (int i = 0; i < 25; i++) {
-          client.callData('dns_lookup_test', <String, dynamic>{
-            'engine_id': engineId,
-            'domain': 'test-query-$i.example.com',
-          });
+        if (activeEngineId != null) {
+          expect(client.shutdownEngine(activeEngineId!), isTrue);
         }
-
-        final state = client.callData('get_dashboard_state', <String, dynamic>{
-          'engine_id': engineId,
-        });
-        final totalQueries = state['total_queries'] as int;
-        expect(totalQueries, equals(25));
-
-        final recentLogs = state['recent_logs'] as List<dynamic>;
-        expect(recentLogs.length, lessThanOrEqualTo(50));
-
-        client.call('shutdown', <String, dynamic>{'engine_id': engineId});
       } finally {
-        if (tempDir.existsSync()) {
-          tempDir.deleteSync(recursive: true);
-        }
+        FfiBridgeClient.cleanupTempDataDir(tempDir);
       }
+    });
+
+    test('T4-FL-02: Bounded recent DNS log ring buffer caps at 50 with FIFO eviction', () {
+      // Arrange
+      final engineId = client.initEngine(tempDir, deviceName: 'T4SmokeEngine');
+      activeEngineId = engineId;
+
+      // Act
+      client.recordSequentialDnsQueries(engineId, count: 65);
+      final state = client.callData('get_dashboard_state', <String, dynamic>{
+        'engine_id': engineId,
+      }) as Map<String, dynamic>;
+
+      // Assert
+      expect(state['total_queries'], equals(65));
+      final recentLogs = (state['recent_logs'] as List<dynamic>)
+          .cast<Map<String, dynamic>>();
+      expect(recentLogs.length, equals(50));
+
+      final domains = recentLogs.map((e) => e['domain'] as String).toList();
+      expect(domains.first, equals('test-query-64.example.com'));
+      expect(domains.last, equals('test-query-15.example.com'));
+      expect(domains, isNot(contains('test-query-0.example.com')));
+      expect(domains, isNot(contains('test-query-14.example.com')));
     });
   });
 
   group('Tier 4: UI Complete App Render Smoke', () {
-    testWidgets('T4-FL-03: PrivSuiteApp renders cleanly without frame exceptions on standard desktop', (tester) async {
+    testWidgets('T4-FL-03: PrivSuiteApp renders desktop console landmarks without frame errors', (tester) async {
+      // Arrange & Act
       final captured = await captureUiErrors(() async {
         await pumpPrivSuiteApp(tester, viewport: desktopStandard);
         await pumpFrames(tester, duration: const Duration(milliseconds: 300));
       });
+
+      // Assert
       expectNoOverflowOrFrameworkErrors(tester, captured);
+      expect(find.byKey(const Key('desktop_sidebar')), findsOneWidget);
+      expect(
+        find.textContaining('Personal DNS Server & Filter Console'),
+        findsOneWidget,
+      );
+      expect(find.text('Live DNS Query Log'), findsOneWidget);
     });
   });
 }
