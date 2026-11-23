@@ -13,6 +13,8 @@
   <a href="https://codeberg.org/gilnett/privsuite"><img src="https://img.shields.io/badge/Codeberg-Primary%20EU%20Repo-2185D0?logo=codeberg&logoColor=white" alt="Codeberg Primary EU Repo" /></a>
   <a href="SECURITY.md"><img src="https://img.shields.io/badge/Security-Policy-E3B341.svg" alt="Security Policy" /></a>
   <a href="docs/ARCHITECTURE.md"><img src="https://img.shields.io/badge/Docs-Architecture-A371F7.svg" alt="Architecture Docs" /></a>
+  <a href="https://buymeacoffee.com/gilnett"><img src="https://img.shields.io/badge/Buy%20Me%20a%20Coffee-gilnett-FFDD00?style=flat&logo=buymeacoffee&logoColor=black" alt="Buy Me a Coffee" /></a>
+  <a href="https://github.com/sponsors/gilnett"><img src="https://img.shields.io/badge/Sponsor-gilnett-EA4AAA?style=flat&logo=githubsponsors&logoColor=white" alt="GitHub Sponsors" /></a>
 </p>
 
 <p align="center">
@@ -113,6 +115,20 @@ flutter build apk --release
 - **Contribution Guidelines**: [CONTRIBUTING.md](CONTRIBUTING.md)
 - **Code of Conduct**: [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
 - **License**: [LICENSE](LICENSE) (`GPL-3.0-only`)
+
+---
+
+## Support & Sponsorship
+
+If you find **PrivSuite** valuable for personal privacy, family protection, or network ad-blocking, you can support development via Buy Me a Coffee or GitHub Sponsors:
+
+<p align="left">
+  <a href="https://buymeacoffee.com/gilnett"><img src="https://img.shields.io/badge/Buy%20Me%20a%20Coffee-gilnett-FFDD00?style=flat&logo=buymeacoffee&logoColor=black" alt="Buy Me a Coffee" /></a>
+  <a href="https://github.com/sponsors/gilnett"><img src="https://img.shields.io/badge/Sponsor-gilnett-EA4AAA?style=flat&logo=githubsponsors&logoColor=white" alt="GitHub Sponsors" /></a>
+</p>
+
+- **Buy Me a Coffee**: [https://buymeacoffee.com/gilnett](https://buymeacoffee.com/gilnett)
+- **GitHub Sponsors**: [https://github.com/sponsors/gilnett](https://github.com/sponsors/gilnett)
 
 ---
 
