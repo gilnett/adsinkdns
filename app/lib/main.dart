@@ -1316,7 +1316,7 @@ ipconfig /flushdns | Out-Null
         ),
         const SizedBox(height: 10),
         Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
           decoration: BoxDecoration(
             color: _greenPill,
             borderRadius: BorderRadius.circular(999),
@@ -1324,18 +1324,21 @@ ipconfig /flushdns | Out-Null
           child: const Row(
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
-              Text(
-                'Local DNS VPN & Filter',
-                style: TextStyle(
-                  color: Color(0xFFE6FFED),
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w600,
+              Flexible(
+                child: Text(
+                  'Local DNS VPN & Filter',
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: Color(0xFFE6FFED),
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
               ),
-              SizedBox(width: 5),
+              SizedBox(width: 4),
               Icon(
                 Icons.keyboard_arrow_down_rounded,
-                size: 15,
+                size: 14,
                 color: Color(0xFFE6FFED),
               ),
             ],
