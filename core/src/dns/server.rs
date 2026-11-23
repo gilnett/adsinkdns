@@ -26,8 +26,14 @@ const UPSTREAM_TCP_TIMEOUT: Duration = Duration::from_millis(2500);
 
 pub const MAX_RECENT_DNS_LOGS: usize = 50;
 
+/// Mozilla Firefox DoH Canary domain (RFC draft).
+/// Responding with NXDOMAIN signals to Firefox that local DNS policy is enforced,
+/// disabling automatic DoH fallback to preserve local filtering.
+pub const FIREFOX_DOH_CANARY_DOMAIN: &str = "use-application-dns.net";
+
 const DNS_TYPE_A: u16 = 1;
 const DNS_TYPE_AAAA: u16 = 28;
+pub const DNS_TYPE_HTTPS: u16 = 65;
 const DNS_CLASS_IN: u16 = 1;
 
 const RCODE_NOERROR: u8 = 0;
@@ -597,8 +603,15 @@ async fn process_dns_packet_async(
     }
 
     let (verdict, matched_tag) = {
-        let guard = filter.read().unwrap_or_else(|e| e.into_inner());
-        guard.evaluate_with_tag(&query.domain)
+        if query.domain.eq_ignore_ascii_case(FIREFOX_DOH_CANARY_DOMAIN) {
+            (
+                DnsVerdict::Block("Firefox DoH Canary (Enforce Local DNS)"),
+                "Firefox Canary".to_string(),
+            )
+        } else {
+            let guard = filter.read().unwrap_or_else(|e| e.into_inner());
+            guard.evaluate_with_tag(&query.domain)
+        }
     };
 
     let mut raw_upstream_response: Option<Vec<u8>> = None;
@@ -606,7 +619,18 @@ async fn process_dns_packet_async(
     let (rcode, answer, blocked, safesearch_rewritten, resolved_ip, reason, rule_tag) =
         match verdict {
             DnsVerdict::Block(reason) => {
-                if query.qtype == DNS_TYPE_A {
+                if query.domain.eq_ignore_ascii_case(FIREFOX_DOH_CANARY_DOMAIN) {
+                    // Mozilla specification requires explicit NXDOMAIN response to disable DoH
+                    (
+                        RCODE_NXDOMAIN,
+                        ResponseAnswer::None,
+                        true,
+                        false,
+                        None,
+                        reason.to_string(),
+                        matched_tag,
+                    )
+                } else if query.qtype == DNS_TYPE_A {
                     (
                         RCODE_NOERROR,
                         ResponseAnswer::A(config.sinkhole_ipv4),
