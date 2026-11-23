@@ -1,148 +1,577 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:privsuite_app/main.dart';
+
+import 'helpers/design_system_helpers.dart';
 
 void main() {
   group('PR #4.2: UI Design System & Touch Target Regulations', () {
-    testWidgets('T_DS_01: Button touch targets meet WCAG minimum >= 40px on mobile (390x844)', (WidgetTester tester) async {
-      tester.view.physicalSize = const Size(390, 844);
-      tester.view.devicePixelRatio = 1.0;
-      addTearDown(tester.view.reset);
+    testWidgets(
+      'T_DS_01a: mobile top bar renders exact 4 IconButtons meeting 40x40 minimum',
+      (WidgetTester tester) async {
+        // Arrange
+        await pumpPrivSuiteApp(tester, const Size(390, 844));
 
-      await tester.pumpWidget(const PrivSuiteApp());
-      await tester.pump(const Duration(milliseconds: 200));
+        // Act
+        final iconButtons = find.byType(IconButton);
 
-      final iconButtons = find.byType(IconButton);
-      for (final element in iconButtons.evaluate()) {
-        final renderBox = element.findRenderObject() as RenderBox?;
-        if (renderBox != null && renderBox.hasSize && renderBox.size.width > 0) {
-          expect(
-            renderBox.size.height,
-            greaterThanOrEqualTo(40.0),
-            reason: 'IconButtons on mobile must meet minimum tactile target height',
-          );
-        }
-      }
-
-      // Verify Hexagonal Shield button has generous touch target (>= 120px)
-      final shieldFinder = find.byKey(const Key('hex_shield_button'));
-      expect(shieldFinder, findsOneWidget);
-      final shieldBox = tester.renderObject<RenderBox>(shieldFinder);
-      expect(shieldBox.size.width, greaterThanOrEqualTo(100.0));
-      expect(shieldBox.size.height, greaterThanOrEqualTo(100.0));
-    });
-
-    testWidgets('T_DS_02: Desktop navigation buttons conform to tactile standard (1280x900)', (WidgetTester tester) async {
-      tester.view.physicalSize = const Size(1280, 900);
-      tester.view.devicePixelRatio = 1.0;
-      addTearDown(tester.view.reset);
-
-      await tester.pumpWidget(const PrivSuiteApp());
-      await tester.pump(const Duration(milliseconds: 200));
-
-      // On desktop, navigation buttons on the sidebar use GestureDetector with keys
-      final deskNavKeys = [
-        const Key('nav_pc_dashboard'),
-        const Key('nav_pc_logs'),
-        const Key('nav_pc_filters'),
-        const Key('nav_pc_sync'),
-        const Key('nav_pc_settings'),
-        const Key('sidebar_collapse_btn'),
-      ];
-
-      for (final key in deskNavKeys) {
-        final finder = find.byKey(key);
-        expect(finder, findsOneWidget);
-        final renderBox = tester.renderObject<RenderBox>(finder);
+        // Assert
         expect(
-          renderBox.size.height,
-          greaterThanOrEqualTo(32.0),
-          reason: 'Desktop clickable elements must have at least 32px height',
+          iconButtons,
+          findsNWidgets(4),
+          reason: 'Mobile top bar must render exactly 4 IconButton controls',
         );
-      }
-    });
+        expectTargetAtLeast(
+          tester,
+          const Key('mob_top_home_btn'),
+          minWidth: 40.0,
+          minHeight: 40.0,
+        );
+        expectTargetAtLeast(
+          tester,
+          const Key('mob_top_filters_btn'),
+          minWidth: 40.0,
+          minHeight: 40.0,
+        );
+        expectTargetAtLeast(
+          tester,
+          const Key('mob_top_sync_btn'),
+          minWidth: 40.0,
+          minHeight: 40.0,
+        );
+        expectTargetAtLeast(
+          tester,
+          const Key('mob_top_logs_btn'),
+          minWidth: 40.0,
+          minHeight: 40.0,
+        );
+      },
+    );
 
-    testWidgets('T_DS_03: Text rendering contains no overflow errors across standard mobile viewport (360x640)', (WidgetTester tester) async {
-      tester.view.physicalSize = const Size(360, 640);
-      tester.view.devicePixelRatio = 1.0;
-      addTearDown(tester.view.reset);
+    testWidgets(
+      'T_DS_01b: mobile hex_shield_button meets 120x120 minimum touch target',
+      (WidgetTester tester) async {
+        // Arrange
+        await pumpPrivSuiteApp(tester, const Size(390, 844));
 
-      final List<FlutterErrorDetails> errors = [];
-      final originalOnError = FlutterError.onError;
-      FlutterError.onError = (details) {
-        errors.add(details);
-      };
+        // Act & Assert
+        expectTargetAtLeast(
+          tester,
+          const Key('hex_shield_button'),
+          minWidth: 120.0,
+          minHeight: 120.0,
+        );
+      },
+    );
 
-      await tester.pumpWidget(const PrivSuiteApp());
-      await tester.pump(const Duration(milliseconds: 200));
+    testWidgets(
+      'T_DS_01c: tapping hex_shield_button toggles Protected to Unprotected state',
+      (WidgetTester tester) async {
+        // Arrange
+        await pumpPrivSuiteApp(tester, const Size(390, 844));
+        expect(find.text('Protected'), findsOneWidget);
 
-      FlutterError.onError = originalOnError;
+        // Act
+        await tester.tap(find.byKey(const Key('hex_shield_button')));
+        await tester.pump();
 
-      final overflowErrors = errors.where((e) => e.toString().contains('A RenderFlex overflowed')).toList();
-      expect(
-        overflowErrors,
-        isEmpty,
-        reason: 'PrivSuiteApp must render without text or container overflow on standard mobile screens',
-      );
-    });
+        // Assert
+        expect(find.text('Unprotected'), findsOneWidget);
+        expect(find.text('Local DNS filtering is paused'), findsOneWidget);
+        expect(find.text('Protected'), findsNothing);
+      },
+    );
 
-    testWidgets('T_DS_04: Desktop and Mobile tab parity and identical vector icon mapping', (WidgetTester tester) async {
-      // 1. Check Mobile navigation tabs
-      tester.view.physicalSize = const Size(390, 844);
-      tester.view.devicePixelRatio = 1.0;
-      addTearDown(tester.view.reset);
+    testWidgets(
+      'T_DS_01d: mobile top IconButtons meet 40x40 minimum under shrinkWrap tap targets',
+      (WidgetTester tester) async {
+        // Arrange
+        debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        await pumpPrivSuiteApp(tester, const Size(390, 844));
 
-      await tester.pumpWidget(const PrivSuiteApp());
-      await tester.pump(const Duration(milliseconds: 200));
+        // Act & Assert
+        expectTargetAtLeast(
+          tester,
+          const Key('mob_top_home_btn'),
+          minWidth: 40.0,
+          minHeight: 40.0,
+        );
+        expectTargetAtLeast(
+          tester,
+          const Key('mob_top_filters_btn'),
+          minWidth: 40.0,
+          minHeight: 40.0,
+        );
+        expectTargetAtLeast(
+          tester,
+          const Key('mob_top_sync_btn'),
+          minWidth: 40.0,
+          minHeight: 40.0,
+        );
+        expectTargetAtLeast(
+          tester,
+          const Key('mob_top_logs_btn'),
+          minWidth: 40.0,
+          minHeight: 40.0,
+        );
+      },
+    );
 
-      expect(find.byKey(const Key('nav_mob_home')), findsOneWidget);
-      expect(find.byKey(const Key('nav_mob_logs')), findsOneWidget);
-      expect(find.byKey(const Key('nav_mob_filters')), findsOneWidget);
-      expect(find.byKey(const Key('nav_mob_sync')), findsOneWidget);
-      expect(find.byKey(const Key('nav_mob_settings')), findsOneWidget);
+    testWidgets(
+      'T_DS_02a: expanded desktop sidebar targets meet 32x32 minimum',
+      (WidgetTester tester) async {
+        // Arrange
+        await pumpPrivSuiteApp(tester, const Size(1280, 900));
 
-      // 2. Check Desktop sidebar navigation tabs
-      tester.view.physicalSize = const Size(1280, 900);
-      await tester.pumpWidget(const PrivSuiteApp());
-      await tester.pump(const Duration(milliseconds: 200));
+        // Act & Assert
+        expect(find.text('DNS Console'), findsOneWidget);
+        expectTargetAtLeast(
+          tester,
+          const Key('nav_pc_dashboard'),
+          minWidth: 32.0,
+          minHeight: 32.0,
+        );
+        expectTargetAtLeast(
+          tester,
+          const Key('nav_pc_logs'),
+          minWidth: 32.0,
+          minHeight: 32.0,
+        );
+        expectTargetAtLeast(
+          tester,
+          const Key('nav_pc_filters'),
+          minWidth: 32.0,
+          minHeight: 32.0,
+        );
+        expectTargetAtLeast(
+          tester,
+          const Key('nav_pc_sync'),
+          minWidth: 32.0,
+          minHeight: 32.0,
+        );
+        expectTargetAtLeast(
+          tester,
+          const Key('nav_pc_settings'),
+          minWidth: 32.0,
+          minHeight: 32.0,
+        );
+        expectTargetAtLeast(
+          tester,
+          const Key('sidebar_collapse_btn'),
+          minWidth: 32.0,
+          minHeight: 32.0,
+        );
+      },
+    );
 
-      expect(find.byKey(const Key('nav_pc_dashboard')), findsOneWidget);
-      expect(find.byKey(const Key('nav_pc_logs')), findsOneWidget);
-      expect(find.byKey(const Key('nav_pc_filters')), findsOneWidget);
-      expect(find.byKey(const Key('nav_pc_sync')), findsOneWidget);
-      expect(find.byKey(const Key('nav_pc_settings')), findsOneWidget);
-    });
+    testWidgets(
+      'T_DS_02b: collapsed desktop sidebar hides labels and keeps all 6 targets at least 32x32',
+      (WidgetTester tester) async {
+        // Arrange
+        await pumpPrivSuiteApp(tester, const Size(1280, 900));
 
-    test('T_DS_05: Zero-Emoji and strictly English strings invariant across all app source code', () {
-      final appLibDir = Directory('lib');
-      expect(appLibDir.existsSync(), isTrue, reason: 'app/lib directory must exist');
+        // Act
+        await tester.tap(find.byKey(const Key('sidebar_collapse_btn')));
+        await tester.pump();
 
-      final dartFiles = appLibDir
-          .listSync(recursive: true)
-          .whereType<File>()
-          .where((f) => f.path.endsWith('.dart'))
-          .toList();
+        // Assert
+        expect(find.text('DNS Console'), findsNothing);
+        expectTargetAtLeast(
+          tester,
+          const Key('nav_pc_dashboard'),
+          minWidth: 32.0,
+          minHeight: 32.0,
+        );
+        expectTargetAtLeast(
+          tester,
+          const Key('nav_pc_logs'),
+          minWidth: 32.0,
+          minHeight: 32.0,
+        );
+        expectTargetAtLeast(
+          tester,
+          const Key('nav_pc_filters'),
+          minWidth: 32.0,
+          minHeight: 32.0,
+        );
+        expectTargetAtLeast(
+          tester,
+          const Key('nav_pc_sync'),
+          minWidth: 32.0,
+          minHeight: 32.0,
+        );
+        expectTargetAtLeast(
+          tester,
+          const Key('nav_pc_settings'),
+          minWidth: 32.0,
+          minHeight: 32.0,
+        );
+        expectTargetAtLeast(
+          tester,
+          const Key('sidebar_collapse_btn'),
+          minWidth: 32.0,
+          minHeight: 32.0,
+        );
+      },
+    );
 
-      expect(dartFiles, isNotEmpty, reason: 'At least one Dart source file must be checked');
+    testWidgets(
+      'T_DS_03a: narrow mobile 360x640 renders Home tab with zero Flutter errors',
+      (WidgetTester tester) async {
+        // Arrange
+        // Act
+        final errors = await captureAllFlutterErrors(
+          () => pumpPrivSuiteApp(tester, const Size(360, 640)),
+        );
 
-      final emojiRegex = RegExp(
-        r'[\u{1F300}-\u{1F5FF}\u{1F600}-\u{1F64F}\u{1F680}-\u{1F6FF}\u{1F700}-\u{1F77F}'
-        r'\u{1F780}-\u{1F7FF}\u{1F800}-\u{1F8FF}\u{1F900}-\u{1F9FF}\u{1FA00}-\u{1FA6F}'
-        r'\u{1FA70}-\u{1FAFF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]',
-        unicode: true,
-      );
+        // Assert
+        expect(find.byKey(const Key('hex_shield_button')), findsOneWidget);
+        expect(errors, isEmpty);
+      },
+    );
 
-      for (final file in dartFiles) {
-        final content = file.readAsStringSync();
-        final matches = emojiRegex.allMatches(content).toList();
+    testWidgets(
+      'T_DS_03b_logs: narrow mobile 360x640 renders Logs tab with zero Flutter errors',
+      (WidgetTester tester) async {
+        // Arrange
+        final errors = await captureAllFlutterErrors(() async {
+          await pumpPrivSuiteApp(tester, const Size(360, 640));
+
+          // Act
+          await tester.tap(find.byKey(const Key('nav_mob_logs')));
+          await tester.pump();
+        });
+
+        // Assert
+        expect(find.text('DNS Query Logs'), findsOneWidget);
+        expect(errors, isEmpty);
+      },
+    );
+
+    testWidgets(
+      'T_DS_03b_filters: narrow mobile 360x640 renders Filters tab with zero Flutter errors',
+      (WidgetTester tester) async {
+        // Arrange
+        final errors = await captureAllFlutterErrors(() async {
+          await pumpPrivSuiteApp(tester, const Size(360, 640));
+
+          // Act
+          await tester.tap(find.byKey(const Key('nav_mob_filters')));
+          await tester.pump();
+        });
+
+        // Assert
+        expect(find.text('Filter Setup'), findsOneWidget);
+        expect(errors, isEmpty);
+      },
+    );
+
+    testWidgets(
+      'T_DS_03b_sync: narrow mobile 360x640 renders Sync tab with zero Flutter errors',
+      (WidgetTester tester) async {
+        // Arrange
+        final errors = await captureAllFlutterErrors(() async {
+          await pumpPrivSuiteApp(tester, const Size(360, 640));
+
+          // Act
+          await tester.tap(find.byKey(const Key('nav_mob_sync')));
+          await tester.pump();
+        });
+
+        // Assert
+        expect(find.text('Config Sync'), findsOneWidget);
+        expect(errors, isEmpty);
+      },
+    );
+
+    testWidgets(
+      'T_DS_03b_settings: narrow mobile 360x640 renders Settings tab with zero Flutter errors',
+      (WidgetTester tester) async {
+        // Arrange
+        final errors = await captureAllFlutterErrors(() async {
+          await pumpPrivSuiteApp(tester, const Size(360, 640));
+
+          // Act
+          await tester.tap(find.byKey(const Key('nav_mob_settings')));
+          await tester.pump();
+        });
+
+        // Assert
+        expect(find.text('Settings'), findsOneWidget);
+        expect(errors, isEmpty);
+      },
+    );
+
+    testWidgets(
+      'T_DS_03c: 719x700 viewport renders mobile layout with zero Flutter errors',
+      (WidgetTester tester) async {
+        // Arrange
+        // Act
+        final errors = await captureAllFlutterErrors(
+          () => pumpPrivSuiteApp(tester, const Size(719, 700)),
+        );
+
+        // Assert
+        expect(find.byKey(const Key('mobile_bottom_pill_bar')), findsOneWidget);
+        expect(find.byKey(const Key('desktop_sidebar')), findsNothing);
+        expect(errors, isEmpty);
+      },
+    );
+
+    testWidgets(
+      'T_DS_03d_home: 720x700 viewport renders desktop Home layout with zero Flutter errors',
+      (WidgetTester tester) async {
+        // Arrange
+        // Act
+        final errors = await captureAllFlutterErrors(
+          () => pumpPrivSuiteApp(tester, const Size(720, 700)),
+        );
+
+        // Assert
+        expect(find.byKey(const Key('desktop_sidebar')), findsOneWidget);
+        expect(find.byKey(const Key('mobile_bottom_pill_bar')), findsNothing);
+        expect(errors, isEmpty);
+      },
+    );
+
+    testWidgets(
+      'T_DS_03d_logs: 720x700 viewport renders desktop Logs tab with zero Flutter errors',
+      (WidgetTester tester) async {
+        // Arrange
+        final errors = await captureAllFlutterErrors(() async {
+          await pumpPrivSuiteApp(tester, const Size(720, 700));
+
+          // Act
+          await tester.tap(find.byKey(const Key('nav_pc_logs')));
+          await tester.pump();
+        });
+
+        // Assert
+        expect(find.text('Full DNS Query Audit Log'), findsOneWidget);
+        expect(errors, isEmpty);
+      },
+    );
+
+    testWidgets(
+      'T_DS_03d_filters: 720x700 viewport renders desktop Filters tab with zero Flutter errors',
+      (WidgetTester tester) async {
+        // Arrange
+        final errors = await captureAllFlutterErrors(() async {
+          await pumpPrivSuiteApp(tester, const Size(720, 700));
+
+          // Act
+          await tester.tap(find.byKey(const Key('nav_pc_filters')));
+          await tester.pump();
+        });
+
+        // Assert
         expect(
-          matches,
+          find.text('Built-in & Installable Filter Lists (Synced by Reference ID)'),
+          findsOneWidget,
+        );
+        expect(errors, isEmpty);
+      },
+    );
+
+    testWidgets(
+      'T_DS_03d_sync: 720x700 viewport renders desktop Sync tab with zero Flutter errors',
+      (WidgetTester tester) async {
+        // Arrange
+        final errors = await captureAllFlutterErrors(() async {
+          await pumpPrivSuiteApp(tester, const Size(720, 700));
+
+          // Act
+          await tester.tap(find.byKey(const Key('nav_pc_sync')));
+          await tester.pump();
+        });
+
+        // Assert
+        expect(
+          find.text('1. Local Wi-Fi Sync (Opt-In Only) & Sync Code'),
+          findsOneWidget,
+        );
+        expect(errors, isEmpty);
+      },
+    );
+
+    testWidgets(
+      'T_DS_03d_settings: 720x700 viewport renders desktop Settings tab with zero Flutter errors',
+      (WidgetTester tester) async {
+        // Arrange
+        final errors = await captureAllFlutterErrors(() async {
+          await pumpPrivSuiteApp(tester, const Size(720, 700));
+
+          // Act
+          await tester.tap(find.byKey(const Key('nav_pc_settings')));
+          await tester.pump();
+        });
+
+        // Assert
+        expect(find.text('Protection & Appearance Settings'), findsOneWidget);
+        expect(errors, isEmpty);
+      },
+    );
+
+    testWidgets(
+      'T_DS_04a: mobile bottom pill renders all 5 tabs with expected IconData',
+      (WidgetTester tester) async {
+        // Arrange
+        await pumpPrivSuiteApp(tester, const Size(390, 844));
+
+        // Act & Assert
+        expectNavIcon(tester, const Key('nav_mob_home'), Icons.home_outlined);
+        expectNavIcon(
+          tester,
+          const Key('nav_mob_logs'),
+          Icons.bar_chart_rounded,
+        );
+        expectNavIcon(
+          tester,
+          const Key('nav_mob_filters'),
+          Icons.layers_outlined,
+        );
+        expectNavIcon(
+          tester,
+          const Key('nav_mob_sync'),
+          Icons.qr_code_scanner_rounded,
+        );
+        expectNavIcon(
+          tester,
+          const Key('nav_mob_settings'),
+          Icons.settings_outlined,
+        );
+      },
+    );
+
+    testWidgets(
+      'T_DS_04b: desktop sidebar renders all 5 tabs with identical IconData',
+      (WidgetTester tester) async {
+        // Arrange
+        await pumpPrivSuiteApp(tester, const Size(1280, 900));
+
+        // Act & Assert
+        expectNavIcon(
+          tester,
+          const Key('nav_pc_dashboard'),
+          Icons.home_outlined,
+        );
+        expectNavIcon(
+          tester,
+          const Key('nav_pc_logs'),
+          Icons.bar_chart_rounded,
+        );
+        expectNavIcon(
+          tester,
+          const Key('nav_pc_filters'),
+          Icons.layers_outlined,
+        );
+        expectNavIcon(
+          tester,
+          const Key('nav_pc_sync'),
+          Icons.qr_code_scanner_rounded,
+        );
+        expectNavIcon(
+          tester,
+          const Key('nav_pc_settings'),
+          Icons.settings_outlined,
+        );
+      },
+    );
+
+    test(
+      'T_DS_05a: all app/lib Dart sources contain zero emojis and zero French strings',
+      () {
+        // Arrange
+        final libDir = resolveAppLibDir();
+
+        // Act
+        final violations = validateDirectoryDartHygiene(libDir);
+
+        // Assert
+        expect(
+          violations,
           isEmpty,
-          reason: 'File ${file.path} contains disallowed emojis, violating AGENTS.md rules',
+          reason:
+              'app/lib/**/*.dart must stay strictly English and free of emojis: $violations',
         );
-      }
-    });
+      },
+    );
+
+    test(
+      'T_DS_05b: source hygiene validator rejects sample emoji text',
+      () {
+        // Arrange
+        const sampleSource = "const title = 'Shield \u{1F6E1}';";
+
+        // Act
+        final violations = validateDartSourceHygiene(
+          sampleSource,
+          filePath: 'sample_emoji.dart',
+        );
+
+        // Assert
+        expect(violations, isNotEmpty);
+        expect(violations.first.rule, equals('emoji'));
+      },
+    );
+
+    test(
+      'T_DS_05c_accented: source hygiene validator rejects sample accented French text',
+      () {
+        // Arrange
+        const sampleSource = "const status = 'Bloqu\u{00E9} : tracker';";
+
+        // Act
+        final violations = validateDartSourceHygiene(
+          sampleSource,
+          filePath: 'sample_french_accented.dart',
+        );
+
+        // Assert
+        expect(violations, isNotEmpty);
+        expect(violations.first.rule, equals('french_diacritic'));
+      },
+    );
+
+    test(
+      'T_DS_05c_unaccented: source hygiene validator rejects sample unaccented French UI text',
+      () {
+        // Arrange
+        const sampleSource = "const navLabel = 'Parametres reseau';";
+
+        // Act
+        final violations = validateDartSourceHygiene(
+          sampleSource,
+          filePath: 'sample_french_unaccented.dart',
+        );
+
+        // Assert
+        expect(violations, isNotEmpty);
+        expect(violations.first.rule, equals('french_lexicon'));
+      },
+    );
+
+    test(
+      'T_DS_05d: resolveAppLibDir resolves app/lib when CWD is parent directory',
+      () {
+        // Arrange
+        final originalCwd = Directory.current;
+        addTearDown(() => Directory.current = originalCwd);
+        Directory.current = resolveAppLibDir().parent.parent;
+
+        // Act
+        final resolved = resolveAppLibDir();
+
+        // Assert
+        expect(resolved.existsSync(), isTrue);
+        expect(
+          File('${resolved.path}${Platform.pathSeparator}main.dart').existsSync(),
+          isTrue,
+        );
+      },
+    );
   });
 }

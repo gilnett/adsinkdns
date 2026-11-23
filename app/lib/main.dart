@@ -1269,9 +1269,8 @@ ipconfig /flushdns | Out-Null
       key: key,
       onPressed: onTap,
       tooltip: tooltip,
-      visualDensity: VisualDensity.compact,
       padding: EdgeInsets.zero,
-      constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+      constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
       icon: Icon(icon, color: _greenMain, size: 21),
     );
   }
@@ -2026,17 +2025,18 @@ ipconfig /flushdns | Out-Null
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                Row(
+                Wrap(
+                  spacing: 4,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: <Widget>[
                     _buildRefBadge('REF #${entry.id}'),
-                    Flexible(
-                      child: Text(
-                        entry.name,
-                        style: TextStyle(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w600,
-                          color: _textMain,
-                        ),
+                    Text(
+                      entry.name,
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w600,
+                        color: _textMain,
                       ),
                     ),
                   ],
@@ -2096,17 +2096,18 @@ ipconfig /flushdns | Out-Null
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                Row(
+                Wrap(
+                  spacing: 4,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: <Widget>[
                     _buildRefBadge('CUSTOM #$index'),
-                    Flexible(
-                      child: Text(
-                        'Custom Filter List',
-                        style: TextStyle(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w600,
-                          color: _textMain,
-                        ),
+                    Text(
+                      'Custom Filter List',
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w600,
+                        color: _textMain,
                       ),
                     ),
                   ],
@@ -2154,17 +2155,18 @@ ipconfig /flushdns | Out-Null
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                Row(
+                Wrap(
+                  spacing: 4,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: <Widget>[
                     _buildRefBadge('RULE'),
-                    Flexible(
-                      child: Text(
-                        rule.domain,
-                        style: TextStyle(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w600,
-                          color: _textMain,
-                        ),
+                    Text(
+                      rule.domain,
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w600,
+                        color: _textMain,
                       ),
                     ),
                   ],
@@ -2260,8 +2262,8 @@ ipconfig /flushdns | Out-Null
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                Row(
-                  children: const <Widget>[
+                const Row(
+                  children: <Widget>[
                     Icon(Icons.wifi_tethering, color: _greenMain, size: 16),
                     SizedBox(width: 8),
                     Expanded(
@@ -2508,17 +2510,9 @@ ipconfig /flushdns | Out-Null
               ],
             ),
           ),
-          Row(
-            children: <Widget>[
-              Expanded(
-                child: _buildMonoTextField(
-                  key: const Key('offline_sync_code_input'),
-                  controller: _syncCodeController,
-                  hintText: 'PS1:...',
-                ),
-              ),
-              const SizedBox(width: 6),
-              _buildActionButton(
+          LayoutBuilder(
+            builder: (BuildContext context, BoxConstraints constraints) {
+              final copyBtn = _buildActionButton(
                 key: const Key('copy_sync_code_btn'),
                 label: 'Copy',
                 primary: true,
@@ -2528,16 +2522,47 @@ ipconfig /flushdns | Out-Null
                   );
                   _showStatusBanner('Copied signed PS1 sync code to clipboard');
                 },
-              ),
-              const SizedBox(width: 6),
-              _buildActionButton(
+              );
+              final pasteBtn = _buildActionButton(
                 key: const Key('paste_sync_code_btn'),
                 label: 'Paste',
                 primary: false,
                 onTap: () =>
                     _inspectAndStageSyncCode(_syncCodeController.text),
-              ),
-            ],
+              );
+              final syncField = _buildMonoTextField(
+                key: const Key('offline_sync_code_input'),
+                controller: _syncCodeController,
+                hintText: 'PS1:...',
+              );
+
+              if (constraints.maxWidth < 220) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    syncField,
+                    const SizedBox(height: 6),
+                    Row(
+                      children: <Widget>[
+                        Expanded(child: copyBtn),
+                        const SizedBox(width: 6),
+                        Expanded(child: pasteBtn),
+                      ],
+                    ),
+                  ],
+                );
+              }
+
+              return Row(
+                children: <Widget>[
+                  Expanded(child: syncField),
+                  const SizedBox(width: 6),
+                  copyBtn,
+                  const SizedBox(width: 6),
+                  pasteBtn,
+                ],
+              );
+            },
           ),
           const SizedBox(height: 10),
           Row(
@@ -3032,7 +3057,7 @@ ipconfig /flushdns | Out-Null
               _buildDesktopNavButton(
                 key: const Key('nav_pc_dashboard'),
                 tab: PrivSuiteTab.home,
-                icon: Icons.grid_view_rounded,
+                icon: Icons.home_outlined,
                 label: 'DNS Console',
               ),
               const SizedBox(height: 5),
@@ -3184,61 +3209,63 @@ ipconfig /flushdns | Out-Null
         borderRadius: BorderRadius.circular(9),
         border: Border.all(color: _borderSubtle),
       ),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: <Widget>[
-          Expanded(
-            child: Row(
-              children: <Widget>[
-                GestureDetector(
-                  key: const Key('pc_mini_hex_toggle'),
-                  onTap: _toggleShield,
-                  child: SizedBox(
-                    width: 36,
-                    height: 36,
-                    child: CustomPaint(
-                      painter: HexagonalShieldPainter(
-                        active: _shieldActive,
-                        compact: true,
-                      ),
+      child: LayoutBuilder(
+        builder: (BuildContext context, BoxConstraints constraints) {
+          final statusSummary = Row(
+            children: <Widget>[
+              GestureDetector(
+                key: const Key('pc_mini_hex_toggle'),
+                onTap: _toggleShield,
+                child: SizedBox(
+                  width: 36,
+                  height: 36,
+                  child: CustomPaint(
+                    painter: HexagonalShieldPainter(
+                      active: _shieldActive,
+                      compact: true,
                     ),
                   ),
                 ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Text(
-                        _shieldActive
-                            ? 'Local DNS Server is running'
-                            : 'Local DNS Server is stopped',
-                        key: const Key('pc_status_text'),
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w700,
-                          color: _shieldActive ? _greenMain : _textSub,
-                        ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      _shieldActive
+                          ? 'Local DNS Server is running'
+                          : 'Local DNS Server is stopped',
+                      key: const Key('pc_status_text'),
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700,
+                        color: _shieldActive ? _greenMain : _textSub,
                       ),
-                      Text(
-                        'Listening on $_dnsListenAddr (UDP/TCP) · '
-                        '$_activeListsCount Filter Lists Active ($_formattedActiveRulesCount rules)',
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          fontFamily: 'Consolas',
-                          color: _textSub,
-                        ),
+                    ),
+                    Text(
+                      'Listening on $_dnsListenAddr (UDP/TCP) · '
+                      '$_activeListsCount Filter Lists Active ($_formattedActiveRulesCount rules)',
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontFamily: 'Consolas',
+                        color: _textSub,
                       ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 12),
-          Row(
+              ),
+            ],
+          );
+
+          final actionButtons = Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            alignment: constraints.maxWidth < 660
+                ? WrapAlignment.start
+                : WrapAlignment.end,
             children: <Widget>[
               _buildActionButton(
                 key: const Key('pc_system_dns_btn'),
@@ -3249,14 +3276,12 @@ ipconfig /flushdns | Out-Null
                 danger: _systemDnsRouted,
                 onTap: _toggleWindowsSystemDns,
               ),
-              const SizedBox(width: 8),
               _buildActionButton(
                 key: const Key('pc_test_dns_block_btn'),
                 label: 'Test DNS Block',
                 primary: false,
                 onTap: _simulateDnsBlock,
               ),
-              const SizedBox(width: 8),
               _buildActionButton(
                 key: const Key('pc_toggle_server_btn'),
                 label: _shieldActive ? 'Stop Server' : 'Start Server',
@@ -3265,8 +3290,28 @@ ipconfig /flushdns | Out-Null
                 onTap: _toggleShield,
               ),
             ],
-          ),
-        ],
+          );
+
+          if (constraints.maxWidth < 660) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                statusSummary,
+                const SizedBox(height: 10),
+                actionButtons,
+              ],
+            );
+          }
+
+          return Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: <Widget>[
+              Expanded(child: statusSummary),
+              const SizedBox(width: 12),
+              Flexible(child: actionButtons),
+            ],
+          );
+        },
       ),
     );
   }
@@ -3392,36 +3437,50 @@ ipconfig /flushdns | Out-Null
                                 ),
                               ),
                             ),
-                            Padding(
-                              padding: const EdgeInsets.all(12),
-                              child: Row(
-                                children: <Widget>[
-                                  Expanded(
-                                    child: _buildMonoTextField(
-                                      key: const Key('pc_custom_rule_input'),
-                                      controller: _pcCustomRuleController,
-                                      hintText: 'ads.example-tracker.com',
-                                    ),
-                                  ),
-                                  const SizedBox(width: 8),
-                                  _buildActionButton(
-                                    key: const Key('pc_quick_block_btn'),
-                                    label: '+ Block',
-                                    primary: true,
-                                    onTap: () => _addCustomFilterOrRule(
-                                      _pcCustomRuleController.text,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
                             Expanded(
-                              child: SingleChildScrollView(
-                                padding:
-                                    const EdgeInsets.fromLTRB(12, 0, 12, 12),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: _filterCatalog
+                              child: ListView(
+                                padding: const EdgeInsets.all(12),
+                                children: <Widget>[
+                                  LayoutBuilder(
+                                    builder: (
+                                      BuildContext context,
+                                      BoxConstraints constraints,
+                                    ) {
+                                      final input = _buildMonoTextField(
+                                        key: const Key('pc_custom_rule_input'),
+                                        controller: _pcCustomRuleController,
+                                        hintText: 'ads.example-tracker.com',
+                                      );
+                                      final blockBtn = _buildActionButton(
+                                        key: const Key('pc_quick_block_btn'),
+                                        label: '+ Block',
+                                        primary: true,
+                                        onTap: () => _addCustomFilterOrRule(
+                                          _pcCustomRuleController.text,
+                                        ),
+                                      );
+                                      if (constraints.maxWidth < 210) {
+                                        return Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.stretch,
+                                          children: <Widget>[
+                                            input,
+                                            const SizedBox(height: 6),
+                                            blockBtn,
+                                          ],
+                                        );
+                                      }
+                                      return Row(
+                                        children: <Widget>[
+                                          Expanded(child: input),
+                                          const SizedBox(width: 8),
+                                          blockBtn,
+                                        ],
+                                      );
+                                    },
+                                  ),
+                                  const SizedBox(height: 12),
+                                  ..._filterCatalog
                                       .where((c) => c.enabled)
                                       .map(
                                         (c) => Padding(
@@ -3435,9 +3494,8 @@ ipconfig /flushdns | Out-Null
                                             ),
                                           ),
                                         ),
-                                      )
-                                      .toList(),
-                                ),
+                                      ),
+                                ],
                               ),
                             ),
                           ],
@@ -3456,25 +3514,43 @@ ipconfig /flushdns | Out-Null
                           _buildDesktopPanelHeader(title: 'DNS Lookup'),
                           Padding(
                             padding: const EdgeInsets.all(12),
-                            child: Row(
-                              children: <Widget>[
-                                Expanded(
-                                  child: _buildMonoTextField(
-                                    key: const Key('pc_dns_lookup_input'),
-                                    controller: _dnsLookupController,
-                                    hintText: 'doubleclick.net',
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
-                                _buildActionButton(
+                            child: LayoutBuilder(
+                              builder: (
+                                BuildContext context,
+                                BoxConstraints constraints,
+                              ) {
+                                final input = _buildMonoTextField(
+                                  key: const Key('pc_dns_lookup_input'),
+                                  controller: _dnsLookupController,
+                                  hintText: 'doubleclick.net',
+                                );
+                                final lookupBtn = _buildActionButton(
                                   key: const Key('pc_dns_lookup_btn'),
                                   label: 'Lookup',
                                   primary: true,
                                   onTap: () => _simulateDnsBlock(
                                     customDomain: _dnsLookupController.text,
                                   ),
-                                ),
-                              ],
+                                );
+                                if (constraints.maxWidth < 210) {
+                                  return Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.stretch,
+                                    children: <Widget>[
+                                      input,
+                                      const SizedBox(height: 6),
+                                      lookupBtn,
+                                    ],
+                                  );
+                                }
+                                return Row(
+                                  children: <Widget>[
+                                    Expanded(child: input),
+                                    const SizedBox(width: 8),
+                                    lookupBtn,
+                                  ],
+                                );
+                              },
                             ),
                           ),
                         ],
@@ -3529,30 +3605,74 @@ ipconfig /flushdns | Out-Null
       decoration: BoxDecoration(
         border: Border(bottom: BorderSide(color: _borderSubtle)),
       ),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: <Widget>[
-          Expanded(
-            child: Text(
-              title,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 12.5,
-                fontWeight: FontWeight.w600,
-                color: _textMain,
-              ),
+      child: LayoutBuilder(
+        builder: (BuildContext context, BoxConstraints constraints) {
+          final titleText = Text(
+            title,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w600,
+              color: _textMain,
             ),
-          ),
-          if (trailing != null) ...<Widget>[
-            const SizedBox(width: 8),
-            Flexible(child: trailing),
-          ],
-        ],
+          );
+
+          if (trailing != null && constraints.maxWidth < 280) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                titleText,
+                const SizedBox(height: 6),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: trailing,
+                ),
+              ],
+            );
+          }
+
+          return Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: <Widget>[
+              Expanded(child: titleText),
+              if (trailing != null) ...<Widget>[
+                const SizedBox(width: 8),
+                Flexible(child: trailing),
+              ],
+            ],
+          );
+        },
       ),
     );
   }
 
   Widget _buildDesktopLogTableRow(RecentDnsQueryDto entry) {
+    final verdictBadge = Container(
+      width: 78,
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: BoxDecoration(
+        color: entry.blocked
+            ? _redBlock.withValues(alpha: 0.16)
+            : _greenMain.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(4),
+        border: Border.all(
+          color: entry.blocked
+              ? _redBlock.withValues(alpha: 0.35)
+              : _greenMain.withValues(alpha: 0.35),
+        ),
+      ),
+      child: Text(
+        entry.blocked ? 'BLOCKED' : 'ALLOWED',
+        textAlign: TextAlign.center,
+        style: TextStyle(
+          fontSize: 10.5,
+          fontWeight: FontWeight.w700,
+          fontFamily: 'Consolas',
+          color: entry.blocked ? _redBlock : _greenMain,
+        ),
+      ),
+    );
+
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
       decoration: BoxDecoration(
@@ -3560,78 +3680,93 @@ ipconfig /flushdns | Out-Null
           bottom: BorderSide(color: _borderSubtle.withValues(alpha: 0.4)),
         ),
       ),
-      child: Row(
-        children: <Widget>[
-          SizedBox(
-            width: 74,
-            child: Text(
-              entry.timestampHms,
-              style: TextStyle(
-                fontSize: 12,
-                fontFamily: 'Consolas',
-                color: _textSub,
+      child: LayoutBuilder(
+        builder: (BuildContext context, BoxConstraints constraints) {
+          if (constraints.maxWidth < 360) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: Text(
+                        entry.domain,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontFamily: 'Consolas',
+                          color: _textMain,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    verdictBadge,
+                  ],
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  '${entry.timestampHms} · ${entry.qtype} · ${entry.latencyMs} ms',
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontFamily: 'Consolas',
+                    color: _textSub,
+                  ),
+                ),
+              ],
+            );
+          }
+
+          return Row(
+            children: <Widget>[
+              SizedBox(
+                width: 74,
+                child: Text(
+                  entry.timestampHms,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontFamily: 'Consolas',
+                    color: _textSub,
+                  ),
+                ),
               ),
-            ),
-          ),
-          SizedBox(
-            width: 48,
-            child: Text(
-              entry.qtype,
-              style: TextStyle(
-                fontSize: 12,
-                fontFamily: 'Consolas',
-                color: _textSub,
+              SizedBox(
+                width: 48,
+                child: Text(
+                  entry.qtype,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontFamily: 'Consolas',
+                    color: _textSub,
+                  ),
+                ),
               ),
-            ),
-          ),
-          Expanded(
-            child: Text(
-              entry.domain,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 12,
-                fontFamily: 'Consolas',
-                color: _textMain,
+              Expanded(
+                child: Text(
+                  entry.domain,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontFamily: 'Consolas',
+                    color: _textMain,
+                  ),
+                ),
               ),
-            ),
-          ),
-          SizedBox(
-            width: 64,
-            child: Text(
-              '${entry.latencyMs} ms',
-              style: TextStyle(
-                fontSize: 12,
-                fontFamily: 'Consolas',
-                color: _textSub,
+              SizedBox(
+                width: 64,
+                child: Text(
+                  '${entry.latencyMs} ms',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontFamily: 'Consolas',
+                    color: _textSub,
+                  ),
+                ),
               ),
-            ),
-          ),
-          Container(
-            width: 82,
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-            decoration: BoxDecoration(
-              color: entry.blocked
-                  ? _redBlock.withValues(alpha: 0.16)
-                  : _greenMain.withValues(alpha: 0.14),
-              borderRadius: BorderRadius.circular(4),
-              border: Border.all(
-                color: entry.blocked
-                    ? _redBlock.withValues(alpha: 0.35)
-                    : _greenMain.withValues(alpha: 0.35),
-              ),
-            ),
-            child: Text(
-              entry.blocked ? 'BLOCKED' : 'ALLOWED',
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                fontSize: 10.5,
-                fontWeight: FontWeight.w700,
-                fontFamily: 'Consolas',
-                color: entry.blocked ? _redBlock : _greenMain,
-              ),
-            ),
-          ),
-        ],
+              verdictBadge,
+            ],
+          );
+        },
       ),
     );
   }
@@ -3733,25 +3868,42 @@ ipconfig /flushdns | Out-Null
                         style: TextStyle(fontSize: 12, color: _textSub),
                       ),
                       const SizedBox(height: 8),
-                      Row(
-                        children: <Widget>[
-                          Expanded(
-                            child: _buildMonoTextField(
-                              key: const Key('custom_filter_input'),
-                              controller: _customFilterInputController,
-                              hintText: 'https://adaway.org/hosts.txt',
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                          _buildActionButton(
+                      LayoutBuilder(
+                        builder: (
+                          BuildContext context,
+                          BoxConstraints constraints,
+                        ) {
+                          final input = _buildMonoTextField(
+                            key: const Key('custom_filter_input'),
+                            controller: _customFilterInputController,
+                            hintText: 'https://adaway.org/hosts.txt',
+                          );
+                          final addBtn = _buildActionButton(
                             key: const Key('add_custom_filter_btn'),
                             label: '+ Add Filter',
                             primary: true,
                             onTap: () => _addCustomFilterOrRule(
                               _customFilterInputController.text,
                             ),
-                          ),
-                        ],
+                          );
+                          if (constraints.maxWidth < 210) {
+                            return Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: <Widget>[
+                                input,
+                                const SizedBox(height: 6),
+                                addBtn,
+                              ],
+                            );
+                          }
+                          return Row(
+                            children: <Widget>[
+                              Expanded(child: input),
+                              const SizedBox(width: 6),
+                              addBtn,
+                            ],
+                          );
+                        },
                       ),
                       const SizedBox(height: 12),
                       for (int i = 0; i < _customFilterUrls.length; i++)
@@ -3850,8 +4002,8 @@ ipconfig /flushdns | Out-Null
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: <Widget>[
-                                Row(
-                                  children: const <Widget>[
+                                const Row(
+                                  children: <Widget>[
                                     Icon(Icons.wifi_tethering, color: _greenMain, size: 16),
                                     SizedBox(width: 8),
                                     Expanded(
@@ -4082,25 +4234,30 @@ ipconfig /flushdns | Out-Null
                           child: Row(
                             mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: <Widget>[
-                              Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: <Widget>[
-                                  Text(
-                                    'Theme Mode',
-                                    style: TextStyle(
-                                      fontWeight: FontWeight.w600,
-                                      color: _textMain,
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: <Widget>[
+                                    Text(
+                                      'Theme Mode',
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontWeight: FontWeight.w600,
+                                        color: _textMain,
+                                      ),
                                     ),
-                                  ),
-                                  Text(
-                                    'Dark OLED or Light Day theme',
-                                    style: TextStyle(
-                                      fontSize: 11.5,
-                                      color: _textSub,
+                                    Text(
+                                      'Dark OLED or Light Day theme',
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        color: _textSub,
+                                      ),
                                     ),
-                                  ),
-                                ],
+                                  ],
+                                ),
                               ),
+                              const SizedBox(width: 8),
                               Text(
                                 _isDark ? 'Dark' : 'Light',
                                 key: const Key('theme_mode_label'),
@@ -4444,8 +4601,8 @@ class HexagonalShieldPainter extends CustomPainter {
     final fillPaint = Paint()
       ..style = PaintingStyle.fill
       ..shader = active
-          ? RadialGradient(
-              colors: const <Color>[
+          ? const RadialGradient(
+              colors: <Color>[
                 Color(0xFF1B4326),
                 Color(0xFF112617),
                 Color(0xFF0D1711),
