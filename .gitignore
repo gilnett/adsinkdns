@@ -35,6 +35,9 @@
 /tests_e2e/
 /tests_e2e_v02/
 
+# Release bundles & distribution archives
+/dist/
+
 # IDE & OS metadata
 .idea/
 .vscode/
