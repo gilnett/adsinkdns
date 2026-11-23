@@ -34,7 +34,6 @@
 # Local E2E scratch & temporary harnesses
 /tests_e2e/
 /tests_e2e_v02/
-/dist/
 
 # IDE & OS metadata
 .idea/
