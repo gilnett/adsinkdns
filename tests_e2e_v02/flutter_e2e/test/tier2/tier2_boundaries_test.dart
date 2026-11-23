@@ -120,6 +120,17 @@ void main() {
       });
       expect(res['ok'], isFalse);
     });
+
+    test('T2-FL-11: FFI JSON payload overflow resistance (LM Studio P0 boundary)', () {
+      // 100KB repetitive string in JSON payload to assert FFI bridge memory boundary stability
+      final largeBuffer = 'test-boundary-' * 7500;
+      final res = client.call('add_custom_filter_or_rule', <String, dynamic>{
+        'engine_id': activeEngineId,
+        'input': largeBuffer,
+      });
+      // Rust bridge must safely return an error without panicking or corrupting memory
+      expect(res['ok'], isFalse);
+    });
   });
 
   group('Tier 2: UI Viewport Boundary Assertions', () {
