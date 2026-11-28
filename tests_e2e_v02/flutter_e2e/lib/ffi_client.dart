@@ -73,8 +73,9 @@ List<String> _buildDllCandidates(List<String> relativeSuffix) {
 }
 
 /// Resolves the PrivSuite bridge DLL path using explicit override,
-/// `PRIVSUITE_BRIDGE_DLL`, `app/privsuite_bridge.dll`, and
-/// `target/release/privsuite_bridge.dll` in order.
+/// `PRIVSUITE_BRIDGE_DLL`, `app/privsuite_bridge.dll`,
+/// `target/release/privsuite_bridge.dll`, and
+/// `target/debug/privsuite_bridge.dll` in order.
 String resolveBridgeDllPath({String? explicitPath}) {
   final trimmedExplicit = explicitPath?.trim();
   if (trimmedExplicit != null && trimmedExplicit.isNotEmpty) {
@@ -105,8 +106,15 @@ String resolveBridgeDllPath({String? explicitPath}) {
   final releaseCandidates = _buildDllCandidates(
     const <String>['target', 'release', 'privsuite_bridge.dll'],
   );
+  final debugCandidates = _buildDllCandidates(
+    const <String>['target', 'debug', 'privsuite_bridge.dll'],
+  );
 
-  for (final candidate in <String>[...appCandidates, ...releaseCandidates]) {
+  for (final candidate in <String>[
+    ...appCandidates,
+    ...releaseCandidates,
+    ...debugCandidates,
+  ]) {
     final normalized = File(candidate).absolute.path;
     searched.add(normalized);
     if (File(normalized).existsSync()) {
@@ -264,6 +272,51 @@ class FfiBridgeClient {
       <String, dynamic>{'engine_id': engineId},
     );
     return res['ok'] == true;
+  }
+
+  /// Mutates the trailing BLAKE3 MAC byte of a `PS1:` short sync code while
+  /// preserving exact length and canonical base64url trailing padding bits.
+  String tamperShortSyncCodeMac(String syncCode) {
+    if (!syncCode.startsWith('PS1:')) {
+      throw ArgumentError.value(syncCode, 'syncCode', 'Expected PS1: prefix');
+    }
+    final encoded = syncCode.substring(4);
+    final bytes = base64Url.decode(base64Url.normalize(encoded));
+    if (bytes.isEmpty) {
+      throw ArgumentError.value(syncCode, 'syncCode', 'Empty PS1 payload');
+    }
+    bytes[bytes.length - 1] ^= 0x01;
+    final reEncoded = base64Url.encode(bytes).replaceAll('=', '');
+    return 'PS1:$reEncoded';
+  }
+
+  /// Mutates `dev_name` inside a JSON `qr_json` payload without re-signing
+  /// its Ed25519 signature so cryptographic verification fails.
+  String tamperQrJsonField(
+    String qrJson, {
+    String devName = 'Tampered-Attacker',
+  }) {
+    final decoded = jsonDecode(qrJson);
+    if (decoded is! Map<String, dynamic>) {
+      throw const FormatException('Expected JSON object for qr_json');
+    }
+    decoded['dev_name'] = devName;
+    return jsonEncode(decoded);
+  }
+
+  /// Executes [count] sequential `dns_lookup_test` calls (`<prefix><i>.example.com`)
+  /// against [engineId].
+  void recordSequentialDnsQueries(
+    int engineId, {
+    required int count,
+    String prefix = 'test-query-',
+  }) {
+    for (int i = 0; i < count; i++) {
+      callData('dns_lookup_test', <String, dynamic>{
+        'engine_id': engineId,
+        'domain': '$prefix$i.example.com',
+      });
+    }
   }
 
   /// Creates an isolated temporary `data_dir` for a test case.
