@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:ui' show Size;
 
 import 'package:flutter/foundation.dart'
@@ -98,4 +99,58 @@ void expectNoOverflowOrFrameworkErrors(
     'Unexpected $category errors (${messages.length}):\n'
     '${messages.join('\n---\n')}',
   );
+}
+
+/// Walks upward from [Directory.current] to locate the PrivSuite repository
+/// root containing `app/lib/main.dart` and `tests_e2e_v02/flutter_e2e/pubspec.yaml`.
+Directory resolveRepoRoot() {
+  Directory current = Directory.current.absolute;
+  while (true) {
+    final sep = Platform.pathSeparator;
+    final mainDart = File('${current.path}${sep}app${sep}lib${sep}main.dart');
+    final e2ePubspec = File(
+      '${current.path}${sep}tests_e2e_v02${sep}flutter_e2e${sep}pubspec.yaml',
+    );
+    if (mainDart.existsSync() && e2ePubspec.existsSync()) {
+      return current;
+    }
+    final parent = current.parent;
+    if (parent.path == current.path) {
+      break;
+    }
+    current = parent;
+  }
+  throw StateError(
+    'Unable to locate PrivSuite repository root from ${Directory.current.path}.',
+  );
+}
+
+/// Scans all `.dart` files recursively under [rootDir] for disallowed emoji
+/// characters and returns formatted violation descriptions.
+List<String> findEmojiViolationsInDartTree(Directory rootDir) {
+  if (!rootDir.existsSync()) {
+    throw StateError('Dart source directory does not exist: ${rootDir.path}');
+  }
+
+  final emojiRegex = RegExp(
+    r'[\u{1F300}-\u{1F64F}\u{1F680}-\u{1F6FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}\u{1F900}-\u{1F9FF}\u{1F1E0}-\u{1F1FF}]',
+    unicode: true,
+  );
+  final violations = <String>[];
+  final dartFiles = rootDir
+      .listSync(recursive: true)
+      .whereType<File>()
+      .where((f) => f.path.endsWith('.dart'))
+      .toList()
+    ..sort((a, b) => a.path.compareTo(b.path));
+
+  for (final file in dartFiles) {
+    final content = file.readAsStringSync();
+    final matches = emojiRegex.allMatches(content).toList();
+    if (matches.isNotEmpty) {
+      final tokens = matches.map((m) => m.group(0)).join(', ');
+      violations.add('${file.path}: $tokens');
+    }
+  }
+  return violations;
 }
