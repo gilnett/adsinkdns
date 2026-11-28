@@ -1,0 +1,568 @@
+use std::net::Ipv4Addr;
+
+use serde_json::{json, Value};
+
+use super::tests::{call_ffi, FfiEngineGuard};
+
+const FIXED_TEST_UNIX_SECS: u64 = 1_700_000_000;
+
+fn tamper_ps1_mac(sync_code: &str) -> String {
+    let mut bytes = sync_code.as_bytes().to_vec();
+    let idx = bytes.len().checked_sub(5).expect("invariant: PS1 length >= 5");
+    bytes[idx] = match bytes[idx] {
+        b'A' => b'B',
+        _ => b'A',
+    };
+    String::from_utf8(bytes).expect("invariant: valid ASCII PS1")
+}
+
+// --- Group D: Config Sync Export, Inspect & Apply (Merge / Replace) ---
+
+#[test]
+fn ffi_config_sync_export_without_lan_omits_lan_ip_and_port() {
+    // Arrange
+    let guard = FfiEngineGuard::new("Export-No-Lan");
+    guard.set_clock_secs(FIXED_TEST_UNIX_SECS);
+
+    // Act
+    let exported = call_ffi(
+        "config_sync_export",
+        &json!({ "engine_id": guard.engine_id() }),
+    );
+    let sync_code = exported["data"]["sync_code"]
+        .as_str()
+        .expect("invariant: sync_code string");
+
+    // Assert
+    assert_eq!(exported["ok"], json!(true));
+    assert!(sync_code.starts_with("PS1:"));
+    assert!(exported["data"]["lan_ip"].is_null());
+    assert!(exported["data"]["lan_port"].is_null());
+}
+
+#[test]
+fn ffi_config_sync_export_with_lan_enabled_includes_rfc1918_ip_and_port() {
+    // Arrange
+    let guard = FfiEngineGuard::new("Export-With-Lan");
+    guard.set_clock_secs(FIXED_TEST_UNIX_SECS);
+    let lan_on = call_ffi(
+        "set_lan_sync_enabled",
+        &json!({ "engine_id": guard.engine_id(), "enabled": true }),
+    );
+    assert_eq!(lan_on["ok"], json!(true));
+    assert_eq!(lan_on["data"]["lan_sync_enabled"], json!(true));
+
+    // Act
+    let exported = call_ffi(
+        "config_sync_export",
+        &json!({ "engine_id": guard.engine_id() }),
+    );
+    let lan_ip_str = exported["data"]["lan_ip"]
+        .as_str()
+        .expect("invariant: lan_ip string");
+    let parsed_ip: Ipv4Addr = lan_ip_str.parse().expect("invariant: valid IPv4 lan_ip");
+    let lan_port = exported["data"]["lan_port"]
+        .as_u64()
+        .expect("invariant: lan_port u64");
+
+    // Assert
+    assert_eq!(exported["ok"], json!(true));
+    assert!(parsed_ip.is_private());
+    assert!(lan_port > 0);
+}
+
+#[test]
+fn ffi_config_sync_inspect_reads_exported_ps1_payload() {
+    // Arrange
+    let source = FfiEngineGuard::new("Desktop-Windows-PC");
+    source.set_clock_secs(FIXED_TEST_UNIX_SECS);
+    let added = call_ffi(
+        "add_custom_filter_or_rule",
+        &json!({ "engine_id": source.engine_id(), "input": "telemetry.custom-app.io" }),
+    );
+    assert_eq!(added["ok"], json!(true));
+    let exported = call_ffi(
+        "config_sync_export",
+        &json!({ "engine_id": source.engine_id() }),
+    );
+    assert_eq!(exported["ok"], json!(true));
+    let sync_code = exported["data"]["sync_code"]
+        .as_str()
+        .expect("invariant: sync_code string");
+
+    let target = FfiEngineGuard::new("Android-Phone");
+    target.set_clock_secs(FIXED_TEST_UNIX_SECS);
+
+    // Act
+    let inspected = call_ffi(
+        "config_sync_inspect",
+        &json!({ "engine_id": target.engine_id(), "raw_payload": sync_code }),
+    );
+
+    // Assert
+    assert_eq!(inspected["ok"], json!(true));
+    assert_eq!(inspected["data"]["dev_name"], json!("Desktop-Windows-PC"));
+    assert_eq!(inspected["data"]["ts"], json!(FIXED_TEST_UNIX_SECS));
+    assert_eq!(
+        inspected["data"]["custom_domains"],
+        json!(["telemetry.custom-app.io"])
+    );
+}
+
+#[test]
+fn ffi_config_sync_apply_merge_preserves_local_and_adds_remote_domains() {
+    // Arrange
+    let source = FfiEngineGuard::new("Desktop-Merge-Src");
+    source.set_clock_secs(FIXED_TEST_UNIX_SECS);
+    let add_src = call_ffi(
+        "add_custom_filter_or_rule",
+        &json!({ "engine_id": source.engine_id(), "input": "telemetry.custom-app.io" }),
+    );
+    assert_eq!(add_src["ok"], json!(true));
+    let exported = call_ffi(
+        "config_sync_export",
+        &json!({ "engine_id": source.engine_id() }),
+    );
+    let sync_code = exported["data"]["sync_code"]
+        .as_str()
+        .expect("invariant: sync_code string");
+
+    let target = FfiEngineGuard::new("Android-Merge-Dst");
+    target.set_clock_secs(FIXED_TEST_UNIX_SECS);
+    let add_dst = call_ffi(
+        "add_custom_filter_or_rule",
+        &json!({ "engine_id": target.engine_id(), "input": "phone-only.example.com" }),
+    );
+    assert_eq!(add_dst["ok"], json!(true));
+
+    // Act
+    let merged = call_ffi(
+        "config_sync_apply",
+        &json!({
+            "engine_id": target.engine_id(),
+            "raw_payload": sync_code,
+            "mode": "Merge"
+        }),
+    );
+    let domains: Vec<&str> = merged["data"]["custom_domains"]
+        .as_array()
+        .expect("invariant: custom_domains array")
+        .iter()
+        .map(|entry| entry["domain"].as_str().expect("invariant: domain str"))
+        .collect();
+
+    // Assert
+    assert_eq!(merged["ok"], json!(true));
+    assert_eq!(domains.len(), 2);
+    assert!(domains.contains(&"phone-only.example.com"));
+    assert!(domains.contains(&"telemetry.custom-app.io"));
+}
+
+#[test]
+fn ffi_config_sync_apply_replace_overwrites_local_custom_domains() {
+    // Arrange
+    let source = FfiEngineGuard::new("Desktop-Replace-Src");
+    source.set_clock_secs(FIXED_TEST_UNIX_SECS);
+    let add_src = call_ffi(
+        "add_custom_filter_or_rule",
+        &json!({ "engine_id": source.engine_id(), "input": "telemetry.custom-app.io" }),
+    );
+    assert_eq!(add_src["ok"], json!(true));
+    let exported = call_ffi(
+        "config_sync_export",
+        &json!({ "engine_id": source.engine_id() }),
+    );
+    let sync_code = exported["data"]["sync_code"]
+        .as_str()
+        .expect("invariant: sync_code string");
+
+    let target = FfiEngineGuard::new("Android-Replace-Dst");
+    target.set_clock_secs(FIXED_TEST_UNIX_SECS);
+    let add_dst = call_ffi(
+        "add_custom_filter_or_rule",
+        &json!({ "engine_id": target.engine_id(), "input": "phone-only.example.com" }),
+    );
+    assert_eq!(add_dst["ok"], json!(true));
+
+    // Act
+    let replaced = call_ffi(
+        "config_sync_apply",
+        &json!({
+            "engine_id": target.engine_id(),
+            "raw_payload": sync_code,
+            "mode": "Replace"
+        }),
+    );
+    let domains: Vec<&str> = replaced["data"]["custom_domains"]
+        .as_array()
+        .expect("invariant: custom_domains array")
+        .iter()
+        .map(|entry| entry["domain"].as_str().expect("invariant: domain str"))
+        .collect();
+
+    // Assert
+    assert_eq!(replaced["ok"], json!(true));
+    assert_eq!(domains, vec!["telemetry.custom-app.io"]);
+}
+
+#[test]
+fn ffi_config_sync_apply_invalid_mode_returns_malformed_payload_error() {
+    // Arrange
+    let source = FfiEngineGuard::new("Invalid-Mode-Src");
+    source.set_clock_secs(FIXED_TEST_UNIX_SECS);
+    let exported = call_ffi(
+        "config_sync_export",
+        &json!({ "engine_id": source.engine_id() }),
+    );
+    let sync_code = exported["data"]["sync_code"]
+        .as_str()
+        .expect("invariant: sync_code string");
+
+    let target = FfiEngineGuard::new("Invalid-Mode-Dst");
+    target.set_clock_secs(FIXED_TEST_UNIX_SECS);
+
+    // Act
+    let resp = call_ffi(
+        "config_sync_apply",
+        &json!({
+            "engine_id": target.engine_id(),
+            "raw_payload": sync_code,
+            "mode": "Append"
+        }),
+    );
+
+    // Assert
+    assert_eq!(resp["ok"], json!(false));
+    assert_eq!(resp["error_kind"], json!("MalformedPayload"));
+}
+
+// --- Group E: Anti-Quishing Forbidden URI Schemes ---
+
+#[test]
+fn ffi_config_sync_inspect_rejects_http_uri() {
+    // Arrange
+    let guard = FfiEngineGuard::new("Quish-Http");
+
+    // Act
+    let resp = call_ffi(
+        "config_sync_inspect",
+        &json!({ "engine_id": guard.engine_id(), "raw_payload": "http://evil.example/payload" }),
+    );
+
+    // Assert
+    assert_eq!(resp["ok"], json!(false));
+    assert_eq!(resp["error_kind"], json!("MalformedPayload"));
+}
+
+#[test]
+fn ffi_config_sync_inspect_rejects_https_uri() {
+    // Arrange
+    let guard = FfiEngineGuard::new("Quish-Https");
+
+    // Act
+    let resp = call_ffi(
+        "config_sync_inspect",
+        &json!({ "engine_id": guard.engine_id(), "raw_payload": "https://evil.example/payload" }),
+    );
+
+    // Assert
+    assert_eq!(resp["ok"], json!(false));
+    assert_eq!(resp["error_kind"], json!("MalformedPayload"));
+}
+
+#[test]
+fn ffi_config_sync_inspect_rejects_javascript_uri() {
+    // Arrange
+    let guard = FfiEngineGuard::new("Quish-Js");
+
+    // Act
+    let resp = call_ffi(
+        "config_sync_inspect",
+        &json!({
+            "engine_id": guard.engine_id(),
+            "raw_payload": "javascript:alert(document.cookie)"
+        }),
+    );
+
+    // Assert
+    assert_eq!(resp["ok"], json!(false));
+    assert_eq!(resp["error_kind"], json!("MalformedPayload"));
+}
+
+#[test]
+fn ffi_config_sync_inspect_rejects_vbscript_uri() {
+    // Arrange
+    let guard = FfiEngineGuard::new("Quish-Vbs");
+
+    // Act
+    let resp = call_ffi(
+        "config_sync_inspect",
+        &json!({ "engine_id": guard.engine_id(), "raw_payload": "vbscript:msgbox(1)" }),
+    );
+
+    // Assert
+    assert_eq!(resp["ok"], json!(false));
+    assert_eq!(resp["error_kind"], json!("MalformedPayload"));
+}
+
+#[test]
+fn ffi_config_sync_inspect_rejects_intent_uri() {
+    // Arrange
+    let guard = FfiEngineGuard::new("Quish-Intent");
+
+    // Act
+    let resp = call_ffi(
+        "config_sync_inspect",
+        &json!({
+            "engine_id": guard.engine_id(),
+            "raw_payload": "intent://scan/#Intent;scheme=zxing;end"
+        }),
+    );
+
+    // Assert
+    assert_eq!(resp["ok"], json!(false));
+    assert_eq!(resp["error_kind"], json!("MalformedPayload"));
+}
+
+#[test]
+fn ffi_config_sync_inspect_rejects_file_uri() {
+    // Arrange
+    let guard = FfiEngineGuard::new("Quish-File");
+
+    // Act
+    let resp = call_ffi(
+        "config_sync_inspect",
+        &json!({
+            "engine_id": guard.engine_id(),
+            "raw_payload": "file:///data/data/com.privsuite.app/identity.key"
+        }),
+    );
+
+    // Assert
+    assert_eq!(resp["ok"], json!(false));
+    assert_eq!(resp["error_kind"], json!("MalformedPayload"));
+}
+
+#[test]
+fn ffi_config_sync_inspect_rejects_tel_uri() {
+    // Arrange
+    let guard = FfiEngineGuard::new("Quish-Tel");
+
+    // Act
+    let resp = call_ffi(
+        "config_sync_inspect",
+        &json!({ "engine_id": guard.engine_id(), "raw_payload": "tel:+33123456789" }),
+    );
+
+    // Assert
+    assert_eq!(resp["ok"], json!(false));
+    assert_eq!(resp["error_kind"], json!("MalformedPayload"));
+}
+
+#[test]
+fn ffi_config_sync_inspect_rejects_sms_uri() {
+    // Arrange
+    let guard = FfiEngineGuard::new("Quish-Sms");
+
+    // Act
+    let resp = call_ffi(
+        "config_sync_inspect",
+        &json!({ "engine_id": guard.engine_id(), "raw_payload": "sms:+33123456789" }),
+    );
+
+    // Assert
+    assert_eq!(resp["ok"], json!(false));
+    assert_eq!(resp["error_kind"], json!("MalformedPayload"));
+}
+
+#[test]
+fn ffi_config_sync_inspect_rejects_mailto_uri() {
+    // Arrange
+    let guard = FfiEngineGuard::new("Quish-Mailto");
+
+    // Act
+    let resp = call_ffi(
+        "config_sync_inspect",
+        &json!({ "engine_id": guard.engine_id(), "raw_payload": "mailto:attacker@evil.example" }),
+    );
+
+    // Assert
+    assert_eq!(resp["ok"], json!(false));
+    assert_eq!(resp["error_kind"], json!("MalformedPayload"));
+}
+
+#[test]
+fn ffi_config_sync_inspect_rejects_data_uri() {
+    // Arrange
+    let guard = FfiEngineGuard::new("Quish-Data");
+
+    // Act
+    let resp = call_ffi(
+        "config_sync_inspect",
+        &json!({
+            "engine_id": guard.engine_id(),
+            "raw_payload": "data:text/html,<script>evil()</script>"
+        }),
+    );
+
+    // Assert
+    assert_eq!(resp["ok"], json!(false));
+    assert_eq!(resp["error_kind"], json!("MalformedPayload"));
+}
+
+// --- Group F: Cryptographic, Expiry & IP Validation Gates ---
+
+#[test]
+fn ffi_config_sync_inspect_rejects_tampered_qr_json_with_crypto_error() {
+    // Arrange
+    let guard = FfiEngineGuard::new("Tamper-Qr-Node");
+    guard.set_clock_secs(FIXED_TEST_UNIX_SECS);
+    let exported = call_ffi(
+        "config_sync_export",
+        &json!({ "engine_id": guard.engine_id() }),
+    );
+    let raw_qr = exported["data"]["qr_json"]
+        .as_str()
+        .expect("invariant: qr_json string");
+    let mut parsed_qr: Value = serde_json::from_str(raw_qr).expect("invariant: parse qr_json");
+    parsed_qr["dev_name"] = json!("Tampered-Attacker-PC");
+    let tampered_qr = serde_json::to_string(&parsed_qr).expect("invariant: serialize qr_json");
+
+    // Act
+    let resp = call_ffi(
+        "config_sync_inspect",
+        &json!({ "engine_id": guard.engine_id(), "raw_payload": tampered_qr }),
+    );
+
+    // Assert
+    assert_eq!(resp["ok"], json!(false));
+    assert_eq!(resp["error_kind"], json!("Crypto"));
+}
+
+#[test]
+fn ffi_config_sync_inspect_rejects_tampered_ps1_mac_with_crypto_error() {
+    // Arrange
+    let guard = FfiEngineGuard::new("Tamper-Ps1-Node");
+    guard.set_clock_secs(FIXED_TEST_UNIX_SECS);
+    let exported = call_ffi(
+        "config_sync_export",
+        &json!({ "engine_id": guard.engine_id() }),
+    );
+    let sync_code = exported["data"]["sync_code"]
+        .as_str()
+        .expect("invariant: sync_code string");
+    let tampered_ps1 = tamper_ps1_mac(sync_code);
+
+    // Act
+    let resp = call_ffi(
+        "config_sync_inspect",
+        &json!({ "engine_id": guard.engine_id(), "raw_payload": tampered_ps1 }),
+    );
+
+    // Assert
+    assert_eq!(resp["ok"], json!(false));
+    assert_eq!(resp["error_kind"], json!("Crypto"));
+}
+
+#[test]
+fn ffi_config_sync_inspect_rejects_empty_ps1_prefix_with_malformed_payload() {
+    // Arrange
+    let guard = FfiEngineGuard::new("Empty-Ps1-Node");
+
+    // Act
+    let resp = call_ffi(
+        "config_sync_inspect",
+        &json!({ "engine_id": guard.engine_id(), "raw_payload": "PS1:" }),
+    );
+
+    // Assert
+    assert_eq!(resp["ok"], json!(false));
+    assert_eq!(resp["error_kind"], json!("MalformedPayload"));
+}
+
+#[test]
+fn ffi_config_sync_inspect_accepts_qr_json_at_exact_180s_boundary() {
+    // Arrange
+    let source = FfiEngineGuard::new("Boundary-180-Src");
+    source.set_clock_secs(FIXED_TEST_UNIX_SECS);
+    let exported = call_ffi(
+        "config_sync_export",
+        &json!({ "engine_id": source.engine_id() }),
+    );
+    let qr_json = exported["data"]["qr_json"]
+        .as_str()
+        .expect("invariant: qr_json string");
+
+    let target = FfiEngineGuard::new("Boundary-180-Dst");
+    target.set_clock_secs(FIXED_TEST_UNIX_SECS + 180);
+
+    // Act
+    let resp = call_ffi(
+        "config_sync_inspect",
+        &json!({ "engine_id": target.engine_id(), "raw_payload": qr_json }),
+    );
+
+    // Assert
+    assert_eq!(resp["ok"], json!(true));
+    assert_eq!(resp["data"]["ts"], json!(FIXED_TEST_UNIX_SECS));
+}
+
+#[test]
+fn ffi_config_sync_inspect_rejects_expired_qr_json_at_181s_with_token_expired() {
+    // Arrange
+    let source = FfiEngineGuard::new("Boundary-181-Src");
+    source.set_clock_secs(FIXED_TEST_UNIX_SECS);
+    let exported = call_ffi(
+        "config_sync_export",
+        &json!({ "engine_id": source.engine_id() }),
+    );
+    let qr_json = exported["data"]["qr_json"]
+        .as_str()
+        .expect("invariant: qr_json string");
+
+    let target = FfiEngineGuard::new("Boundary-181-Dst");
+    target.set_clock_secs(FIXED_TEST_UNIX_SECS + 181);
+
+    // Act
+    let resp = call_ffi(
+        "config_sync_inspect",
+        &json!({ "engine_id": target.engine_id(), "raw_payload": qr_json }),
+    );
+
+    // Assert
+    assert_eq!(resp["ok"], json!(false));
+    assert_eq!(resp["error_kind"], json!("TokenExpired"));
+}
+
+#[test]
+fn ffi_config_sync_inspect_rejects_public_lan_ip_with_malformed_payload() {
+    // Arrange
+    let guard = FfiEngineGuard::new("Public-Ip-Node");
+    guard.set_clock_secs(FIXED_TEST_UNIX_SECS);
+    let lan_on = call_ffi(
+        "set_lan_sync_enabled",
+        &json!({ "engine_id": guard.engine_id(), "enabled": true }),
+    );
+    assert_eq!(lan_on["ok"], json!(true));
+    let exported = call_ffi(
+        "config_sync_export",
+        &json!({ "engine_id": guard.engine_id() }),
+    );
+    let raw_qr = exported["data"]["qr_json"]
+        .as_str()
+        .expect("invariant: qr_json string");
+    let mut public_ip_qr: Value = serde_json::from_str(raw_qr).expect("invariant: parse qr_json");
+    public_ip_qr["lan_ip"] = json!("8.8.8.8");
+    let public_ip_str =
+        serde_json::to_string(&public_ip_qr).expect("invariant: serialize public ip");
+
+    // Act
+    let resp = call_ffi(
+        "config_sync_inspect",
+        &json!({ "engine_id": guard.engine_id(), "raw_payload": public_ip_str }),
+    );
+
+    // Assert
+    assert_eq!(resp["ok"], json!(false));
+    assert_eq!(resp["error_kind"], json!("MalformedPayload"));
+}
