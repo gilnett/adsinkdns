@@ -30,6 +30,7 @@ import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Local-only Android VpnService that establishes a split-route TUN interface
@@ -88,6 +89,9 @@ class AdSinkDnsVpnService : VpnService() {
     private val writeLock = Any()
     private val ipIdGenerator = AtomicInteger(1)
     private val tcpSessions = ConcurrentHashMap<TcpFlowKey, TcpDnsSession>()
+    private val totalQueriesCount = AtomicLong(0L)
+    private val blockedQueriesCount = AtomicLong(0L)
+    private val lastNotificationUpdateMs = AtomicLong(0L)
 
     @Volatile
     private var tunInterface: ParcelFileDescriptor? = null
@@ -205,8 +209,10 @@ class AdSinkDnsVpnService : VpnService() {
             Notification.Builder(this)
         }
 
+        val blocked = blockedQueriesCount.get()
+        val total = totalQueriesCount.get()
         val statusText = if (notificationsEnabled) {
-            "VPN & DNS Blocker: Active"
+            "Blocked: $blocked · Queries: $total"
         } else {
             "VPN & DNS Blocker: Silent"
         }
@@ -222,8 +228,8 @@ class AdSinkDnsVpnService : VpnService() {
         )
 
         val metricViews = RemoteViews(packageName, R.layout.notification_metric_vpn).apply {
-            setTextViewText(R.id.metric_blocked_value, "0")
-            setTextViewText(R.id.metric_queries_value, "0")
+            setTextViewText(R.id.metric_blocked_value, blocked.toString())
+            setTextViewText(R.id.metric_queries_value, total.toString())
             setTextViewText(
                 R.id.metric_status_value,
                 if (notificationsEnabled) "Active" else "Silent",
@@ -386,6 +392,7 @@ class AdSinkDnsVpnService : VpnService() {
                     ipId = nextIpId(),
                 ) ?: return
                 writeTunPacket(ipResp)
+                recordDnsResponseAndMaybeNotify(dnsResp)
             }
         } catch (_: IOException) {
             // Timeout or socket closed during teardown.
@@ -537,6 +544,9 @@ class AdSinkDnsVpnService : VpnService() {
 
         val dnsQuery = queryToForward ?: return
         val framedResponse = forwardTcpDnsToLoopback(dnsQuery, localDnsPort)
+        if (framedResponse != null && framedResponse.size > 2) {
+            recordDnsResponseAndMaybeNotify(framedResponse.copyOfRange(2, framedResponse.size))
+        }
         synchronized(session) {
             if (framedResponse == null) {
                 session.state = TcpState.CLOSED
@@ -711,6 +721,34 @@ class AdSinkDnsVpnService : VpnService() {
         teardownTunnelResources()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
+    }
+
+    private fun recordDnsResponseAndMaybeNotify(dnsResp: ByteArray) {
+        totalQueriesCount.incrementAndGet()
+        if (isSinkholedResponse(dnsResp)) {
+            blockedQueriesCount.incrementAndGet()
+        }
+        if (!notificationsEnabled) return
+        val now = System.currentTimeMillis()
+        val prev = lastNotificationUpdateMs.get()
+        if (now - prev >= 1500L && lastNotificationUpdateMs.compareAndSet(prev, now)) {
+            val manager = getSystemService(NotificationManager::class.java)
+            manager?.notify(NOTIFICATION_ID, buildNotification())
+        }
+    }
+
+    private fun isSinkholedResponse(dnsResp: ByteArray): Boolean {
+        if (dnsResp.size < 12) return false
+        val rcode = dnsResp[3].toInt() and 0x0F
+        if (rcode == 3) return true
+        val ancount = ((dnsResp[6].toInt() and 0xFF) shl 8) or (dnsResp[7].toInt() and 0xFF)
+        if (ancount <= 0) return false
+        val n = dnsResp.size
+        return n >= 16 &&
+            dnsResp[n - 1] == 0.toByte() &&
+            dnsResp[n - 2] == 0.toByte() &&
+            dnsResp[n - 3] == 0.toByte() &&
+            dnsResp[n - 4] == 0.toByte()
     }
 
     private fun nextIpId(): Int {
