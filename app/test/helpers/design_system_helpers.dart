@@ -3,7 +3,7 @@ import 'dart:isolate';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:privsuite_app/main.dart' as main;
+import 'package:adsinkdns_app/main.dart' as main;
 
 /// Represents a violation of source code hygiene rules detected during validation.
 class SourceHygieneViolation {
@@ -33,10 +33,10 @@ class SourceHygieneViolation {
   }
 }
 
-/// Pumps the PrivSuite app with a specific viewport size and device pixel ratio.
+/// Pumps the AdSinkDNS app with a specific viewport size and device pixel ratio.
 /// This function sets up the tester view, registers mock handlers for the VPN channel,
 /// and pumps the widget tree to ensure the app is ready for testing.
-Future<void> pumpPrivSuiteApp(
+Future<void> pumpAdSinkDnsApp(
   WidgetTester tester,
   Size viewport, {
   double devicePixelRatio = 1.0,
@@ -49,7 +49,7 @@ Future<void> pumpPrivSuiteApp(
   addTearDown(tester.view.reset);
 
   // Create a mock MethodChannel for the VPN functionality.
-  final vpnChannel = const MethodChannel('com.privsuite.app/vpn');
+  const vpnChannel = MethodChannel('com.adsinkdns.app/vpn');
 
   // Set up the mock handler for the VPN channel.
   TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
@@ -75,8 +75,8 @@ Future<void> pumpPrivSuiteApp(
     );
   });
 
-  // Pump the PrivSuite app widget tree.
-  await tester.pumpWidget(const main.PrivSuiteApp());
+  // Pump the AdSinkDNS app widget tree.
+  await tester.pumpWidget(const main.AdSinkDnsApp());
   await tester.pump();
 }
 
@@ -131,12 +131,12 @@ void expectNavIcon(WidgetTester tester, Key key, IconData expectedIcon) {
   expect(icon.icon, expectedIcon, reason: 'Icon in widget $key should have data $expectedIcon, but has ${icon.icon}.');
 }
 
-/// Resolves the lib directory of the privsuite_app package.
+/// Resolves the lib directory of the adsinkdns_app package.
 /// It first attempts to use Isolate.resolvePackageUriSync with the main.dart URI.
 /// If that fails, it falls back to walking up from the current working directory looking for a pubspec.yaml.
 Directory resolveAppLibDir() {
   try {
-    final uri = Isolate.resolvePackageUriSync(Uri.parse('package:privsuite_app/main.dart'));
+    final uri = Isolate.resolvePackageUriSync(Uri.parse('package:adsinkdns_app/main.dart'));
     if (uri != null) {
       final file = File.fromUri(uri);
       if (file.parent.existsSync()) {
@@ -152,7 +152,7 @@ Directory resolveAppLibDir() {
     final pubspecPath1 = File('${currentDir.path}/pubspec.yaml');
     if (pubspecPath1.existsSync()) {
       final pubspecContent = pubspecPath1.readAsStringSync();
-      if (pubspecContent.contains('name: privsuite_app')) {
+      if (pubspecContent.contains('name: adsinkdns_app')) {
         final libDir = Directory('${currentDir.path}/lib');
         if (libDir.existsSync()) {
           return libDir;
@@ -163,7 +163,7 @@ Directory resolveAppLibDir() {
     final pubspecPath2 = File('${currentDir.path}/app/pubspec.yaml');
     if (pubspecPath2.existsSync()) {
       final pubspecContent = pubspecPath2.readAsStringSync();
-      if (pubspecContent.contains('name: privsuite_app')) {
+      if (pubspecContent.contains('name: adsinkdns_app')) {
         final libDir = Directory('${currentDir.path}/app/lib');
         if (libDir.existsSync()) {
           return libDir;
@@ -173,7 +173,7 @@ Directory resolveAppLibDir() {
 
     final parentDir = currentDir.parent;
     if (!parentDir.existsSync() || parentDir == currentDir) {
-      throw StateError('Could not locate privsuite_app lib directory from CWD or package URI');
+      throw StateError('Could not locate adsinkdns_app lib directory from CWD or package URI');
     }
     currentDir = parentDir;
   }

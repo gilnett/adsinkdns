@@ -12,13 +12,13 @@ $checks = @(
         $readObj = Get-Command "llvm-readobj.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
         if ($null -ne $readObj) {
             $rawExports = & $readObj.Source --coff-exports $bridgeDll 2>&1 | Out-String
-            Assert-Contains -Haystack $rawExports -Needle "privsuite_ffi_json_call" -Message "COFF export table missing privsuite_ffi_json_call"
-            Assert-Contains -Haystack $rawExports -Needle "privsuite_ffi_free_buf" -Message "COFF export table missing privsuite_ffi_free_buf"
+            Assert-Contains -Haystack $rawExports -Needle "adsinkdns_ffi_json_call" -Message "COFF export table missing adsinkdns_ffi_json_call"
+            Assert-Contains -Haystack $rawExports -Needle "adsinkdns_ffi_free_buf" -Message "COFF export table missing adsinkdns_ffi_free_buf"
         }
 
         $probe = Test-BridgeExports -DllPath $bridgeDll
-        Assert-True $probe.HasJsonCall "NativeLibrary.TryGetExport failed for privsuite_ffi_json_call"
-        Assert-True $probe.HasFreeBuf "NativeLibrary.TryGetExport failed for privsuite_ffi_free_buf"
+        Assert-True $probe.HasJsonCall "NativeLibrary.TryGetExport failed for adsinkdns_ffi_json_call"
+        Assert-True $probe.HasFreeBuf "NativeLibrary.TryGetExport failed for adsinkdns_ffi_free_buf"
 
         $res = Invoke-BridgeJsonCall -DllPath $bridgeDll -Action "__contract_probe__" -Args @{}
         Assert-Equal $false ([bool]$res.ok) "Unknown probe action must return ok=false"
@@ -37,15 +37,15 @@ $checks = @(
         $nsMgr = [System.Xml.XmlNamespaceManager]::new($xml.NameTable)
         $nsMgr.AddNamespace("android", "http://schemas.android.com/apk/res/android")
 
-        $vpnServiceNode = $xml.SelectSingleNode("/manifest/application/service[@android:name='com.privsuite.app.PrivSuiteVpnService' or @android:name='.PrivSuiteVpnService']", $nsMgr)
-        Assert-True ($null -ne $vpnServiceNode) "Missing active PrivSuiteVpnService declaration in AndroidManifest.xml"
+        $vpnServiceNode = $xml.SelectSingleNode("/manifest/application/service[@android:name='com.adsinkdns.app.AdSinkDnsVpnService' or @android:name='.AdSinkDnsVpnService']", $nsMgr)
+        Assert-True ($null -ne $vpnServiceNode) "Missing active AdSinkDnsVpnService declaration in AndroidManifest.xml"
 
         $servicePerm = $vpnServiceNode.GetAttribute("permission", "http://schemas.android.com/apk/res/android")
-        Assert-Equal "android.permission.BIND_VPN_SERVICE" $servicePerm "PrivSuiteVpnService must be guarded by android.permission.BIND_VPN_SERVICE"
+        Assert-Equal "android.permission.BIND_VPN_SERVICE" $servicePerm "AdSinkDnsVpnService must be guarded by android.permission.BIND_VPN_SERVICE"
     })
 
     (New-PsCheck -Id "T1-PS-03" -Name "Android ChannelContractTest JUnit behavioral verification" -Script {
-        Invoke-AndroidJUnitTests -RepoRoot $repoRoot -TestFilter "com.privsuite.app.ChannelContractTest"
+        Invoke-AndroidJUnitTests -RepoRoot $repoRoot -TestFilter "com.adsinkdns.app.ChannelContractTest"
     })
 
     (New-PsCheck -Id "T1-PS-04" -Name "Cargo workspace contracts, GPL-3.0 licensing, and private crates" -Script {
@@ -88,7 +88,7 @@ $checks = @(
             }
             $ref1 = $state.filter_catalog | Where-Object { [int]$_.id -eq 1 } | Select-Object -First 1
             Assert-True ($null -ne $ref1) "REF #1 missing from filter_catalog"
-            Assert-Equal "builtin://privsuite-core" ([string]$ref1.url) "REF #1 URL mismatch"
+            Assert-Equal "builtin://adsinkdns-core" ([string]$ref1.url) "REF #1 URL mismatch"
             Assert-Equal $true ([bool]$ref1.enabled) "REF #1 must be enabled by default"
             Assert-True ([int64]$ref1.rules_count -gt 0) "REF #1 rules_count must be > 0"
 

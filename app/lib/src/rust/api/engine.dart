@@ -4,8 +4,8 @@ import 'dart:typed_data';
 import '../frb_generated.dart';
 import 'dto.dart';
 
-class PrivSuiteEngine {
-  PrivSuiteEngine._({
+class AdSinkDnsEngine {
+  AdSinkDnsEngine._({
     required int engineId,
     required this.dataDir,
     required this.deviceName,
@@ -52,7 +52,7 @@ class PrivSuiteEngine {
 
   Stream<EngineStateDto> get stateStream => _stateController.stream;
 
-  static Future<PrivSuiteEngine> init({
+  static Future<AdSinkDnsEngine> init({
     required String dataDir,
     required String deviceName,
     required int dnsPort,
@@ -68,7 +68,7 @@ class PrivSuiteEngine {
     final stateMap = res['state'] as Map<String, dynamic>;
     final initialState = EngineStateDto.fromJson(stateMap);
 
-    final engine = PrivSuiteEngine._(
+    final engine = AdSinkDnsEngine._(
       engineId: engineId,
       dataDir: dataDir,
       deviceName: deviceName,

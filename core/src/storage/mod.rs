@@ -198,7 +198,7 @@ pub struct AppSettings {
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
-            device_name: "PrivSuite".to_string(),
+            device_name: "AdSinkDNS".to_string(),
             theme: ThemePreference::Dark,
             protection_enabled: false,
             kill_switch_enabled: false,
@@ -268,7 +268,7 @@ impl LocalStore {
         fs::create_dir_all(&data_dir)?;
         fs::create_dir_all(data_dir.join(TRANSFERS_DIR))?;
         fs::create_dir_all(data_dir.join(FILTER_CACHE_DIR))?;
-        debug!(path = %data_dir.display(), "Opened PrivSuite local store");
+        debug!(path = %data_dir.display(), "Opened AdSinkDNS local store");
         Ok(Self { data_dir })
     }
 

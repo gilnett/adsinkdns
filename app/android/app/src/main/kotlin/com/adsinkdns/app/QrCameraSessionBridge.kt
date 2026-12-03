@@ -1,4 +1,4 @@
-package com.privsuite.app
+package com.adsinkdns.app
 
 import android.app.Activity
 import android.os.Handler

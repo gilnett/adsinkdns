@@ -1,12 +1,12 @@
 use std::io::Cursor;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use privsuite_core::crypto::{derive_session_key, IdentityKeyPair, SymmetricCipher};
-use privsuite_core::dns::{DnsFilterEngine, DnsVerdict, SafeSearchEngine};
-use privsuite_core::firewall::{AppState, BlockReason, FirewallPolicyEngine, PolicyVerdict};
-use privsuite_core::net::{LanRouteFilter, RouteAction};
-use privsuite_core::pairing::{compute_sas_code, QrPairingPayload};
-use privsuite_core::transfer::{ResumableTransferState, TransferManifest, CHUNK_SIZE};
+use adsinkdns_core::crypto::{derive_session_key, IdentityKeyPair, SymmetricCipher};
+use adsinkdns_core::dns::{DnsFilterEngine, DnsVerdict, SafeSearchEngine};
+use adsinkdns_core::firewall::{AppState, BlockReason, FirewallPolicyEngine, PolicyVerdict};
+use adsinkdns_core::net::{LanRouteFilter, RouteAction};
+use adsinkdns_core::pairing::{compute_sas_code, QrPairingPayload};
+use adsinkdns_core::transfer::{ResumableTransferState, TransferManifest, CHUNK_SIZE};
 
 #[test]
 fn test_end_to_end_zero_bug_pairing_and_transfer_pipeline() {
@@ -134,7 +134,7 @@ fn test_end_to_end_zero_bug_pairing_and_transfer_pipeline() {
 
     // 10. 100% Air-Gapped Zero-Network Data Capsule (Zero radio, direct in QR)
     let air_gapped_secret = b"Ultra-secure airgapped token transferred without any WiFi or radio";
-    let capsule = privsuite_core::pairing::QrAirGappedCapsule::pack_encrypted(
+    let capsule = adsinkdns_core::pairing::QrAirGappedCapsule::pack_encrypted(
         "secret_note",
         air_gapped_secret,
         &session_key,

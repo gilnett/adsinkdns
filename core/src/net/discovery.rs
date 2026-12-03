@@ -21,7 +21,7 @@ pub const MDNS_MULTICAST_ADDR: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 251);
 pub const MDNS_PORT: u16 = 5353;
 
 const BEACON_PROTOCOL_VERSION: u32 = 1;
-const BEACON_TRANSCRIPT_DOMAIN: &[u8] = b"privsuite-lan-beacon-v1";
+const BEACON_TRANSCRIPT_DOMAIN: &[u8] = b"adsinkdns-lan-beacon-v1";
 const MAX_BEACON_BYTES: usize = 4096;
 const MAX_UDP_RECV_BYTES: usize = 65_536;
 const MAX_DISCOVERED_PEERS: usize = 256;

@@ -12,7 +12,7 @@ void main() {
       'T_DS_01a: mobile top bar renders exact 4 IconButtons meeting 40x40 minimum',
       (WidgetTester tester) async {
         // Arrange
-        await pumpPrivSuiteApp(tester, const Size(390, 844));
+        await pumpAdSinkDnsApp(tester, const Size(390, 844));
 
         // Act
         final iconButtons = find.byType(IconButton);
@@ -54,7 +54,7 @@ void main() {
       'T_DS_01b: mobile hex_shield_button meets 120x120 minimum touch target',
       (WidgetTester tester) async {
         // Arrange
-        await pumpPrivSuiteApp(tester, const Size(390, 844));
+        await pumpAdSinkDnsApp(tester, const Size(390, 844));
 
         // Act & Assert
         expectTargetAtLeast(
@@ -70,7 +70,7 @@ void main() {
       'T_DS_01c: tapping hex_shield_button toggles Protected to Unprotected state',
       (WidgetTester tester) async {
         // Arrange
-        await pumpPrivSuiteApp(tester, const Size(390, 844));
+        await pumpAdSinkDnsApp(tester, const Size(390, 844));
         expect(find.text('Protected'), findsOneWidget);
 
         // Act
@@ -90,7 +90,7 @@ void main() {
         // Arrange
         debugDefaultTargetPlatformOverride = TargetPlatform.windows;
         addTearDown(() => debugDefaultTargetPlatformOverride = null);
-        await pumpPrivSuiteApp(tester, const Size(390, 844));
+        await pumpAdSinkDnsApp(tester, const Size(390, 844));
 
         // Act & Assert
         expectTargetAtLeast(
@@ -124,7 +124,7 @@ void main() {
       'T_DS_02a: expanded desktop sidebar targets meet 32x32 minimum',
       (WidgetTester tester) async {
         // Arrange
-        await pumpPrivSuiteApp(tester, const Size(1280, 900));
+        await pumpAdSinkDnsApp(tester, const Size(1280, 900));
 
         // Act & Assert
         expect(find.text('DNS Console'), findsOneWidget);
@@ -171,7 +171,7 @@ void main() {
       'T_DS_02b: collapsed desktop sidebar hides labels and keeps all 6 targets at least 32x32',
       (WidgetTester tester) async {
         // Arrange
-        await pumpPrivSuiteApp(tester, const Size(1280, 900));
+        await pumpAdSinkDnsApp(tester, const Size(1280, 900));
 
         // Act
         await tester.tap(find.byKey(const Key('sidebar_collapse_btn')));
@@ -224,7 +224,7 @@ void main() {
         // Arrange
         // Act
         final errors = await captureAllFlutterErrors(
-          () => pumpPrivSuiteApp(tester, const Size(360, 640)),
+          () => pumpAdSinkDnsApp(tester, const Size(360, 640)),
         );
 
         // Assert
@@ -238,7 +238,7 @@ void main() {
       (WidgetTester tester) async {
         // Arrange
         final errors = await captureAllFlutterErrors(() async {
-          await pumpPrivSuiteApp(tester, const Size(360, 640));
+          await pumpAdSinkDnsApp(tester, const Size(360, 640));
 
           // Act
           await tester.tap(find.byKey(const Key('nav_mob_logs')));
@@ -256,7 +256,7 @@ void main() {
       (WidgetTester tester) async {
         // Arrange
         final errors = await captureAllFlutterErrors(() async {
-          await pumpPrivSuiteApp(tester, const Size(360, 640));
+          await pumpAdSinkDnsApp(tester, const Size(360, 640));
 
           // Act
           await tester.tap(find.byKey(const Key('nav_mob_filters')));
@@ -274,7 +274,7 @@ void main() {
       (WidgetTester tester) async {
         // Arrange
         final errors = await captureAllFlutterErrors(() async {
-          await pumpPrivSuiteApp(tester, const Size(360, 640));
+          await pumpAdSinkDnsApp(tester, const Size(360, 640));
 
           // Act
           await tester.tap(find.byKey(const Key('nav_mob_sync')));
@@ -292,7 +292,7 @@ void main() {
       (WidgetTester tester) async {
         // Arrange
         final errors = await captureAllFlutterErrors(() async {
-          await pumpPrivSuiteApp(tester, const Size(360, 640));
+          await pumpAdSinkDnsApp(tester, const Size(360, 640));
 
           // Act
           await tester.tap(find.byKey(const Key('nav_mob_settings')));
@@ -311,7 +311,7 @@ void main() {
         // Arrange
         // Act
         final errors = await captureAllFlutterErrors(
-          () => pumpPrivSuiteApp(tester, const Size(719, 700)),
+          () => pumpAdSinkDnsApp(tester, const Size(719, 700)),
         );
 
         // Assert
@@ -327,7 +327,7 @@ void main() {
         // Arrange
         // Act
         final errors = await captureAllFlutterErrors(
-          () => pumpPrivSuiteApp(tester, const Size(720, 700)),
+          () => pumpAdSinkDnsApp(tester, const Size(720, 700)),
         );
 
         // Assert
@@ -342,7 +342,7 @@ void main() {
       (WidgetTester tester) async {
         // Arrange
         final errors = await captureAllFlutterErrors(() async {
-          await pumpPrivSuiteApp(tester, const Size(720, 700));
+          await pumpAdSinkDnsApp(tester, const Size(720, 700));
 
           // Act
           await tester.tap(find.byKey(const Key('nav_pc_logs')));
@@ -360,7 +360,7 @@ void main() {
       (WidgetTester tester) async {
         // Arrange
         final errors = await captureAllFlutterErrors(() async {
-          await pumpPrivSuiteApp(tester, const Size(720, 700));
+          await pumpAdSinkDnsApp(tester, const Size(720, 700));
 
           // Act
           await tester.tap(find.byKey(const Key('nav_pc_filters')));
@@ -381,7 +381,7 @@ void main() {
       (WidgetTester tester) async {
         // Arrange
         final errors = await captureAllFlutterErrors(() async {
-          await pumpPrivSuiteApp(tester, const Size(720, 700));
+          await pumpAdSinkDnsApp(tester, const Size(720, 700));
 
           // Act
           await tester.tap(find.byKey(const Key('nav_pc_sync')));
@@ -402,7 +402,7 @@ void main() {
       (WidgetTester tester) async {
         // Arrange
         final errors = await captureAllFlutterErrors(() async {
-          await pumpPrivSuiteApp(tester, const Size(720, 700));
+          await pumpAdSinkDnsApp(tester, const Size(720, 700));
 
           // Act
           await tester.tap(find.byKey(const Key('nav_pc_settings')));
@@ -419,7 +419,7 @@ void main() {
       'T_DS_04a: mobile bottom pill renders all 5 tabs with expected IconData',
       (WidgetTester tester) async {
         // Arrange
-        await pumpPrivSuiteApp(tester, const Size(390, 844));
+        await pumpAdSinkDnsApp(tester, const Size(390, 844));
 
         // Act & Assert
         expectNavIcon(tester, const Key('nav_mob_home'), Icons.home_outlined);
@@ -450,7 +450,7 @@ void main() {
       'T_DS_04b: desktop sidebar renders all 5 tabs with identical IconData',
       (WidgetTester tester) async {
         // Arrange
-        await pumpPrivSuiteApp(tester, const Size(1280, 900));
+        await pumpAdSinkDnsApp(tester, const Size(1280, 900));
 
         // Act & Assert
         expectNavIcon(

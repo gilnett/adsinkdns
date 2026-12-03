@@ -320,25 +320,25 @@ $flutterE2EDir = Join-Path $PSScriptRoot "flutter_e2e"
 $psE2EDir = Join-Path $PSScriptRoot "ps_e2e"
 $flutterBat = Resolve-FlutterBat
 $selectedTiers = if ($Tier -eq "all") { @(1, 2, 3, 4) } else { @([int]$Tier) }
-$prevBridgeDll = [Environment]::GetEnvironmentVariable("PRIVSUITE_BRIDGE_DLL")
+$prevBridgeDll = [Environment]::GetEnvironmentVariable("ADSINKDNS_BRIDGE_DLL")
 
 try {
     if (-not [string]::IsNullOrWhiteSpace($DllPath)) {
         $resolvedDll = Resolve-BridgeDll -DllPath $DllPath -RepoRoot $repoRoot -Required
-        $env:PRIVSUITE_BRIDGE_DLL = $resolvedDll
-        Write-Host "[INFO] PRIVSUITE_BRIDGE_DLL=$resolvedDll"
+        $env:ADSINKDNS_BRIDGE_DLL = $resolvedDll
+        Write-Host "[INFO] ADSINKDNS_BRIDGE_DLL=$resolvedDll"
     }
     else {
         $resolvedDll = Resolve-BridgeDll -RepoRoot $repoRoot
         if ($null -ne $resolvedDll) {
-            $env:PRIVSUITE_BRIDGE_DLL = $resolvedDll
-            Write-Host "[INFO] Auto-discovered PRIVSUITE_BRIDGE_DLL=$resolvedDll"
+            $env:ADSINKDNS_BRIDGE_DLL = $resolvedDll
+            Write-Host "[INFO] Auto-discovered ADSINKDNS_BRIDGE_DLL=$resolvedDll"
         }
         elseif ($StaticOnly) {
-            Write-Host "[INFO] privsuite_bridge.dll not found (ok in -StaticOnly mode)."
+            Write-Host "[INFO] adsinkdns_bridge.dll not found (ok in -StaticOnly mode)."
         }
         else {
-            Write-Host "[WARN] privsuite_bridge.dll not found; FFI tests requiring live DLL will fail if invoked."
+            Write-Host "[WARN] adsinkdns_bridge.dll not found; FFI tests requiring live DLL will fail if invoked."
         }
     }
 
@@ -424,9 +424,9 @@ try {
 }
 finally {
     if ($null -eq $prevBridgeDll) {
-        Remove-Item Env:PRIVSUITE_BRIDGE_DLL -ErrorAction SilentlyContinue
+        Remove-Item Env:ADSINKDNS_BRIDGE_DLL -ErrorAction SilentlyContinue
     }
     else {
-        $env:PRIVSUITE_BRIDGE_DLL = $prevBridgeDll
+        $env:ADSINKDNS_BRIDGE_DLL = $prevBridgeDll
     }
 }

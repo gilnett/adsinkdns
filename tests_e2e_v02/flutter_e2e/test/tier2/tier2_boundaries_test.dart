@@ -1,8 +1,8 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:privsuite_v02_flutter_e2e/ffi_client.dart';
-import 'package:privsuite_v02_flutter_e2e/ui_harness.dart';
+import 'package:adsinkdns_v02_flutter_e2e/ffi_client.dart';
+import 'package:adsinkdns_v02_flutter_e2e/ui_harness.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -14,7 +14,7 @@ void main() {
 
     setUp(() {
       activeEngineId = null;
-      tempDir = FfiBridgeClient.createTempDataDir('privsuite_t2_');
+      tempDir = FfiBridgeClient.createTempDataDir('adsinkdns_t2_');
       client = FfiBridgeClient.open();
       activeEngineId = client.initEngine(tempDir, deviceName: 'BoundaryRunner');
     });
@@ -243,7 +243,7 @@ void main() {
     testWidgets('T2-FL-07: Standard mobile screen (390x844) has zero layout overflow', (tester) async {
       // Arrange & Act
       final captured = await captureUiErrors(() async {
-        await pumpPrivSuiteApp(tester, viewport: mobileStandard);
+        await pumpAdSinkDnsApp(tester, viewport: mobileStandard);
       });
 
       // Assert
@@ -253,7 +253,7 @@ void main() {
     testWidgets('T2-FL-10: Extreme wide desktop screen (1920x1080) has zero layout overflow', (tester) async {
       // Arrange & Act
       final captured = await captureUiErrors(() async {
-        await pumpPrivSuiteApp(tester, viewport: desktopWide);
+        await pumpAdSinkDnsApp(tester, viewport: desktopWide);
       });
 
       // Assert

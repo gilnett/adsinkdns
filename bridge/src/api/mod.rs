@@ -9,4 +9,4 @@ pub use dto::{
     QrPayloadDto, RecentDnsQueryDto, ThemeModePreference, TransferManifestDto,
     TransferProgressDto,
 };
-pub use engine::PrivSuiteEngine;
+pub use engine::AdSinkDnsEngine;

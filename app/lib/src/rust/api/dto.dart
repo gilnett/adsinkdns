@@ -631,7 +631,7 @@ class ConfigSyncExportDto {
     return ConfigSyncExportDto(
       qrJson: (json['qr_json'] ?? json['qrJson'] ?? '').toString(),
       syncCode: (json['sync_code'] ?? json['syncCode'] ?? '').toString(),
-      devName: (json['dev_name'] ?? json['devName'] ?? 'PrivSuite').toString(),
+      devName: (json['dev_name'] ?? json['devName'] ?? 'AdSinkDNS').toString(),
       ts: _parseInt(json['ts']),
       flags: _parseInt(json['flags']),
       filterIds: idsRaw is List ? idsRaw.map(_parseInt).toList() : const <int>[],

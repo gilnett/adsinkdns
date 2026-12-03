@@ -6,7 +6,7 @@ import 'package:flutter/foundation.dart'
 // Test harness package (`publish_to: none`) keeps `flutter_test` in `dev_dependencies`.
 // ignore: depend_on_referenced_packages
 import 'package:flutter_test/flutter_test.dart';
-import 'package:privsuite_app/main.dart';
+import 'package:adsinkdns_app/main.dart';
 
 const Size mobileSmall = Size(320, 568);
 const Size mobileStandard = Size(390, 844);
@@ -22,15 +22,15 @@ void setTestViewport(WidgetTester tester, Size viewport) {
   addTearDown(tester.view.reset);
 }
 
-/// Pumps `PrivSuiteApp` at [viewport] using bounded frame pumping
+/// Pumps `AdSinkDnsApp` at [viewport] using bounded frame pumping
 /// (never `pumpAndSettle()`, because the UI runs infinite ring animations).
-Future<void> pumpPrivSuiteApp(
+Future<void> pumpAdSinkDnsApp(
   WidgetTester tester, {
   Size viewport = mobileStandard,
   Duration initialPump = const Duration(milliseconds: 200),
 }) async {
   setTestViewport(tester, viewport);
-  await tester.pumpWidget(const PrivSuiteApp());
+  await tester.pumpWidget(const AdSinkDnsApp());
   await tester.pump(initialPump);
 }
 
@@ -101,7 +101,7 @@ void expectNoOverflowOrFrameworkErrors(
   );
 }
 
-/// Walks upward from [Directory.current] to locate the PrivSuite repository
+/// Walks upward from [Directory.current] to locate the AdSinkDNS repository
 /// root containing `app/lib/main.dart` and `tests_e2e_v02/flutter_e2e/pubspec.yaml`.
 Directory resolveRepoRoot() {
   Directory current = Directory.current.absolute;
@@ -121,7 +121,7 @@ Directory resolveRepoRoot() {
     current = parent;
   }
   throw StateError(
-    'Unable to locate PrivSuite repository root from ${Directory.current.path}.',
+    'Unable to locate AdSinkDNS repository root from ${Directory.current.path}.',
   );
 }
 

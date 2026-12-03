@@ -21,10 +21,10 @@ pub const CONFIG_FLAG_SCREEN_OFF_CUTOFF: u8 = 0x04;
 pub const CONFIG_FLAG_SAFE_SEARCH: u8 = 0x08;
 pub const CONFIG_FLAG_INCLUDE_SETTINGS: u8 = 0x10;
 
-const PAIRING_TRANSCRIPT_DOMAIN: &[u8] = b"privsuite-qr-pairing-v1";
-const CAPSULE_TRANSCRIPT_DOMAIN: &[u8] = b"privsuite-qr-capsule-v1";
-const CONFIG_SYNC_TRANSCRIPT_DOMAIN: &[u8] = b"privsuite-config-sync-v1";
-const CONFIG_SHORT_MAC_DOMAIN: &[u8] = b"privsuite-ps1-short-mac-v1";
+const PAIRING_TRANSCRIPT_DOMAIN: &[u8] = b"adsinkdns-qr-pairing-v1";
+const CAPSULE_TRANSCRIPT_DOMAIN: &[u8] = b"adsinkdns-qr-capsule-v1";
+const CONFIG_SYNC_TRANSCRIPT_DOMAIN: &[u8] = b"adsinkdns-config-sync-v1";
+const CONFIG_SHORT_MAC_DOMAIN: &[u8] = b"adsinkdns-ps1-short-mac-v1";
 
 const MAX_SYNC_RAW_BYTES: usize = 64 * 1024;
 const MAX_DEVICE_NAME_CHARS: usize = 128;
@@ -1492,7 +1492,7 @@ mod tests {
     fn test_ut_pair_01_02_valid_recent_qr_payload_and_adhoc() {
         let identity = IdentityKeyPair::generate();
         let adhoc = AdhocNetworkInfo {
-            ssid: "PRIVSUITE-DIRECT-8472".into(),
+            ssid: "ADSINKDNS-DIRECT-8472".into(),
             psk: "secure-random-adhoc-key-99".into(),
             channel: 6,
         };

@@ -334,7 +334,7 @@ fn ffi_config_sync_inspect_rejects_file_uri() {
         "config_sync_inspect",
         &json!({
             "engine_id": guard.engine_id(),
-            "raw_payload": "file:///data/data/com.privsuite.app/identity.key"
+            "raw_payload": "file:///data/data/com.adsinkdns.app/identity.key"
         }),
     );
 

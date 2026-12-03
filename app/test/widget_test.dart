@@ -2,7 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:privsuite_app/main.dart';
+import 'package:adsinkdns_app/main.dart';
 
 void main() {
   testWidgets(
@@ -12,7 +12,7 @@ void main() {
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
 
-    await tester.pumpWidget(const PrivSuiteApp());
+    await tester.pumpWidget(const AdSinkDnsApp());
     await tester.pump(const Duration(milliseconds: 200));
 
     // Verify initial Protected state
@@ -98,7 +98,7 @@ void main() {
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
 
-    await tester.pumpWidget(const PrivSuiteApp());
+    await tester.pumpWidget(const AdSinkDnsApp());
     await tester.pump(const Duration(milliseconds: 200));
 
     // Navigate to Query Logs
@@ -171,7 +171,7 @@ void main() {
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
 
-    await tester.pumpWidget(const PrivSuiteApp());
+    await tester.pumpWidget(const AdSinkDnsApp());
     await tester.pump(const Duration(milliseconds: 200));
 
     // Desktop Server Stop / Start button & mini-hex toggle

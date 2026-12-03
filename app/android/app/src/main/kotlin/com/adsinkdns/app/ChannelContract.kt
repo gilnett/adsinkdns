@@ -1,17 +1,17 @@
-package com.privsuite.app
+package com.adsinkdns.app
 
 /**
  * Pure-Kotlin Flutter platform channel contract and single-flight consent/camera
  * state machines. Zero `android.*` imports so JVM unit tests execute directly.
  */
 object ChannelContract {
-    const val VPN_CHANNEL = "com.privsuite.app/vpn"
+    const val VPN_CHANNEL = "com.adsinkdns.app/vpn"
     const val METHOD_START_VPN = "startVpn"
     const val METHOD_STOP_VPN = "stopVpn"
     const val METHOD_IS_VPN_ACTIVE = "isVpnActive"
 
-    const val QR_CAMERA_CHANNEL = "com.privsuite.app/qr_camera"
-    const val QR_CAMERA_FRAMES_EVENT_CHANNEL = "com.privsuite.app/qr_camera/frames"
+    const val QR_CAMERA_CHANNEL = "com.adsinkdns.app/qr_camera"
+    const val QR_CAMERA_FRAMES_EVENT_CHANNEL = "com.adsinkdns.app/qr_camera/frames"
     const val METHOD_IS_CAMERA_AVAILABLE = "isCameraAvailable"
     const val METHOD_HAS_CAMERA_PERMISSION = "hasCameraPermission"
     const val METHOD_REQUEST_CAMERA_PERMISSION = "requestCameraPermission"

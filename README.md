@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="assets/logo.svg" alt="PrivSuite Logo" width="128" height="128" />
+  <img src="assets/logo.svg" alt="AdSinkDNS Logo" width="128" height="128" />
 </p>
 
-<h1 align="center">PrivSuite</h1>
+<h1 align="center">AdSinkDNS</h1>
 
 <p align="center">
   <strong>Local-first DNS sinkhole, ad &amp; tracker blocker, SafeSearch enforcer, and signed config sync in Rust &amp; Flutter.</strong>
@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0--only-28C752.svg" alt="License: GPL-3.0-only" /></a>
-  <a href="https://codeberg.org/gilnett/privsuite"><img src="https://img.shields.io/badge/Codeberg-Primary%20EU%20Repo-2185D0?logo=codeberg&logoColor=white" alt="Codeberg Primary EU Repo" /></a>
+  <a href="https://codeberg.org/gilnett/adsinkdns"><img src="https://img.shields.io/badge/Codeberg-Primary%20EU%20Repo-2185D0?logo=codeberg&logoColor=white" alt="Codeberg Primary EU Repo" /></a>
   <a href="SECURITY.md"><img src="https://img.shields.io/badge/Security-Policy-E3B341.svg" alt="Security Policy" /></a>
   <a href="docs/ARCHITECTURE.md"><img src="https://img.shields.io/badge/Docs-Architecture-A371F7.svg" alt="Architecture Docs" /></a>
   <a href="https://buymeacoffee.com/gilnett"><img src="https://img.shields.io/badge/Buy%20Me%20a%20Coffee-gilnett-FFDD00?style=flat&logo=buymeacoffee&logoColor=black" alt="Buy Me a Coffee" /></a>
@@ -34,9 +34,9 @@
 
 ## Overview
 
-**PrivSuite** is a zero-telemetry, local-first DNS sinkhole and ad/tracker filtering suite built in **Rust** (`privsuite-core`, `privsuite-bridge`) with a cross-platform **Flutter** interface (`app/`) for **Windows Desktop** and **Android**:
+**AdSinkDNS** is a zero-telemetry, local-first DNS sinkhole and ad/tracker filtering suite built in **Rust** (`adsinkdns-core`, `adsinkdns-bridge`) with a cross-platform **Flutter** interface (`app/`) for **Windows Desktop** and **Android**:
 
-- **Primary Repository (EU)**: [https://codeberg.org/gilnett/privsuite](https://codeberg.org/gilnett/privsuite)
+- **Primary Repository (EU)**: [https://codeberg.org/gilnett/adsinkdns](https://codeberg.org/gilnett/adsinkdns)
 - **GitHub Mirror**: *Not available yet (pending mirror setup)*
 - **Technical Architecture**: See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 
@@ -85,23 +85,23 @@
 ```powershell
 cargo test --workspace -- --test-threads=1
 cargo clippy --workspace --all-targets -- -D warnings
-cargo build --release -p privsuite-bridge
+cargo build --release -p adsinkdns-bridge
 ```
 
 ### 2. Windows Desktop Release
 
 ```powershell
-Copy-Item target\release\privsuite_bridge.dll app\privsuite_bridge.dll -Force
+Copy-Item target\release\adsinkdns_bridge.dll app\adsinkdns_bridge.dll -Force
 Set-Location app
 flutter test
 flutter build windows --release
-Copy-Item privsuite_bridge.dll build\windows\x64\runner\Release\privsuite_bridge.dll -Force
+Copy-Item adsinkdns_bridge.dll build\windows\x64\runner\Release\adsinkdns_bridge.dll -Force
 ```
 
 ### 3. Android Release APK (`cargo-ndk`)
 
 ```powershell
-cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o app\android\app\src\main\jniLibs build --release -p privsuite-bridge
+cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o app\android\app\src\main\jniLibs build --release -p adsinkdns-bridge
 Set-Location app
 flutter build apk --release
 ```
@@ -120,7 +120,7 @@ flutter build apk --release
 
 ## Support & Sponsorship
 
-If you find **PrivSuite** valuable for personal privacy, family protection, or network ad-blocking, you can support development via Buy Me a Coffee or GitHub Sponsors:
+If you find **AdSinkDNS** valuable for personal privacy, family protection, or network ad-blocking, you can support development via Buy Me a Coffee or GitHub Sponsors:
 
 <p align="left">
   <a href="https://buymeacoffee.com/gilnett"><img src="https://img.shields.io/badge/Buy%20Me%20a%20Coffee-gilnett-FFDD00?style=flat&logo=buymeacoffee&logoColor=black" alt="Buy Me a Coffee" /></a>

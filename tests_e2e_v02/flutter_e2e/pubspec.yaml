@@ -1,5 +1,5 @@
-name: privsuite_v02_flutter_e2e
-description: Opaque-box E2E test suite for PrivSuite v0.2 (FFI C-ABI and Flutter UI).
+name: adsinkdns_v02_flutter_e2e
+description: Opaque-box E2E test suite for AdSinkDNS v0.2 (FFI C-ABI and Flutter UI).
 publish_to: none
 version: 0.1.0
 
@@ -9,7 +9,7 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
-  privsuite_app:
+  adsinkdns_app:
     path: ../../app
   ffi: ^2.1.0
 

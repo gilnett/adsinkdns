@@ -1,4 +1,4 @@
-package com.privsuite.app
+package com.adsinkdns.app
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -10,8 +10,8 @@ import android.content.pm.ServiceInfo
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
-import com.privsuite.app.privsuite_app.MainActivity
-import com.privsuite.app.privsuite_app.R
+import com.adsinkdns.app.adsinkdns_app.MainActivity
+import com.adsinkdns.app.adsinkdns_app.R
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
@@ -35,15 +35,15 @@ import java.util.concurrent.atomic.AtomicInteger
  * (`10.215.173.1/24`, DNS `10.215.173.2/32`) and forwards UDP/TCP DNS queries
  * to the in-process Rust DNS proxy on `127.0.0.1:15353`.
  */
-class PrivSuiteVpnService : VpnService() {
+class AdSinkDnsVpnService : VpnService() {
 
     companion object {
-        const val ACTION_START = "com.privsuite.app.VPN_START"
-        const val ACTION_STOP = "com.privsuite.app.VPN_STOP"
+        const val ACTION_START = "com.adsinkdns.app.VPN_START"
+        const val ACTION_STOP = "com.adsinkdns.app.VPN_STOP"
         const val EXTRA_DNS_PORT = "dns_port"
 
         private const val NOTIFICATION_ID = 41001
-        private const val NOTIFICATION_CHANNEL_ID = "privsuite_local_dns_vpn"
+        private const val NOTIFICATION_CHANNEL_ID = "adsinkdns_local_dns_vpn"
         private const val TUN_READ_BUFFER_SIZE = 4096
         private const val UDP_TIMEOUT_MS = 2000
         private const val TCP_TIMEOUT_MS = 5000
@@ -160,7 +160,7 @@ class PrivSuiteVpnService : VpnService() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 NOTIFICATION_CHANNEL_ID,
-                "PrivSuite Local DNS",
+                "AdSinkDNS Local DNS",
                 NotificationManager.IMPORTANCE_LOW,
             ).apply {
                 description = "Active local DNS filtering tunnel"
@@ -188,7 +188,7 @@ class PrivSuiteVpnService : VpnService() {
         }
 
         return builder
-            .setContentTitle("PrivSuite DNS Shield Active")
+            .setContentTitle("AdSinkDNS DNS Shield Active")
             .setContentText("Routing device DNS locally via loopback proxy")
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentIntent(pendingIntent)
@@ -201,7 +201,7 @@ class PrivSuiteVpnService : VpnService() {
         teardownTunnelResources()
 
         val builder = Builder()
-            .setSession("PrivSuite Local DNS")
+            .setSession("AdSinkDNS Local DNS")
             .addAddress(DnsVpnPacketCodec.VPN_CLIENT_ADDRESS, DnsVpnPacketCodec.VPN_CLIENT_PREFIX)
             .addRoute(DnsVpnPacketCodec.VPN_DNS_ADDRESS, 32)
             .addDnsServer(DnsVpnPacketCodec.VPN_DNS_ADDRESS)
@@ -248,7 +248,7 @@ class PrivSuiteVpnService : VpnService() {
 
         val thread = Thread(
             { runTunReadLoop(established, localDnsPort, executor) },
-            "PrivSuiteVpnTunReader",
+            "AdSinkDNSVpnTunReader",
         )
         readerThread = thread
         thread.start()

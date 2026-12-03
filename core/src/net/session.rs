@@ -14,7 +14,7 @@ use crate::crypto::{
 use crate::error::{Error, Result};
 use crate::pairing::sas::compute_sas_code;
 
-const HANDSHAKE_CONTEXT: &[u8] = b"privsuite-peer-session-v1";
+const HANDSHAKE_CONTEXT: &[u8] = b"adsinkdns-peer-session-v1";
 const HANDSHAKE_HELLO_LEN: usize = 128 + 32;
 pub const MAX_HANDSHAKE_FRAME_LEN: usize = 4096;
 const HANDSHAKE_IO_TIMEOUT: Duration = Duration::from_secs(10);

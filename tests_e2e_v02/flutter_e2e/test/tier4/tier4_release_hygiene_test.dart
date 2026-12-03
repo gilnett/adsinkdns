@@ -2,8 +2,8 @@ import 'dart:io';
 
 import 'package:flutter/widgets.dart' show Key;
 import 'package:flutter_test/flutter_test.dart';
-import 'package:privsuite_v02_flutter_e2e/ffi_client.dart';
-import 'package:privsuite_v02_flutter_e2e/ui_harness.dart';
+import 'package:adsinkdns_v02_flutter_e2e/ffi_client.dart';
+import 'package:adsinkdns_v02_flutter_e2e/ui_harness.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -34,7 +34,7 @@ void main() {
 
     setUp(() {
       activeEngineId = null;
-      tempDir = FfiBridgeClient.createTempDataDir('privsuite_t4_smoke_');
+      tempDir = FfiBridgeClient.createTempDataDir('adsinkdns_t4_smoke_');
       client = FfiBridgeClient.open();
     });
 
@@ -74,10 +74,10 @@ void main() {
   });
 
   group('Tier 4: UI Complete App Render Smoke', () {
-    testWidgets('T4-FL-03: PrivSuiteApp renders desktop console landmarks without frame errors', (tester) async {
+    testWidgets('T4-FL-03: AdSinkDnsApp renders desktop console landmarks without frame errors', (tester) async {
       // Arrange & Act
       final captured = await captureUiErrors(() async {
-        await pumpPrivSuiteApp(tester, viewport: desktopStandard);
+        await pumpAdSinkDnsApp(tester, viewport: desktopStandard);
         await pumpFrames(tester, duration: const Duration(milliseconds: 300));
       });
 

@@ -12,7 +12,7 @@
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
 
     <application
-        android:label="PrivSuite"
+        android:label="AdSinkDNS"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
         <activity
@@ -35,12 +35,12 @@
         </activity>
 
         <activity
-            android:name="com.privsuite.app.QrCaptureActivity"
+            android:name="com.adsinkdns.app.QrCaptureActivity"
             android:exported="false"
             android:theme="@android:style/Theme.Black.NoTitleBar" />
 
         <service
-            android:name="com.privsuite.app.PrivSuiteVpnService"
+            android:name="com.adsinkdns.app.AdSinkDnsVpnService"
             android:permission="android.permission.BIND_VPN_SERVICE"
             android:exported="false"
             android:foregroundServiceType="specialUse">

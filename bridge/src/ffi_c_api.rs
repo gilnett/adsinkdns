@@ -1,8 +1,8 @@
 //! C-ABI JSON FFI Entrypoint for Dart (`dart:ffi` / `DynamicLibrary`).
 //!
 //! Exports two stable C-ABI functions:
-//! - `privsuite_ffi_json_call(action_ptr, action_len, args_ptr, args_len, out_len) -> *mut u8`
-//! - `privsuite_ffi_free_buf(ptr, len)`
+//! - `adsinkdns_ffi_json_call(action_ptr, action_len, args_ptr, args_len, out_len) -> *mut u8`
+//! - `adsinkdns_ffi_free_buf(ptr, len)`
 //!
 //! Every response is a UTF-8 JSON envelope:
 //! - On success: `{"ok": true, "data": <value>}`
@@ -70,12 +70,12 @@ use tokio::sync::mpsc::Receiver;
 
 use crate::api::{
     BridgeError, EngineStateDto, NetworkInterfaceType, NetworkLogEventDto, PeerMessageDto,
-    PrivSuiteEngine, ThemeModePreference, TransferProgressDto,
+    AdSinkDnsEngine, ThemeModePreference, TransferProgressDto,
 };
 use crate::internal_helpers::global_runtime;
 
 static NEXT_HANDLE_ID: AtomicU64 = AtomicU64::new(1);
-static ENGINE_HANDLES: OnceLock<Mutex<HashMap<u64, PrivSuiteEngine>>> = OnceLock::new();
+static ENGINE_HANDLES: OnceLock<Mutex<HashMap<u64, AdSinkDnsEngine>>> = OnceLock::new();
 static STREAM_SUBS: OnceLock<Mutex<HashMap<u64, StreamSubEntry>>> = OnceLock::new();
 
 struct StreamSubEntry {
@@ -90,7 +90,7 @@ enum FfiStreamReceiver {
     PeerMessages(Receiver<PeerMessageDto>),
 }
 
-fn engine_handles() -> &'static Mutex<HashMap<u64, PrivSuiteEngine>> {
+fn engine_handles() -> &'static Mutex<HashMap<u64, AdSinkDnsEngine>> {
     ENGINE_HANDLES.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -117,7 +117,7 @@ pub(crate) fn set_engine_test_clock_secs(engine_id: u64, secs: Option<u64>) {
     }
 }
 
-fn get_engine(engine_id: u64) -> Result<PrivSuiteEngine, BridgeError> {
+fn get_engine(engine_id: u64) -> Result<AdSinkDnsEngine, BridgeError> {
     let map = engine_handles()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -221,7 +221,7 @@ fn dispatch_ffi_action(action: &str, args: Value) -> Result<Value, BridgeError> 
             let data_dir = req_str(&args, "data_dir")?;
             let device_name = req_str(&args, "device_name")?;
             let dns_port = req_u16(&args, "dns_port")?;
-            let engine = rt.block_on(PrivSuiteEngine::init(data_dir, device_name, dns_port))?;
+            let engine = rt.block_on(AdSinkDnsEngine::init(data_dir, device_name, dns_port))?;
             let state = rt.block_on(engine.get_status());
             let engine_id = NEXT_HANDLE_ID.fetch_add(1, Ordering::Relaxed);
             engine_handles()
@@ -752,9 +752,9 @@ fn dispatch_ffi_action(action: &str, args: Value) -> Result<Value, BridgeError> 
 /// - `action_ptr` must point to `action_len` readable bytes.
 /// - `args_ptr` must point to `args_len` readable bytes (or be null when `args_len == 0`).
 /// - `out_len` must be a valid writable pointer to a `u32`.
-/// - The returned buffer must be freed with [`privsuite_ffi_free_buf`].
+/// - The returned buffer must be freed with [`adsinkdns_ffi_free_buf`].
 #[no_mangle]
-pub unsafe extern "C" fn privsuite_ffi_json_call(
+pub unsafe extern "C" fn adsinkdns_ffi_json_call(
     action_ptr: *const u8,
     action_len: u32,
     args_ptr: *const u8,
@@ -801,12 +801,12 @@ pub unsafe extern "C" fn privsuite_ffi_json_call(
     ptr
 }
 
-/// Frees a byte buffer returned by [`privsuite_ffi_json_call`].
+/// Frees a byte buffer returned by [`adsinkdns_ffi_json_call`].
 ///
 /// # Safety
-/// `ptr` and `len` must match a buffer previously allocated by [`privsuite_ffi_json_call`].
+/// `ptr` and `len` must match a buffer previously allocated by [`adsinkdns_ffi_json_call`].
 #[no_mangle]
-pub unsafe extern "C" fn privsuite_ffi_free_buf(ptr: *mut u8, len: u32) {
+pub unsafe extern "C" fn adsinkdns_ffi_free_buf(ptr: *mut u8, len: u32) {
     if !ptr.is_null() && len > 0 {
         let len_usize = len as usize;
         unsafe {

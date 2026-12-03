@@ -1,4 +1,4 @@
-package com.privsuite.app
+package com.adsinkdns.app
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals

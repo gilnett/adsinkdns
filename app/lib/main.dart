@@ -11,25 +11,25 @@ import 'src/rust/frb_generated.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  PrivSuiteEngine? engine;
+  AdSinkDnsEngine? engine;
   try {
     await RustLib.init();
     final dataDir =
-        '${Directory.systemTemp.path}${Platform.pathSeparator}privsuite_runtime';
+        '${Directory.systemTemp.path}${Platform.pathSeparator}adsinkdns_runtime';
     Directory(dataDir).createSync(recursive: true);
-    engine = await PrivSuiteEngine.init(
+    engine = await AdSinkDnsEngine.init(
       dataDir: dataDir,
-      deviceName: 'PrivSuite-Local',
+      deviceName: 'AdSinkDNS-Local',
       dnsPort: 15353,
     );
     await engine.startProtection();
   } catch (_) {
     engine = null;
   }
-  runApp(PrivSuiteApp(engine: engine));
+  runApp(AdSinkDnsApp(engine: engine));
 }
 
-enum PrivSuiteTab {
+enum AdSinkDnsTab {
   home,
   logs,
   filters,
@@ -48,25 +48,25 @@ enum SyncApplyMode {
   replace,
 }
 
-class PrivSuiteApp extends StatefulWidget {
-  const PrivSuiteApp({
+class AdSinkDnsApp extends StatefulWidget {
+  const AdSinkDnsApp({
     super.key,
     this.engine,
   });
 
-  final PrivSuiteEngine? engine;
+  final AdSinkDnsEngine? engine;
 
   @override
-  State<PrivSuiteApp> createState() => _PrivSuiteAppState();
+  State<AdSinkDnsApp> createState() => _AdSinkDnsAppState();
 }
 
-class _PrivSuiteAppState extends State<PrivSuiteApp> {
+class _AdSinkDnsAppState extends State<AdSinkDnsApp> {
   static const MethodChannel _vpnChannel =
-      MethodChannel('com.privsuite.app/vpn');
+      MethodChannel('com.adsinkdns.app/vpn');
   static const MethodChannel _qrCameraChannel =
-      MethodChannel('com.privsuite.app/qr_camera');
+      MethodChannel('com.adsinkdns.app/qr_camera');
 
-  PrivSuiteTab _currentTab = PrivSuiteTab.home;
+  AdSinkDnsTab _currentTab = AdSinkDnsTab.home;
   LogFilterMode _logFilter = LogFilterMode.all;
   SyncApplyMode _syncApplyMode = SyncApplyMode.merge;
   bool _sidebarCollapsed = false;
@@ -148,8 +148,8 @@ class _PrivSuiteAppState extends State<PrivSuiteApp> {
     _filterCatalog = <FilterCatalogEntryDto>[
       const FilterCatalogEntryDto(
         id: 1,
-        name: 'PrivSuite Core Ads & Trackers',
-        url: 'builtin://privsuite-core',
+        name: 'AdSinkDNS Core Ads & Trackers',
+        url: 'builtin://adsinkdns-core',
         rulesCount: 420,
         enabled: true,
       ),
@@ -206,7 +206,7 @@ class _PrivSuiteAppState extends State<PrivSuiteApp> {
         domain: 'googleads.g.doubleclick.net',
         latencyMs: 1,
         blocked: true,
-        ruleTag: 'REF #1 · PrivSuite Core Ads',
+        ruleTag: 'REF #1 · AdSinkDNS Core Ads',
         resolvedIp: '0.0.0.0',
       ),
       const RecentDnsQueryDto(
@@ -226,7 +226,7 @@ class _PrivSuiteAppState extends State<PrivSuiteApp> {
         domain: 'app-measurement.com',
         latencyMs: 1,
         blocked: true,
-        ruleTag: 'REF #1 · PrivSuite Core Ads',
+        ruleTag: 'REF #1 · AdSinkDNS Core Ads',
         resolvedIp: '0.0.0.0',
       ),
       const RecentDnsQueryDto(
@@ -243,7 +243,7 @@ class _PrivSuiteAppState extends State<PrivSuiteApp> {
   }
 
   @override
-  void didUpdateWidget(covariant PrivSuiteApp oldWidget) {
+  void didUpdateWidget(covariant AdSinkDnsApp oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.engine != widget.engine) {
       _liveDashboardTimer?.cancel();
@@ -251,7 +251,7 @@ class _PrivSuiteAppState extends State<PrivSuiteApp> {
     }
   }
 
-  Future<void> _bindEngine(PrivSuiteEngine? eng) async {
+  Future<void> _bindEngine(AdSinkDnsEngine? eng) async {
     _liveDashboardTimer?.cancel();
     if (eng == null) return;
 
@@ -315,7 +315,7 @@ class _PrivSuiteAppState extends State<PrivSuiteApp> {
 
     final targetEnable = !_systemDnsRouted;
     final scriptPath =
-        '${Directory.systemTemp.path}${Platform.pathSeparator}privsuite_set_dns.ps1';
+        '${Directory.systemTemp.path}${Platform.pathSeparator}adsinkdns_set_dns.ps1';
     final scriptBody = targetEnable
         ? r'''
 $adapters = Get-NetAdapter | Where-Object { $_.Status -eq 'Up' }
@@ -1162,7 +1162,7 @@ ipconfig /flushdns | Out-Null
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'PrivSuite',
+      title: 'AdSinkDNS',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         brightness: _isDark ? Brightness.dark : Brightness.light,
@@ -1226,14 +1226,14 @@ ipconfig /flushdns | Out-Null
                 key: const Key('mob_top_home_btn'),
                 icon: Icons.shield_outlined,
                 tooltip: 'Shield Home',
-                onTap: () => setState(() => _currentTab = PrivSuiteTab.home),
+                onTap: () => setState(() => _currentTab = AdSinkDnsTab.home),
               ),
               const SizedBox(width: 14),
               _buildMobileTopIconButton(
                 key: const Key('mob_top_filters_btn'),
                 icon: Icons.layers_outlined,
                 tooltip: 'Filter Lists',
-                onTap: () => setState(() => _currentTab = PrivSuiteTab.filters),
+                onTap: () => setState(() => _currentTab = AdSinkDnsTab.filters),
               ),
             ],
           ),
@@ -1243,14 +1243,14 @@ ipconfig /flushdns | Out-Null
                 key: const Key('mob_top_sync_btn'),
                 icon: Icons.qr_code_scanner_rounded,
                 tooltip: 'Config Sync',
-                onTap: () => setState(() => _currentTab = PrivSuiteTab.sync),
+                onTap: () => setState(() => _currentTab = AdSinkDnsTab.sync),
               ),
               const SizedBox(width: 14),
               _buildMobileTopIconButton(
                 key: const Key('mob_top_logs_btn'),
                 icon: Icons.bar_chart_rounded,
                 tooltip: 'DNS Query Logs',
-                onTap: () => setState(() => _currentTab = PrivSuiteTab.logs),
+                onTap: () => setState(() => _currentTab = AdSinkDnsTab.logs),
               ),
             ],
           ),
@@ -1277,15 +1277,15 @@ ipconfig /flushdns | Out-Null
 
   Widget _buildMobileTabBody() {
     switch (_currentTab) {
-      case PrivSuiteTab.home:
+      case AdSinkDnsTab.home:
         return _buildMobileHomeTab();
-      case PrivSuiteTab.logs:
+      case AdSinkDnsTab.logs:
         return _buildMobileLogsTab();
-      case PrivSuiteTab.filters:
+      case AdSinkDnsTab.filters:
         return _buildMobileFiltersTab();
-      case PrivSuiteTab.sync:
+      case AdSinkDnsTab.sync:
         return _buildMobileSyncTab();
-      case PrivSuiteTab.settings:
+      case AdSinkDnsTab.settings:
         return _buildMobileSettingsTab();
     }
   }
@@ -1369,7 +1369,7 @@ ipconfig /flushdns | Out-Null
                   label: 'DNS',
                   dotColor: const Color(0xFF1D4ED8),
                   icon: Icons.dns_rounded,
-                  onTap: () => setState(() => _currentTab = PrivSuiteTab.logs),
+                  onTap: () => setState(() => _currentTab = AdSinkDnsTab.logs),
                 ),
               ),
               Positioned(
@@ -1381,7 +1381,7 @@ ipconfig /flushdns | Out-Null
                   dotColor: const Color(0xFFD97706),
                   icon: Icons.shield_outlined,
                   onTap: () =>
-                      setState(() => _currentTab = PrivSuiteTab.settings),
+                      setState(() => _currentTab = AdSinkDnsTab.settings),
                 ),
               ),
               Positioned(
@@ -1392,7 +1392,7 @@ ipconfig /flushdns | Out-Null
                   label: 'Sync',
                   dotColor: const Color(0xFF7C3AED),
                   icon: Icons.call_made_rounded,
-                  onTap: () => setState(() => _currentTab = PrivSuiteTab.sync),
+                  onTap: () => setState(() => _currentTab = AdSinkDnsTab.sync),
                 ),
               ),
               Positioned(
@@ -1404,7 +1404,7 @@ ipconfig /flushdns | Out-Null
                   dotColor: const Color(0xFF15803D),
                   icon: Icons.layers_outlined,
                   onTap: () =>
-                      setState(() => _currentTab = PrivSuiteTab.filters),
+                      setState(() => _currentTab = AdSinkDnsTab.filters),
                 ),
               ),
             ],
@@ -1422,7 +1422,7 @@ ipconfig /flushdns | Out-Null
                 label: 'Total Queries',
                 barColor: _blueStat,
                 barHeights: const <double>[5, 8, 12, 16, 11, 9, 22],
-                onTap: () => setState(() => _currentTab = PrivSuiteTab.logs),
+                onTap: () => setState(() => _currentTab = AdSinkDnsTab.logs),
               ),
             ),
             const SizedBox(width: 10),
@@ -1435,7 +1435,7 @@ ipconfig /flushdns | Out-Null
                 label: 'Blocked',
                 barColor: _redBlock,
                 barHeights: const <double>[4, 7, 14, 9, 12, 8, 21],
-                onTap: () => setState(() => _currentTab = PrivSuiteTab.logs),
+                onTap: () => setState(() => _currentTab = AdSinkDnsTab.logs),
               ),
             ),
           ],
@@ -1443,7 +1443,7 @@ ipconfig /flushdns | Out-Null
         const SizedBox(height: 10),
         GestureDetector(
           key: const Key('mob_kpi_block_rate_card'),
-          onTap: () => setState(() => _currentTab = PrivSuiteTab.filters),
+          onTap: () => setState(() => _currentTab = AdSinkDnsTab.filters),
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
             decoration: BoxDecoration(
@@ -1549,7 +1549,7 @@ ipconfig /flushdns | Out-Null
                   Color(0xFF7C3AED),
                   Color(0xFFC084FC),
                 ],
-                onTap: () => setState(() => _currentTab = PrivSuiteTab.sync),
+                onTap: () => setState(() => _currentTab = AdSinkDnsTab.sync),
               ),
             ),
           ],
@@ -2888,31 +2888,31 @@ ipconfig /flushdns | Out-Null
         children: <Widget>[
           _buildMobilePillNavItem(
             key: const Key('nav_mob_home'),
-            tab: PrivSuiteTab.home,
+            tab: AdSinkDnsTab.home,
             icon: Icons.home_outlined,
             tooltip: 'Shield Home',
           ),
           _buildMobilePillNavItem(
             key: const Key('nav_mob_logs'),
-            tab: PrivSuiteTab.logs,
+            tab: AdSinkDnsTab.logs,
             icon: Icons.bar_chart_rounded,
             tooltip: 'DNS Query Logs',
           ),
           _buildMobilePillNavItem(
             key: const Key('nav_mob_filters'),
-            tab: PrivSuiteTab.filters,
+            tab: AdSinkDnsTab.filters,
             icon: Icons.layers_outlined,
             tooltip: 'Filter Lists',
           ),
           _buildMobilePillNavItem(
             key: const Key('nav_mob_sync'),
-            tab: PrivSuiteTab.sync,
+            tab: AdSinkDnsTab.sync,
             icon: Icons.qr_code_scanner_rounded,
             tooltip: 'Config Sync',
           ),
           _buildMobilePillNavItem(
             key: const Key('nav_mob_settings'),
-            tab: PrivSuiteTab.settings,
+            tab: AdSinkDnsTab.settings,
             icon: Icons.settings_outlined,
             tooltip: 'Settings',
           ),
@@ -2923,7 +2923,7 @@ ipconfig /flushdns | Out-Null
 
   Widget _buildMobilePillNavItem({
     required Key key,
-    required PrivSuiteTab tab,
+    required AdSinkDnsTab tab,
     required IconData icon,
     required String tooltip,
   }) {
@@ -3011,7 +3011,7 @@ ipconfig /flushdns | Out-Null
                 const SizedBox(width: 8),
                 Flexible(
                   child: Text(
-                    'PrivSuite — Personal DNS Server & Filter Console',
+                    'AdSinkDNS — Personal DNS Server & Filter Console',
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       fontSize: 12,
@@ -3056,35 +3056,35 @@ ipconfig /flushdns | Out-Null
             children: <Widget>[
               _buildDesktopNavButton(
                 key: const Key('nav_pc_dashboard'),
-                tab: PrivSuiteTab.home,
+                tab: AdSinkDnsTab.home,
                 icon: Icons.home_outlined,
                 label: 'DNS Console',
               ),
               const SizedBox(height: 5),
               _buildDesktopNavButton(
                 key: const Key('nav_pc_logs'),
-                tab: PrivSuiteTab.logs,
+                tab: AdSinkDnsTab.logs,
                 icon: Icons.bar_chart_rounded,
                 label: 'Query Logs',
               ),
               const SizedBox(height: 5),
               _buildDesktopNavButton(
                 key: const Key('nav_pc_filters'),
-                tab: PrivSuiteTab.filters,
+                tab: AdSinkDnsTab.filters,
                 icon: Icons.layers_outlined,
                 label: 'Filter Lists',
               ),
               const SizedBox(height: 5),
               _buildDesktopNavButton(
                 key: const Key('nav_pc_sync'),
-                tab: PrivSuiteTab.sync,
+                tab: AdSinkDnsTab.sync,
                 icon: Icons.qr_code_scanner_rounded,
                 label: 'Config Sync',
               ),
               const SizedBox(height: 5),
               _buildDesktopNavButton(
                 key: const Key('nav_pc_settings'),
-                tab: PrivSuiteTab.settings,
+                tab: AdSinkDnsTab.settings,
                 icon: Icons.settings_outlined,
                 label: 'Settings',
               ),
@@ -3144,7 +3144,7 @@ ipconfig /flushdns | Out-Null
 
   Widget _buildDesktopNavButton({
     required Key key,
-    required PrivSuiteTab tab,
+    required AdSinkDnsTab tab,
     required IconData icon,
     required String label,
   }) {
@@ -3318,15 +3318,15 @@ ipconfig /flushdns | Out-Null
 
   Widget _buildDesktopTabBody() {
     switch (_currentTab) {
-      case PrivSuiteTab.home:
+      case AdSinkDnsTab.home:
         return _buildDesktopDashboardTab();
-      case PrivSuiteTab.logs:
+      case AdSinkDnsTab.logs:
         return _buildDesktopLogsTab();
-      case PrivSuiteTab.filters:
+      case AdSinkDnsTab.filters:
         return _buildDesktopFiltersTab();
-      case PrivSuiteTab.sync:
+      case AdSinkDnsTab.sync:
         return _buildDesktopSyncTab();
-      case PrivSuiteTab.settings:
+      case AdSinkDnsTab.settings:
         return _buildDesktopSettingsTab();
     }
   }
@@ -3433,7 +3433,7 @@ ipconfig /flushdns | Out-Null
                                 label: 'Manage Filter Lists',
                                 primary: false,
                                 onTap: () => setState(
-                                  () => _currentTab = PrivSuiteTab.filters,
+                                  () => _currentTab = AdSinkDnsTab.filters,
                                 ),
                               ),
                             ),

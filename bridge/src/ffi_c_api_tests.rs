@@ -13,13 +13,13 @@ pub(super) fn call_ffi_raw(
 ) -> Value {
     let mut out_len: u32 = 0;
     let ptr = unsafe {
-        privsuite_ffi_json_call(action_ptr, action_len, args_ptr, args_len, &mut out_len)
+        adsinkdns_ffi_json_call(action_ptr, action_len, args_ptr, args_len, &mut out_len)
     };
     assert!(!ptr.is_null());
     let buf = unsafe { slice::from_raw_parts(ptr, out_len as usize) };
     let parsed: Value = serde_json::from_slice(buf).expect("invariant: valid JSON envelope");
     unsafe {
-        privsuite_ffi_free_buf(ptr, out_len);
+        adsinkdns_ffi_free_buf(ptr, out_len);
     }
     parsed
 }

@@ -1,4 +1,4 @@
-package com.privsuite.app
+package com.adsinkdns.app
 
 import android.Manifest
 import android.annotation.SuppressLint
@@ -262,7 +262,7 @@ class QrCaptureActivity : Activity() {
     }
 
     private fun startBackgroundThread() {
-        val thread = HandlerThread("PrivSuiteQrCamera").apply { start() }
+        val thread = HandlerThread("AdSinkDNSQrCamera").apply { start() }
         backgroundThread = thread
         backgroundHandler = Handler(thread.looper)
     }

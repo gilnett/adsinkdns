@@ -12,8 +12,8 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use bytes::{BufMut, BytesMut};
-use privsuite_core::dns::filter::DnsFilterEngine;
-use privsuite_core::dns::server::{
+use adsinkdns_core::dns::filter::DnsFilterEngine;
+use adsinkdns_core::dns::server::{
     DnsProxyConfig, DnsProxyServer, DnsQueryLog, DnsServerMetrics, DNS_TYPE_HTTPS,
     FIREFOX_DOH_CANARY_DOMAIN,
 };
@@ -194,7 +194,7 @@ struct TestDnsHarness {
     log_rx: mpsc::Receiver<DnsQueryLog>,
     metrics: Arc<DnsServerMetrics>,
     shutdown_tx: Option<watch::Sender<bool>>,
-    server_handle: Option<JoinHandle<privsuite_core::Result<()>>>,
+    server_handle: Option<JoinHandle<adsinkdns_core::Result<()>>>,
     upstream: Option<MockUpstreamUdp>,
 }
 

@@ -1,10 +1,10 @@
 [package]
-name = "privsuite-core"
+name = "adsinkdns-core"
 version = "0.2.1"
 edition = "2021"
 authors = ["gilnett"]
 license = "GPL-3.0-only"
-repository = "https://codeberg.org/gilnett/privsuite"
+repository = "https://codeberg.org/gilnett/adsinkdns"
 publish = false
 description = "High-performance privacy-first local P2P networking, pairing, and filtering engine"
 

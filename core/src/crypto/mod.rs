@@ -10,10 +10,10 @@ use crate::error::{Error, Result};
 pub const KEY_SIZE: usize = 32;
 pub const NONCE_SIZE: usize = 12;
 
-const EPHEMERAL_SIG_DOMAIN: &[u8] = b"privsuite-x25519-ephemeral-v1";
-const ECDH_SESSION_KEY_CTX: &str = "privsuite v1 x25519 session key";
-const ECDH_I2R_KEY_CTX: &str = "privsuite v1 initiator-to-responder";
-const ECDH_R2I_KEY_CTX: &str = "privsuite v1 responder-to-initiator";
+const EPHEMERAL_SIG_DOMAIN: &[u8] = b"adsinkdns-x25519-ephemeral-v1";
+const ECDH_SESSION_KEY_CTX: &str = "adsinkdns v1 x25519 session key";
+const ECDH_I2R_KEY_CTX: &str = "adsinkdns v1 initiator-to-responder";
+const ECDH_R2I_KEY_CTX: &str = "adsinkdns v1 responder-to-initiator";
 
 pub(crate) fn encode_hex(bytes: &[u8]) -> String {
     use std::fmt::Write;
@@ -380,7 +380,7 @@ mod tests {
     fn test_ut_crypto_04_reject_wrong_public_key_signature() {
         let identity_a = IdentityKeyPair::generate();
         let identity_b = IdentityKeyPair::generate();
-        let message = b"privsuite peer authorization payload";
+        let message = b"adsinkdns peer authorization payload";
         let signature = identity_a.sign(message);
 
         let err = IdentityKeyPair::verify(&identity_b.public_key_bytes(), message, &signature)
@@ -464,7 +464,7 @@ mod tests {
         let id_b = IdentityKeyPair::generate();
         let eph_a = EphemeralKeyPair::generate();
         let eph_b = EphemeralKeyPair::generate();
-        let context = b"privsuite-session-v1";
+        let context = b"adsinkdns-session-v1";
         let salt = b"ephemeral-salt-01";
 
         let signed_a = eph_a.sign_public(&id_a, context);
