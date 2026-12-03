@@ -30,7 +30,29 @@ Future<void> main() async {
       }
     }
     final dataDir = '$baseDir${Platform.pathSeparator}adsinkdns_runtime';
-    Directory(dataDir).createSync(recursive: true);
+    final targetDir = Directory(dataDir);
+    targetDir.createSync(recursive: true);
+    final legacyDir = Directory(
+      '${Directory.systemTemp.path}${Platform.pathSeparator}adsinkdns_runtime',
+    );
+    if (legacyDir.path != targetDir.path &&
+        legacyDir.existsSync() &&
+        !File('$dataDir${Platform.pathSeparator}v02_config.json').existsSync()) {
+      try {
+        for (final entity in legacyDir.listSync(recursive: false)) {
+          if (entity is File) {
+            final fileName =
+                entity.uri.pathSegments.isNotEmpty ? entity.uri.pathSegments.last : '';
+            if (fileName.isNotEmpty) {
+              final dest = File('$dataDir${Platform.pathSeparator}$fileName');
+              if (!dest.existsSync()) {
+                entity.copySync(dest.path);
+              }
+            }
+          }
+        }
+      } catch (_) {}
+    }
     engine = await AdSinkDnsEngine.init(
       dataDir: dataDir,
       deviceName: 'AdSinkDNS-Local',
@@ -145,8 +167,7 @@ class _AdSinkDnsAppState extends State<AdSinkDnsApp> {
   final TextEditingController _dnsLookupController =
       TextEditingController(text: 'doubleclick.net');
   final TextEditingController _syncCodeController = TextEditingController();
-  final TextEditingController _deviceNameController =
-      TextEditingController(text: 'AdSinkDNS');
+  final TextEditingController _deviceNameController = TextEditingController();
 
   int _sampleBlockedIdx = 0;
   static const List<String> _sampleBlockedDomains = <String>[
@@ -558,7 +579,11 @@ ipconfig /flushdns | Out-Null
   void _applyExportDto(ConfigSyncExportDto exported) {
     if (exported.syncCode.isNotEmpty) {
       _syncCodePs1 = exported.syncCode;
-      _syncCodeController.text = exported.syncCode;
+      if (!_isUserRole) {
+        _syncCodeController.text = exported.syncCode;
+      } else if (_syncCodeController.text == _syncCodePs1) {
+        _syncCodeController.clear();
+      }
     }
     _qrMatrixWidth = exported.qrMatrixWidth;
     _qrMatrixModules = exported.qrMatrixModules;
@@ -3333,7 +3358,9 @@ ipconfig /flushdns | Out-Null
                         ),
                       ),
                       Text(
-                        'Copy or paste a signed PS1 sync code without Wi-Fi',
+                        _isUserRole
+                            ? 'Paste a signed Admin sync code without Wi-Fi'
+                            : 'Copy or paste a signed PS1 sync code without Wi-Fi',
                         style: TextStyle(fontSize: 11, color: _textSub),
                       ),
                     ],
@@ -3458,7 +3485,7 @@ ipconfig /flushdns | Out-Null
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
           Text(
-            'Offline Sync Code (Zero Network)',
+            _isUserRole ? 'Paste Admin Sync Code' : 'Offline Sync Code (Zero Network)',
             style: TextStyle(
               fontSize: 13.5,
               fontWeight: FontWeight.w600,
@@ -3467,55 +3494,58 @@ ipconfig /flushdns | Out-Null
           ),
           const SizedBox(height: 4),
           Text(
-            'Compact BLAKE3-authenticated sync code for filter lists and options',
+            _isUserRole
+                ? 'Paste the signed code or link provided by your Admin'
+                : 'Compact BLAKE3-authenticated sync code for filter lists and options',
             style: TextStyle(fontSize: 11.5, color: _textSub),
           ),
           const SizedBox(height: 8),
-          Container(
-            margin: const EdgeInsets.only(bottom: 8),
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-            decoration: BoxDecoration(
-              color: const Color(0xFF101418),
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: _borderSubtle),
-            ),
-            child: Row(
-              children: <Widget>[
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Text(
-                        'Include Security & Theme Settings',
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w600,
-                          color: _textMain,
+          if (!_isUserRole)
+            Container(
+              margin: const EdgeInsets.only(bottom: 8),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: const Color(0xFF101418),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: _borderSubtle),
+              ),
+              child: Row(
+                children: <Widget>[
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(
+                          'Include Security & Theme Settings',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            color: _textMain,
+                          ),
                         ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        _syncIncludeSettings
-                            ? 'Syncs Theme, Kill-Switch, Screen-Off & SafeSearch'
-                            : 'Syncs Filter Lists only (device settings preserved)',
-                        style: TextStyle(fontSize: 11, color: _textSub),
-                      ),
-                    ],
+                        const SizedBox(height: 2),
+                        Text(
+                          _syncIncludeSettings
+                              ? 'Syncs Theme, Kill-Switch, Screen-Off & SafeSearch'
+                              : 'Syncs Filter Lists only (device settings preserved)',
+                          style: TextStyle(fontSize: 11, color: _textSub),
+                        ),
+                      ],
+                    ),
                   ),
-                ),
-                _buildPillToggle(
-                  key: const Key('sync_include_settings_toggle'),
-                  value: _syncIncludeSettings,
-                  onChanged: (val) {
-                    setState(() {
-                      _syncIncludeSettings = val;
-                      _rebuildLocalSyncCode();
-                    });
-                  },
-                ),
-              ],
+                  _buildPillToggle(
+                    key: const Key('sync_include_settings_toggle'),
+                    value: _syncIncludeSettings,
+                    onChanged: (val) {
+                      setState(() {
+                        _syncIncludeSettings = val;
+                        _rebuildLocalSyncCode();
+                      });
+                    },
+                  ),
+                ],
+              ),
             ),
-          ),
           LayoutBuilder(
             builder: (BuildContext context, BoxConstraints constraints) {
               final copyBtn = _buildActionButton(
@@ -3531,8 +3561,8 @@ ipconfig /flushdns | Out-Null
               );
               final pasteBtn = _buildActionButton(
                 key: const Key('paste_sync_code_btn'),
-                label: 'Paste',
-                primary: false,
+                label: _isUserRole ? 'Connect' : 'Paste',
+                primary: _isUserRole,
                 onTap: () =>
                     _inspectAndStageSyncCode(_syncCodeController.text),
               );
@@ -3541,6 +3571,16 @@ ipconfig /flushdns | Out-Null
                 controller: _syncCodeController,
                 hintText: 'PS1:...',
               );
+
+              if (_isUserRole) {
+                return Row(
+                  children: <Widget>[
+                    Expanded(child: syncField),
+                    const SizedBox(width: 6),
+                    pasteBtn,
+                  ],
+                );
+              }
 
               if (constraints.maxWidth < 220) {
                 return Column(

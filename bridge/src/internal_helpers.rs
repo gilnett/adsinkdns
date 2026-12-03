@@ -3324,6 +3324,15 @@ pub fn config_sync_apply_inner(
             .store(payload.safe_search(), Ordering::Relaxed);
     }
 
+    *inner
+        .last_sync_at_unix
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = Some(now);
+    *inner
+        .last_sync_peer_name
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = Some(payload.dev_name.clone());
+
     inner.persist_dns_rules()?;
     inner.persist_firewall_rules()?;
     inner.persist_settings()?;
@@ -3418,6 +3427,29 @@ async fn handle_incoming_lan_sync(
     let inspect_res = config_sync_inspect_inner(inner, payload.clone());
     match inspect_res {
         Ok(inspected) => {
+            let local_role = inner
+                .device_role
+                .read()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone();
+            if local_role.eq_ignore_ascii_case("user") {
+                let approved_admin = inner
+                    .last_sync_peer_name
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .clone();
+                let is_authorized = approved_admin
+                    .as_deref()
+                    .map(|name| !name.is_empty() && name == inspected.dev_name)
+                    .unwrap_or(false);
+                if !is_authorized {
+                    let msg = "ERR:Unauthorized Admin — scan Admin QR code first\n";
+                    let _ = stream.write_all(msg.as_bytes()).await;
+                    return Err(BridgeError::Crypto(
+                        "Unauthorized Admin — scan Admin QR code first".to_string(),
+                    ));
+                }
+            }
             if let Err(err) = config_sync_apply_inner(inner, payload, "replace".to_string()) {
                 let msg = format!("ERR:{err}\n");
                 let _ = stream.write_all(msg.as_bytes()).await;
