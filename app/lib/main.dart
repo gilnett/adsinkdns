@@ -504,8 +504,9 @@ ipconfig /flushdns | Out-Null
     _appVersion = dash.appVersion.isNotEmpty ? dash.appVersion : _appVersion;
     if (dash.deviceName.isNotEmpty) {
       _deviceName = dash.deviceName;
-      if (_deviceNameController.text.isEmpty ||
-          _deviceNameController.text == 'AdSinkDNS') {
+      final isDefaultPlaceholder =
+          _deviceName == 'AdSinkDNS' || _deviceName == 'AdSinkDNS-Local';
+      if (!isDefaultPlaceholder && _deviceNameController.text.isEmpty) {
         _deviceNameController.text = _deviceName;
       }
     }
@@ -1460,7 +1461,7 @@ ipconfig /flushdns | Out-Null
                     controller: _deviceNameController,
                     style: TextStyle(fontSize: 13, color: _textMain),
                     decoration: InputDecoration(
-                      hintText: 'e.g. Gilles-PC or Leo-Phone',
+                      hintText: 'Enter name',
                       hintStyle: TextStyle(fontSize: 12, color: _textSub),
                       filled: true,
                       fillColor: _bgInput,
