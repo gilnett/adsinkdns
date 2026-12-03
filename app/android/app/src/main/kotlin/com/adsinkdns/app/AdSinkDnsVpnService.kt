@@ -40,7 +40,9 @@ class AdSinkDnsVpnService : VpnService() {
     companion object {
         const val ACTION_START = "com.adsinkdns.app.VPN_START"
         const val ACTION_STOP = "com.adsinkdns.app.VPN_STOP"
+        const val ACTION_SET_NOTIFICATIONS = "com.adsinkdns.app.SET_NOTIFICATIONS"
         const val EXTRA_DNS_PORT = "dns_port"
+        const val EXTRA_NOTIFICATIONS_ENABLED = "notifications_enabled"
 
         private const val NOTIFICATION_ID = 41001
         private const val NOTIFICATION_CHANNEL_ID = "adsinkdns_local_dns_vpn"
@@ -101,16 +103,25 @@ class AdSinkDnsVpnService : VpnService() {
     @Volatile
     private var activeDnsPort: Int = DnsVpnPacketCodec.DEFAULT_LOCAL_DNS_PORT
 
+    @Volatile
+    private var notificationsEnabled: Boolean = true
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action
         if (action == ACTION_STOP) {
             stopVpn()
             return START_NOT_STICKY
         }
+        if (action == ACTION_SET_NOTIFICATIONS) {
+            notificationsEnabled = intent.getBooleanExtra(EXTRA_NOTIFICATIONS_ENABLED, true)
+            if (isRunning.get()) {
+                startForegroundWithNotification()
+            }
+            return START_STICKY
+        }
 
-        if (intent == null && !isRunning.get()) {
-            stopSelf()
-            return START_NOT_STICKY
+        if (intent != null && intent.hasExtra(EXTRA_NOTIFICATIONS_ENABLED)) {
+            notificationsEnabled = intent.getBooleanExtra(EXTRA_NOTIFICATIONS_ENABLED, true)
         }
 
         startForegroundWithNotification()
@@ -126,11 +137,15 @@ class AdSinkDnsVpnService : VpnService() {
         }
 
         if (isRunning.get() && tunInterface != null && activeDnsPort == validPort) {
-            return START_NOT_STICKY
+            return START_STICKY
         }
 
         startTunnel(validPort)
-        return START_NOT_STICKY
+        return START_STICKY
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // Keep the isolated :vpn service alive when the UI task is swiped away or autocleaned.
     }
 
     override fun onRevoke() {
@@ -163,8 +178,10 @@ class AdSinkDnsVpnService : VpnService() {
                 "AdSinkDNS Local DNS",
                 NotificationManager.IMPORTANCE_LOW,
             ).apply {
-                description = "Active local DNS filtering tunnel"
+                description = "Silent VPN and DNS blocker status"
                 setShowBadge(false)
+                enableVibration(false)
+                setSound(null, null)
             }
             val manager = getSystemService(NotificationManager::class.java)
             manager?.createNotificationChannel(channel)
@@ -187,12 +204,19 @@ class AdSinkDnsVpnService : VpnService() {
             Notification.Builder(this)
         }
 
+        val statusText = if (notificationsEnabled) {
+            "VPN & DNS Blocker: Active"
+        } else {
+            "VPN & DNS Blocker: Silent"
+        }
+
         return builder
-            .setContentTitle("AdSinkDNS DNS Shield Active")
-            .setContentText("Routing device DNS locally via loopback proxy")
+            .setContentTitle("AdSinkDNS")
+            .setContentText(statusText)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentIntent(pendingIntent)
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
             .build()
     }
 

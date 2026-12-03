@@ -65,6 +65,8 @@ class _AdSinkDnsAppState extends State<AdSinkDnsApp> {
       MethodChannel('com.adsinkdns.app/vpn');
   static const MethodChannel _qrCameraChannel =
       MethodChannel('com.adsinkdns.app/qr_camera');
+  static const MethodChannel _trayChannel =
+      MethodChannel('com.adsinkdns.app/tray');
 
   AdSinkDnsTab _currentTab = AdSinkDnsTab.home;
   LogFilterMode _logFilter = LogFilterMode.all;
@@ -74,6 +76,15 @@ class _AdSinkDnsAppState extends State<AdSinkDnsApp> {
   ThemeModePreference _theme = ThemeModePreference.dark;
   bool _shieldActive = true;
   bool _lanSyncEnabled = false;
+  bool _autoSyncEnabled = false;
+  bool _openInBackground = false;
+  bool _androidNotificationsEnabled = true;
+  int? _lastSyncAtUnix;
+  String? _lastSyncPeerId;
+  String? _lastSyncPeerName;
+  bool _needsSync = false;
+  List<LanPeerDto> _lanPeers = const <LanPeerDto>[];
+  bool _isSendingLanSync = false;
   bool _killSwitchArmed = true;
   bool _screenOffCutoff = true;
   bool _safeSearchEnabled = true;
@@ -435,7 +446,20 @@ ipconfig /flushdns | Out-Null
       _uptimeSecs = dash.uptimeSecs;
     }
     _lanSyncEnabled = dash.lanSyncEnabled;
+    _autoSyncEnabled = dash.autoSyncEnabled;
+    _openInBackground = dash.openInBackground;
+    _androidNotificationsEnabled = dash.androidNotificationsEnabled;
+    _lastSyncAtUnix = dash.lastSyncAtUnix;
+    _lastSyncPeerId = dash.lastSyncPeerId;
+    _lastSyncPeerName = dash.lastSyncPeerName;
+    _needsSync = dash.needsSync;
     _safeSearchEnabled = dash.safesearchEnabled;
+    if (Platform.isWindows) {
+      _trayChannel.invokeMethod<void>(
+        'setOpenInBackground',
+        <String, Object?>{'enabled': _openInBackground},
+      ).ignore();
+    }
     _killSwitchArmed = dash.killSwitchArmed;
     _screenOffCutoff = dash.screenOffCutoff;
     _theme = dash.theme;
@@ -824,8 +848,222 @@ ipconfig /flushdns | Out-Null
           _applyDashboardDto(dash);
           _applyExportDto(exported);
         });
+        if (next) {
+          await _refreshLanPeers();
+        } else if (mounted) {
+          setState(() => _lanPeers = const <LanPeerDto>[]);
+        }
       } catch (_) {}
     }
+  }
+
+  Future<void> _refreshLanPeers() async {
+    final eng = widget.engine;
+    if (eng == null || !_lanSyncEnabled) return;
+    try {
+      final peers = await eng.listLanPeers();
+      if (!mounted) return;
+      setState(() {
+        _lanPeers = peers;
+      });
+      if (_autoSyncEnabled && _needsSync && peers.isNotEmpty) {
+        await _triggerAutoSyncIfNeeded();
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _triggerAutoSyncIfNeeded() async {
+    final eng = widget.engine;
+    if (eng == null || !_autoSyncEnabled || !_lanSyncEnabled) return;
+    try {
+      final res = await eng.syncIfNeeded();
+      if (res != null && mounted) {
+        final dash = await eng.getDashboardState();
+        if (!mounted) return;
+        setState(() => _applyDashboardDto(dash));
+        _showStatusBanner(res.message);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _sendToActiveLanPeer([LanPeerDto? specificPeer]) async {
+    if (!_lanSyncEnabled) {
+      _showStatusBanner('Enable Local Wi-Fi Sync first.');
+      return;
+    }
+    final eng = widget.engine;
+    if (eng == null) {
+      _showStatusBanner('Engine is not initialized.');
+      return;
+    }
+    await _refreshLanPeers();
+    final target = specificPeer ?? (_lanPeers.isNotEmpty ? _lanPeers.first : null);
+    if (target == null) {
+      _showStatusBanner(
+        'No AdSinkDNS device detected on this Wi-Fi network. Enable Local Wi-Fi Sync on the other device and tap Scan Wi-Fi.',
+      );
+      return;
+    }
+    setState(() => _isSendingLanSync = true);
+    try {
+      final res = await eng.sendConfigToLanPeer(
+        peerIp: target.ip,
+        peerPort: target.port,
+        peerName: target.devName,
+        peerId: target.devId,
+      );
+      final dash = await eng.getDashboardState();
+      if (!mounted) return;
+      setState(() {
+        _applyDashboardDto(dash);
+      });
+      _showStatusBanner(res.message);
+    } catch (e) {
+      if (!mounted) return;
+      _showStatusBanner('Sync failed: $e');
+    } finally {
+      if (mounted) {
+        setState(() => _isSendingLanSync = false);
+      }
+    }
+  }
+
+  Future<void> _toggleAutoSync() async {
+    final next = !_autoSyncEnabled;
+    setState(() => _autoSyncEnabled = next);
+    final eng = widget.engine;
+    if (eng != null) {
+      try {
+        final dash = await eng.setAutoSyncEnabled(enabled: next);
+        if (!mounted) return;
+        setState(() => _applyDashboardDto(dash));
+        if (next) {
+          await _triggerAutoSyncIfNeeded();
+        }
+      } catch (_) {}
+    }
+  }
+
+  Future<void> _toggleOpenInBackground() async {
+    final next = !_openInBackground;
+    setState(() => _openInBackground = next);
+    if (Platform.isWindows) {
+      try {
+        await _trayChannel.invokeMethod<void>(
+          'setOpenInBackground',
+          <String, Object?>{'enabled': next},
+        );
+      } catch (_) {}
+    }
+    final eng = widget.engine;
+    if (eng != null) {
+      try {
+        final dash = await eng.setOpenInBackground(enabled: next);
+        if (!mounted) return;
+        setState(() => _applyDashboardDto(dash));
+      } catch (_) {}
+    }
+  }
+
+  Future<void> _toggleAndroidNotifications() async {
+    final next = !_androidNotificationsEnabled;
+    if (next && Platform.isAndroid) {
+      try {
+        final granted = await _vpnChannel.invokeMethod<bool>(
+          'requestNotificationPermission',
+        );
+        if (granted == false) {
+          _showStatusBanner('Notification permission denied by Android.');
+          return;
+        }
+      } catch (_) {}
+    }
+    setState(() => _androidNotificationsEnabled = next);
+    if (Platform.isAndroid) {
+      try {
+        await _vpnChannel.invokeMethod<void>(
+          'setNotificationsEnabled',
+          <String, Object?>{'enabled': next},
+        );
+      } catch (_) {}
+    }
+    final eng = widget.engine;
+    if (eng != null) {
+      try {
+        final dash = await eng.setAndroidNotificationsEnabled(enabled: next);
+        if (!mounted) return;
+        setState(() => _applyDashboardDto(dash));
+      } catch (_) {}
+    }
+  }
+
+  String _formatLastSyncDate(int? unixSecs) {
+    if (unixSecs == null || unixSecs <= 0) return 'Never';
+    final dt = DateTime.fromMillisecondsSinceEpoch(unixSecs * 1000).toLocal();
+    String two(int v) => v.toString().padLeft(2, '0');
+    return '${dt.year}-${two(dt.month)}-${two(dt.day)} ${two(dt.hour)}:${two(dt.minute)}';
+  }
+
+  Widget _buildSyncStatusMetadataCard() {
+    final peerLabel = (_lastSyncPeerName != null && _lastSyncPeerName!.isNotEmpty)
+        ? (_lastSyncPeerId != null && _lastSyncPeerId!.isNotEmpty
+            ? '$_lastSyncPeerName (${_lastSyncPeerId!.substring(0, _lastSyncPeerId!.length > 8 ? 8 : _lastSyncPeerId!.length)})'
+            : _lastSyncPeerName!)
+        : 'None';
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: _bgCard,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: _borderSubtle),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          _buildDiagRow('Last Sync', _formatLastSyncDate(_lastSyncAtUnix), _textMain),
+          const SizedBox(height: 6),
+          _buildDiagRow('Synced Device', peerLabel, _textMain),
+          const SizedBox(height: 6),
+          _buildDiagRow(
+            'Sync Status',
+            _needsSync ? 'Changes pending sync' : 'Up to date',
+            _needsSync ? const Color(0xFFE3B341) : _greenMain,
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      'Auto-Sync (On Change)',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: _textMain,
+                      ),
+                    ),
+                    Text(
+                      'Syncs automatically only when rules or lists change on Wi-Fi',
+                      style: TextStyle(fontSize: 11, color: _textSub),
+                    ),
+                  ],
+                ),
+              ),
+              Switch(
+                key: const Key('auto_sync_switch'),
+                value: _autoSyncEnabled,
+                onChanged: (_) => _toggleAutoSync(),
+                activeThumbColor: _greenMain,
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
   }
 
   void _rebuildLocalSyncCode() {
@@ -2268,7 +2506,7 @@ ipconfig /flushdns | Out-Null
                     SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        'Local Wi-Fi Sync Active (Deco LAN)',
+                        'Local Wi-Fi Sync Active (Port 15354)',
                         style: TextStyle(
                           fontSize: 12,
                           fontWeight: FontWeight.w700,
@@ -2280,7 +2518,9 @@ ipconfig /flushdns | Out-Null
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  'Connected to Deco network. Ensure PC has Local Wi-Fi Sync enabled to push or pull.',
+                  _lanPeers.isEmpty
+                      ? 'No AdSinkDNS device found on this Wi-Fi network yet. Tap Scan Wi-Fi.'
+                      : 'Detected ${_lanPeers.length} device(s): ${_lanPeers.map((p) => '${p.devName} (${p.ip})').join(', ')}',
                   style: TextStyle(fontSize: 11, color: _textSub),
                 ),
                 const SizedBox(height: 8),
@@ -2289,21 +2529,18 @@ ipconfig /flushdns | Out-Null
                     Expanded(
                       child: _buildActionButton(
                         key: const Key('lan_send_to_pc_btn'),
-                        label: 'Send to PC',
+                        label: _isSendingLanSync ? 'Sending...' : 'Send to PC',
                         primary: true,
-                        onTap: () => _showStatusBanner(
-                          'Sent signed configuration to PC over local Deco LAN',
-                        ),
+                        onTap: _isSendingLanSync ? () {} : _sendToActiveLanPeer,
                       ),
                     ),
                     const SizedBox(width: 8),
                     Expanded(
                       child: _buildActionButton(
-                        key: const Key('lan_pull_from_pc_btn'),
-                        label: 'Pull from PC',
+                        key: const Key('lan_scan_wifi_btn'),
+                        label: 'Scan Wi-Fi',
                         primary: false,
-                        onTap: () =>
-                            _inspectAndStageSyncCode(_syncCodeController.text),
+                        onTap: _refreshLanPeers,
                       ),
                     ),
                   ],
@@ -2311,6 +2548,7 @@ ipconfig /flushdns | Out-Null
               ],
             ),
           ),
+        _buildSyncStatusMetadataCard(),
         Container(
           margin: const EdgeInsets.only(bottom: 10),
           padding: const EdgeInsets.all(14),
@@ -2741,6 +2979,22 @@ ipconfig /flushdns | Out-Null
           value: _safeSearchEnabled,
           onChanged: (_) => _toggleSafeSearch(),
         ),
+        if (Platform.isAndroid)
+          _buildSettingToggleCard(
+            toggleKey: const Key('setting_android_notifications_toggle'),
+            title: 'VPN & DNS Status Notification',
+            subtitle: 'Silent notification showing VPN & DNS Blocker status',
+            value: _androidNotificationsEnabled,
+            onChanged: (_) => _toggleAndroidNotifications(),
+          ),
+        if (Platform.isWindows)
+          _buildSettingToggleCard(
+            toggleKey: const Key('setting_open_in_background_toggle'),
+            title: 'Open in Background (System Tray)',
+            subtitle: 'Keep DNS server alive in Windows tray when closing window',
+            value: _openInBackground,
+            onChanged: (_) => _toggleOpenInBackground(),
+          ),
         const SizedBox(height: 8),
         _buildDiagnosticsPanel(),
       ],
@@ -4019,11 +4273,13 @@ ipconfig /flushdns | Out-Null
                                   ],
                                 ),
                                 const SizedBox(height: 4),
-                                const Text(
-                                  'Listening for paired devices on your Deco LAN. Ready to receive or push configs.',
+                                Text(
+                                  _lanPeers.isEmpty
+                                      ? 'No AdSinkDNS device found on this Wi-Fi network yet. Click Scan Wi-Fi.'
+                                      : 'Detected ${_lanPeers.length} device(s): ${_lanPeers.map((p) => '${p.devName} (${p.ip})').join(', ')}',
                                   style: TextStyle(
                                     fontSize: 11,
-                                    color: Color(0xFFD1D5DB),
+                                    color: _textSub,
                                   ),
                                 ),
                                 const SizedBox(height: 10),
@@ -4032,24 +4288,22 @@ ipconfig /flushdns | Out-Null
                                     Expanded(
                                       child: _buildActionButton(
                                         key: const Key('pc_send_to_phone_btn'),
-                                        label: 'Send to Phone',
+                                        label: _isSendingLanSync
+                                            ? 'Sending...'
+                                            : 'Send to Phone',
                                         primary: true,
-                                        onTap: () => _showStatusBanner(
-                                          'Sent signed configuration to Android-Phone (192.168.1.18)',
-                                        ),
+                                        onTap: _isSendingLanSync
+                                            ? () {}
+                                            : _sendToActiveLanPeer,
                                       ),
                                     ),
                                     const SizedBox(width: 8),
                                     Expanded(
                                       child: _buildActionButton(
-                                        key: const Key(
-                                          'pc_pull_from_phone_btn',
-                                        ),
-                                        label: 'Pull from Phone',
+                                        key: const Key('pc_scan_wifi_btn'),
+                                        label: 'Scan Wi-Fi',
                                         primary: false,
-                                        onTap: () => _inspectAndStageSyncCode(
-                                          _syncCodeController.text,
-                                        ),
+                                        onTap: _refreshLanPeers,
                                       ),
                                     ),
                                   ],
@@ -4058,7 +4312,9 @@ ipconfig /flushdns | Out-Null
                             ),
                           ),
                         ],
-                        const SizedBox(height: 14),
+                        const SizedBox(height: 10),
+                        _buildSyncStatusMetadataCard(),
+                        const SizedBox(height: 10),
                         _buildOfflineSyncCodeCard(),
                         if (_inspectedSyncPayload != null)
                           _buildSyncPreviewMergeReplaceCard(),
@@ -4293,6 +4549,26 @@ ipconfig /flushdns | Out-Null
                         value: _safeSearchEnabled,
                         onChanged: (_) => _toggleSafeSearch(),
                       ),
+                      if (Platform.isWindows)
+                        _buildSettingToggleCard(
+                          toggleKey:
+                              const Key('setting_open_in_background_toggle'),
+                          title: 'Open in Background (System Tray)',
+                          subtitle:
+                              'Keep DNS server alive in Windows tray when closing window',
+                          value: _openInBackground,
+                          onChanged: (_) => _toggleOpenInBackground(),
+                        ),
+                      if (Platform.isAndroid)
+                        _buildSettingToggleCard(
+                          toggleKey:
+                              const Key('setting_android_notifications_toggle'),
+                          title: 'VPN & DNS Status Notification',
+                          subtitle:
+                              'Silent notification showing VPN & DNS Blocker status',
+                          value: _androidNotificationsEnabled,
+                          onChanged: (_) => _toggleAndroidNotifications(),
+                        ),
                     ],
                   ),
                 ),
@@ -4469,19 +4745,19 @@ ipconfig /flushdns | Out-Null
     required VoidCallback onTap,
   }) {
     final bgColor = danger
-        ? _redBlock.withValues(alpha: 0.14)
+        ? (_isDark ? const Color(0xFF2B1619) : const Color(0xFFFEE2E2))
         : primary
-            ? _greenMain.withValues(alpha: 0.16)
-            : (_isDark ? const Color(0xFF1C2026) : const Color(0xFFE2E8F0));
+            ? _greenMain
+            : (_isDark ? const Color(0xFF1E242B) : const Color(0xFFE5E7EB));
     final borderColor = danger
-        ? _redBlock.withValues(alpha: 0.5)
+        ? _redBlock.withValues(alpha: 0.28)
         : primary
             ? _greenMain
-            : _borderSubtle;
+            : (_isDark ? const Color(0xFF2E3640) : const Color(0xFFCBD5E1));
     final textColor = danger
-        ? _redBlock
+        ? (_isDark ? const Color(0xFFF87171) : const Color(0xFFDC2626))
         : primary
-            ? _greenMain
+            ? const Color(0xFF0A0F0D)
             : _textMain;
 
     return GestureDetector(
@@ -4489,11 +4765,11 @@ ipconfig /flushdns | Out-Null
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 7),
+        padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 8),
         decoration: BoxDecoration(
           color: bgColor,
-          borderRadius: BorderRadius.circular(6),
-          border: Border.all(color: borderColor),
+          borderRadius: BorderRadius.circular(7),
+          border: Border.all(color: borderColor, width: 1),
         ),
         child: Text(
           label,

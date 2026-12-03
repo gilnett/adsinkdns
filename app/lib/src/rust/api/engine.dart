@@ -840,4 +840,81 @@ class AdSinkDnsEngine {
     ) as Map<String, dynamic>;
     return DashboardStateDto.fromJson(res);
   }
+
+  Future<List<LanPeerDto>> listLanPeers() async {
+    final res = RustLib.instance.callJson(
+      'list_lan_peers',
+      <String, Object?>{'engine_id': _engineId},
+    );
+    if (res is! List) return const <LanPeerDto>[];
+    return res
+        .whereType<Map<String, dynamic>>()
+        .map(LanPeerDto.fromJson)
+        .toList();
+  }
+
+  Future<LanSyncResultDto> sendConfigToLanPeer({
+    required String peerIp,
+    required int peerPort,
+    required String peerName,
+    required String peerId,
+  }) async {
+    final res = RustLib.instance.callJson(
+      'send_config_to_lan_peer',
+      <String, Object?>{
+        'engine_id': _engineId,
+        'peer_ip': peerIp,
+        'peer_port': peerPort,
+        'peer_name': peerName,
+        'peer_id': peerId,
+      },
+    ) as Map<String, dynamic>;
+    return LanSyncResultDto.fromJson(res);
+  }
+
+  Future<LanSyncResultDto?> syncIfNeeded() async {
+    final res = RustLib.instance.callJson(
+      'sync_if_needed',
+      <String, Object?>{'engine_id': _engineId},
+    );
+    if (res is Map<String, dynamic>) {
+      return LanSyncResultDto.fromJson(res);
+    }
+    return null;
+  }
+
+  Future<DashboardStateDto> setAutoSyncEnabled({required bool enabled}) async {
+    final res = RustLib.instance.callJson(
+      'set_auto_sync_enabled',
+      <String, Object?>{
+        'engine_id': _engineId,
+        'enabled': enabled,
+      },
+    ) as Map<String, dynamic>;
+    return DashboardStateDto.fromJson(res);
+  }
+
+  Future<DashboardStateDto> setOpenInBackground({required bool enabled}) async {
+    final res = RustLib.instance.callJson(
+      'set_open_in_background',
+      <String, Object?>{
+        'engine_id': _engineId,
+        'enabled': enabled,
+      },
+    ) as Map<String, dynamic>;
+    return DashboardStateDto.fromJson(res);
+  }
+
+  Future<DashboardStateDto> setAndroidNotificationsEnabled({
+    required bool enabled,
+  }) async {
+    final res = RustLib.instance.callJson(
+      'set_android_notifications_enabled',
+      <String, Object?>{
+        'engine_id': _engineId,
+        'enabled': enabled,
+      },
+    ) as Map<String, dynamic>;
+    return DashboardStateDto.fromJson(res);
+  }
 }

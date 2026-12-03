@@ -740,6 +740,57 @@ fn dispatch_ffi_action(action: &str, args: Value) -> Result<Value, BridgeError> 
             let state = rt.block_on(engine.config_sync_apply(raw_payload, mode))?;
             ok_json(state)
         }
+        "list_lan_peers" => {
+            let engine = get_engine(req_u64(&args, "engine_id")?)?;
+            let peers = rt.block_on(engine.list_lan_peers())?;
+            ok_json(peers)
+        }
+        "send_config_to_lan_peer" => {
+            let engine = get_engine(req_u64(&args, "engine_id")?)?;
+            let peer_ip = req_str(&args, "peer_ip")?;
+            let peer_port = args
+                .get("peer_port")
+                .and_then(Value::as_u64)
+                .and_then(|v| u16::try_from(v).ok())
+                .unwrap_or(15354);
+            let peer_name = args
+                .get("peer_name")
+                .and_then(Value::as_str)
+                .unwrap_or("LAN-Peer")
+                .to_owned();
+            let peer_id = args
+                .get("peer_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            let res = rt.block_on(
+                engine.send_config_to_lan_peer(peer_ip, peer_port, peer_name, peer_id),
+            )?;
+            ok_json(res)
+        }
+        "sync_if_needed" => {
+            let engine = get_engine(req_u64(&args, "engine_id")?)?;
+            let res = rt.block_on(engine.sync_if_needed())?;
+            ok_json(res)
+        }
+        "set_auto_sync_enabled" => {
+            let engine = get_engine(req_u64(&args, "engine_id")?)?;
+            let enabled = req_bool(&args, "enabled")?;
+            let state = rt.block_on(engine.set_auto_sync_enabled(enabled))?;
+            ok_json(state)
+        }
+        "set_open_in_background" => {
+            let engine = get_engine(req_u64(&args, "engine_id")?)?;
+            let enabled = req_bool(&args, "enabled")?;
+            let state = rt.block_on(engine.set_open_in_background(enabled))?;
+            ok_json(state)
+        }
+        "set_android_notifications_enabled" => {
+            let engine = get_engine(req_u64(&args, "engine_id")?)?;
+            let enabled = req_bool(&args, "enabled")?;
+            let state = rt.block_on(engine.set_android_notifications_enabled(enabled))?;
+            ok_json(state)
+        }
         other => Err(BridgeError::MalformedPayload(format!(
             "Unsupported FFI action: {other}"
         ))),
