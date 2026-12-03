@@ -8,6 +8,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, TcpStream};
 use tokio::runtime::{Builder as RuntimeBuilder, Runtime};
 use tokio::sync::{mpsc, watch, Notify};
 
@@ -19,14 +21,18 @@ use adsinkdns_core::dns::{
 use adsinkdns_core::firewall::{
     AppState, BlockReason, FirewallPolicyEngine, NetworkInterfaceType as CoreNetType, PolicyVerdict,
 };
-use adsinkdns_core::net::{LanRouteFilter, PeerSessionClient, PeerSessionListener, RouteAction};
+use adsinkdns_core::net::{
+    DiscoveryConfig, LanDiscoveryService, LanRouteFilter, PeerSessionClient, PeerSessionListener,
+    RouteAction,
+};
 use adsinkdns_core::pairing::{
     decode_qr_from_bytes, decode_qr_from_rgba, qr_matrix_from_text, QrAirGappedCapsule,
     QrConfigSyncPayload, QrPairingPayload, MAX_SAS_ATTEMPTS, PAIRING_WINDOW_SECONDS,
 };
 use adsinkdns_core::storage::{
-    AppSettings, LocalStore, PersistedCustomFilterUrl, PersistedDnsRules, PersistedFirewallRules,
-    PersistedTransferResume, PersistedV02Config, ThemePreference, TrustedPeer,
+    compute_v02_config_hash, AppSettings, LocalStore, PersistedCustomFilterUrl, PersistedDnsRules,
+    PersistedFirewallRules, PersistedTransferResume, PersistedV02Config, ThemePreference,
+    TrustedPeer,
 };
 use adsinkdns_core::transfer::{
     EphemeralMessage, ResumableTransferState, TransferManifest, TransferServer,
@@ -35,9 +41,9 @@ use adsinkdns_core::transfer::{
 use crate::api::dto::{
     AppFirewallRuleDto, BridgeError, ConfigSyncExportDto, ConfigSyncInspectDto,
     CustomDomainRuleDto, CustomFilterUrlDto, DashboardStateDto, DiagnosticResultDto,
-    DnsLookupResultDto, EngineStateDto, FilterCatalogEntryDto, NetworkInterfaceType,
-    NetworkLogEventDto, PairingSessionDto, PeerDto, PeerMessageDto, ProtectionStatus,
-    QrPayloadDto, RecentDnsQueryDto, ThemeModePreference, TransferManifestDto,
+    DnsLookupResultDto, EngineStateDto, FilterCatalogEntryDto, LanPeerDto, LanSyncResultDto,
+    NetworkInterfaceType, NetworkLogEventDto, PairingSessionDto, PeerDto, PeerMessageDto,
+    ProtectionStatus, QrPayloadDto, RecentDnsQueryDto, ThemeModePreference, TransferManifestDto,
     TransferProgressDto,
 };
 
@@ -166,6 +172,16 @@ pub struct EngineInner {
     pub kill_switch_armed: AtomicBool,
     pub screen_off_cutoff: AtomicBool,
     pub lan_sync_enabled: AtomicBool,
+    pub auto_sync_enabled: AtomicBool,
+    pub open_in_background: AtomicBool,
+    pub android_notifications_enabled: AtomicBool,
+    pub last_sync_at_unix: Mutex<Option<u64>>,
+    pub last_sync_peer_id: Mutex<Option<String>>,
+    pub last_sync_peer_name: Mutex<Option<String>>,
+    pub last_synced_config_hash: Mutex<Option<String>>,
+    pub lan_discovery: Mutex<Option<LanDiscoveryService>>,
+    pub lan_tcp_shutdown_tx: Mutex<Option<watch::Sender<bool>>>,
+    pub lan_tcp_port: Mutex<Option<u16>>,
     pub safesearch_enabled: AtomicBool,
     pub pause_until_unix_ms: AtomicU64,
     pub download_mbps_bits: AtomicU64,
@@ -364,42 +380,74 @@ impl EngineInner {
         Ok(())
     }
 
+    pub fn snapshot_v02_config(&self) -> PersistedV02Config {
+        let safesearch = self.safesearch_enabled.load(Ordering::Relaxed);
+        let guard = self
+            .dns_filter
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let custom_filter_urls = guard
+            .custom_lists()
+            .iter()
+            .enumerate()
+            .map(|(idx, item)| PersistedCustomFilterUrl {
+                id: u16::try_from(100 + idx).unwrap_or(100),
+                name: format!("Custom #{}", idx + 1),
+                url: item.url.clone(),
+                enabled: item.enabled,
+                rules_count: item.rules_count,
+            })
+            .collect();
+        let custom_domains = guard
+            .custom_domains()
+            .iter()
+            .filter(|r| r.enabled)
+            .map(|r| r.domain.clone())
+            .collect();
+        PersistedV02Config {
+            lan_sync_enabled: self.lan_sync_enabled.load(Ordering::Relaxed),
+            safe_search_enabled: safesearch,
+            enabled_catalog_ids: guard.enabled_catalog_ids(),
+            custom_filter_urls,
+            custom_domains,
+            allowlist: guard.allowlist_rules(),
+            auto_sync_enabled: self.auto_sync_enabled.load(Ordering::Relaxed),
+            open_in_background: self.open_in_background.load(Ordering::Relaxed),
+            android_notifications_enabled: self
+                .android_notifications_enabled
+                .load(Ordering::Relaxed),
+            last_sync_at_unix: *self
+                .last_sync_at_unix
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()),
+            last_sync_peer_id: self
+                .last_sync_peer_id
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone(),
+            last_sync_peer_name: self
+                .last_sync_peer_name
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone(),
+            last_synced_config_hash: self
+                .last_synced_config_hash
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone(),
+        }
+    }
+
     pub fn persist_dns_rules(&self) -> Result<(), BridgeError> {
         let safesearch = self.safesearch_enabled.load(Ordering::Relaxed);
-        let (rules, v02_cfg) = {
+        let rules = {
             let guard = self
                 .dns_filter
                 .read()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let rules = PersistedDnsRules::from_engine(&guard, Some(self.dns_port), safesearch);
-            let custom_filter_urls = guard
-                .custom_lists()
-                .iter()
-                .enumerate()
-                .map(|(idx, item)| PersistedCustomFilterUrl {
-                    id: u16::try_from(100 + idx).unwrap_or(100),
-                    name: format!("Custom #{}", idx + 1),
-                    url: item.url.clone(),
-                    enabled: item.enabled,
-                    rules_count: item.rules_count,
-                })
-                .collect();
-            let custom_domains = guard
-                .custom_domains()
-                .iter()
-                .filter(|r| r.enabled)
-                .map(|r| r.domain.clone())
-                .collect();
-            let v02 = PersistedV02Config {
-                lan_sync_enabled: self.lan_sync_enabled.load(Ordering::Relaxed),
-                safe_search_enabled: safesearch,
-                enabled_catalog_ids: guard.enabled_catalog_ids(),
-                custom_filter_urls,
-                custom_domains,
-                allowlist: guard.allowlist_rules(),
-            };
-            (rules, v02)
+            PersistedDnsRules::from_engine(&guard, Some(self.dns_port), safesearch)
         };
+        let v02_cfg = self.snapshot_v02_config();
         self.store.save_dns_rules(&rules)?;
         self.store.save_v02_config(&v02_cfg)?;
         Ok(())
@@ -643,7 +691,17 @@ pub async fn init_engine_inner(
         status: RwLock::new(ProtectionStatus::Idle),
         kill_switch_armed: AtomicBool::new(settings.kill_switch_enabled),
         screen_off_cutoff: AtomicBool::new(persisted_fw.block_screen_off_enabled),
-        lan_sync_enabled: AtomicBool::new(false),
+        lan_sync_enabled: AtomicBool::new(v02_cfg.lan_sync_enabled),
+        auto_sync_enabled: AtomicBool::new(v02_cfg.auto_sync_enabled),
+        open_in_background: AtomicBool::new(v02_cfg.open_in_background),
+        android_notifications_enabled: AtomicBool::new(v02_cfg.android_notifications_enabled),
+        last_sync_at_unix: Mutex::new(v02_cfg.last_sync_at_unix),
+        last_sync_peer_id: Mutex::new(v02_cfg.last_sync_peer_id.clone()),
+        last_sync_peer_name: Mutex::new(v02_cfg.last_sync_peer_name.clone()),
+        last_synced_config_hash: Mutex::new(v02_cfg.last_synced_config_hash.clone()),
+        lan_discovery: Mutex::new(None),
+        lan_tcp_shutdown_tx: Mutex::new(None),
+        lan_tcp_port: Mutex::new(None),
         safesearch_enabled: AtomicBool::new(v02_cfg.safe_search_enabled),
         pause_until_unix_ms: AtomicU64::new(0),
         download_mbps_bits: AtomicU64::new(0.0f64.to_bits()),
@@ -685,6 +743,9 @@ pub async fn init_engine_inner(
 
     if dns_port > 0 {
         spawn_background_filter_hydration(&inner);
+    }
+    if v02_cfg.lan_sync_enabled {
+        let _ = start_lan_sync_services(&inner, 15354);
     }
 
     Ok(inner)
@@ -2797,7 +2858,12 @@ pub fn get_dashboard_state_inner(
         format!("127.0.0.1:{effective_port}")
     };
 
+    let v02_snapshot = inner.snapshot_v02_config();
+    let config_hash = compute_v02_config_hash(&v02_snapshot);
+    let needs_sync = v02_snapshot.last_synced_config_hash.as_deref() != Some(config_hash.as_str());
+
     Ok(DashboardStateDto {
+        app_version: env!("CARGO_PKG_VERSION").to_string(),
         shield_active,
         status,
         dns_listen_addr,
@@ -2808,8 +2874,16 @@ pub fn get_dashboard_state_inner(
         active_lists_count,
         uptime_secs,
         avg_latency_ms,
-        lan_sync_enabled: inner.lan_sync_enabled.load(Ordering::Relaxed),
-        safesearch_enabled: inner.safesearch_enabled.load(Ordering::Relaxed),
+        lan_sync_enabled: v02_snapshot.lan_sync_enabled,
+        auto_sync_enabled: v02_snapshot.auto_sync_enabled,
+        open_in_background: v02_snapshot.open_in_background,
+        android_notifications_enabled: v02_snapshot.android_notifications_enabled,
+        last_sync_at_unix: v02_snapshot.last_sync_at_unix,
+        last_sync_peer_id: v02_snapshot.last_sync_peer_id,
+        last_sync_peer_name: v02_snapshot.last_sync_peer_name,
+        config_hash,
+        needs_sync,
+        safesearch_enabled: v02_snapshot.safe_search_enabled,
         kill_switch_armed: inner.kill_switch_armed.load(Ordering::Relaxed),
         screen_off_cutoff: inner.screen_off_cutoff.load(Ordering::Relaxed),
         theme,
@@ -2934,6 +3008,11 @@ pub fn set_lan_sync_enabled_inner(
 ) -> Result<DashboardStateDto, BridgeError> {
     inner.ensure_not_shutdown()?;
     inner.lan_sync_enabled.store(enabled, Ordering::Relaxed);
+    if enabled {
+        let _ = start_lan_sync_services(inner, 15354);
+    } else {
+        stop_lan_sync_services(inner);
+    }
     inner.persist_dns_rules()?;
     get_dashboard_state_inner(inner)
 }
@@ -3221,5 +3300,330 @@ pub fn config_sync_apply_inner(
     inner.persist_settings()?;
     inner.broadcast_state();
 
+    get_dashboard_state_inner(inner)
+}
+
+pub fn start_lan_sync_services(inner: &Arc<EngineInner>, tcp_port: u16) -> Result<u16, BridgeError> {
+    {
+        let existing_port = inner.lan_tcp_port.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(p) = *existing_port {
+            if inner
+                .lan_tcp_shutdown_tx
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .is_some()
+            {
+                return Ok(p);
+            }
+        }
+    }
+
+    let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+    *inner
+        .lan_tcp_shutdown_tx
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = Some(shutdown_tx);
+    *inner.lan_tcp_port.lock().unwrap_or_else(|p| p.into_inner()) = Some(tcp_port);
+
+    let eng_weak = Arc::downgrade(inner);
+    let dev_id = inner.dev_id.clone();
+    let device_name = inner.device_name.clone();
+    let identity = inner.identity.clone();
+
+    global_runtime().spawn(async move {
+        let listener = match TcpListener::bind(("0.0.0.0", tcp_port)).await {
+            Ok(l) => l,
+            Err(_) => match TcpListener::bind(("0.0.0.0", 0)).await {
+                Ok(l) => l,
+                Err(_) => return,
+            },
+        };
+        let actual_port = listener.local_addr().map(|a| a.port()).unwrap_or(tcp_port);
+        if let Some(eng) = eng_weak.upgrade() {
+            *eng.lan_tcp_port.lock().unwrap_or_else(|p| p.into_inner()) = Some(actual_port);
+            let disc_cfg = DiscoveryConfig::lan(dev_id, device_name, actual_port, &identity);
+            if let Ok(disc) = LanDiscoveryService::bind(disc_cfg).await {
+                *eng.lan_discovery.lock().unwrap_or_else(|p| p.into_inner()) = Some(disc);
+            }
+        }
+
+        loop {
+            tokio::select! {
+                changed = shutdown_rx.changed() => {
+                    if changed.is_err() || *shutdown_rx.borrow() {
+                        break;
+                    }
+                }
+                accepted = listener.accept() => {
+                    let Ok((stream, _peer_addr)) = accepted else {
+                        break;
+                    };
+                    let Some(eng) = eng_weak.upgrade() else {
+                        break;
+                    };
+                    tokio::spawn(async move {
+                        let _ = handle_incoming_lan_sync(stream, &eng).await;
+                    });
+                }
+            }
+        }
+    });
+
+    Ok(tcp_port)
+}
+
+async fn handle_incoming_lan_sync(
+    mut stream: TcpStream,
+    inner: &Arc<EngineInner>,
+) -> Result<(), BridgeError> {
+    let mut reader = BufReader::new(&mut stream);
+    let mut line = String::new();
+    let n = tokio::time::timeout(Duration::from_secs(3), reader.read_line(&mut line))
+        .await
+        .map_err(|_| BridgeError::Network("LAN sync read timeout".to_string()))?
+        .map_err(|e| BridgeError::Network(format!("LAN sync read error: {e}")))?;
+    if n == 0 {
+        return Ok(());
+    }
+    let payload = line.trim().to_string();
+    let inspect_res = config_sync_inspect_inner(inner, payload.clone());
+    match inspect_res {
+        Ok(inspected) => {
+            if let Err(err) = config_sync_apply_inner(inner, payload, "merge".to_string()) {
+                let msg = format!("ERR:{err}\n");
+                let _ = stream.write_all(msg.as_bytes()).await;
+                return Err(err);
+            }
+            let now = now_unix_secs();
+            let cfg_hash = compute_v02_config_hash(&inner.snapshot_v02_config());
+            *inner
+                .last_sync_at_unix
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) = Some(now);
+            *inner
+                .last_sync_peer_name
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) = Some(inspected.dev_name);
+            *inner
+                .last_synced_config_hash
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) = Some(cfg_hash.clone());
+            let _ = inner.persist_dns_rules();
+            let ack = format!("OK:{cfg_hash}\n");
+            let _ = stream.write_all(ack.as_bytes()).await;
+            Ok(())
+        }
+        Err(err) => {
+            let msg = format!("ERR:{err}\n");
+            let _ = stream.write_all(msg.as_bytes()).await;
+            Err(err)
+        }
+    }
+}
+
+pub fn stop_lan_sync_services(inner: &Arc<EngineInner>) {
+    if let Some(tx) = inner
+        .lan_tcp_shutdown_tx
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .take()
+    {
+        let _ = tx.send(true);
+    }
+    *inner.lan_tcp_port.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    let disc = inner
+        .lan_discovery
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .take();
+    if let Some(d) = disc {
+        global_runtime().spawn(async move {
+            d.shutdown().await;
+        });
+    }
+}
+
+pub fn list_lan_peers_inner(inner: &Arc<EngineInner>) -> Result<Vec<LanPeerDto>, BridgeError> {
+    inner.ensure_not_shutdown()?;
+    if !inner.lan_sync_enabled.load(Ordering::Relaxed) {
+        return Ok(Vec::new());
+    }
+    let _ = start_lan_sync_services(inner, 15354);
+    let peers = {
+        let guard = inner
+            .lan_discovery
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        match guard.as_ref() {
+            Some(d) => d.peers(),
+            None => Vec::new(),
+        }
+    };
+    let now = now_unix_secs();
+    let mut out: Vec<LanPeerDto> = peers
+        .into_iter()
+        .filter(|p| p.dev_id != inner.dev_id)
+        .map(|p| LanPeerDto {
+            dev_id: p.dev_id,
+            dev_name: p.dev_name,
+            ip: p.ip.to_string(),
+            port: p.port,
+            last_seen_secs_ago: now.saturating_sub(p.last_seen_unix),
+        })
+        .collect();
+    out.sort_by_key(|p| p.last_seen_secs_ago);
+    Ok(out)
+}
+
+pub fn send_config_to_lan_peer_inner(
+    inner: &Arc<EngineInner>,
+    peer_ip: String,
+    peer_port: u16,
+    peer_name: String,
+    peer_id: String,
+) -> Result<LanSyncResultDto, BridgeError> {
+    inner.ensure_not_shutdown()?;
+    if !inner.lan_sync_enabled.load(Ordering::Relaxed) {
+        return Err(BridgeError::Network(
+            "Local Wi-Fi Sync is disabled".to_string(),
+        ));
+    }
+    let parsed_ip: IpAddr = peer_ip
+        .trim()
+        .parse()
+        .map_err(|_| BridgeError::MalformedPayload(format!("Invalid peer IP: {peer_ip}")))?;
+    if parsed_ip.is_unspecified() || parsed_ip.is_multicast() {
+        return Err(BridgeError::MalformedPayload(
+            "Peer IP cannot be unspecified or multicast".to_string(),
+        ));
+    }
+    let target_port = if peer_port == 0 { 15354 } else { peer_port };
+    let exported = config_sync_export_inner(inner, true)?;
+    let cfg_hash = compute_v02_config_hash(&inner.snapshot_v02_config());
+    let payload_line = format!("{}\n", exported.sync_code);
+    let addr = SocketAddr::new(parsed_ip, target_port);
+    let mut stream = std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(3))
+        .map_err(|e| {
+            BridgeError::Network(format!(
+                "No response from {peer_name} ({peer_ip}:{target_port}) on Wi-Fi: {e}"
+            ))
+        })?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
+    stream
+        .write_all(payload_line.as_bytes())
+        .map_err(|e| BridgeError::Network(format!("Write error during sync: {e}")))?;
+
+    let mut reader = std::io::BufReader::new(&stream);
+    let mut ack = String::new();
+    std::io::BufRead::read_line(&mut reader, &mut ack)
+        .map_err(|e| BridgeError::Network(format!("ACK read error: {e}")))?;
+
+    let trimmed = ack.trim();
+    if !trimmed.starts_with("OK:") {
+        return Err(BridgeError::Network(format!(
+            "Peer rejected sync: {trimmed}"
+        )));
+    }
+
+    let now = now_unix_secs();
+    *inner
+        .last_sync_at_unix
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = Some(now);
+    *inner
+        .last_sync_peer_id
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = Some(peer_id);
+    *inner
+        .last_sync_peer_name
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = Some(peer_name.clone());
+    *inner
+        .last_synced_config_hash
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = Some(cfg_hash.clone());
+    inner.persist_dns_rules()?;
+
+    Ok(LanSyncResultDto {
+        success: true,
+        peer_name: peer_name.clone(),
+        peer_ip: peer_ip.clone(),
+        synced_at_unix: now,
+        config_hash: cfg_hash,
+        message: format!("Synced configuration to {peer_name} ({peer_ip})"),
+    })
+}
+
+pub fn sync_if_needed_inner(inner: &Arc<EngineInner>) -> Result<Option<LanSyncResultDto>, BridgeError> {
+    inner.ensure_not_shutdown()?;
+    if !inner.auto_sync_enabled.load(Ordering::Relaxed)
+        || !inner.lan_sync_enabled.load(Ordering::Relaxed)
+    {
+        return Ok(None);
+    }
+    let current_hash = compute_v02_config_hash(&inner.snapshot_v02_config());
+    let last_hash = inner
+        .last_synced_config_hash
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
+    if last_hash.as_deref() == Some(current_hash.as_str()) {
+        return Ok(None);
+    }
+
+    let peers = list_lan_peers_inner(inner)?;
+    if peers.is_empty() {
+        return Ok(None);
+    }
+    let preferred_id = inner
+        .last_sync_peer_id
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
+    let target = preferred_id
+        .as_deref()
+        .and_then(|id| peers.iter().find(|p| p.dev_id == id))
+        .unwrap_or(&peers[0]);
+
+    let res = send_config_to_lan_peer_inner(
+        inner,
+        target.ip.clone(),
+        target.port,
+        target.dev_name.clone(),
+        target.dev_id.clone(),
+    )?;
+    Ok(Some(res))
+}
+
+pub fn set_auto_sync_enabled_inner(
+    inner: &Arc<EngineInner>,
+    enabled: bool,
+) -> Result<DashboardStateDto, BridgeError> {
+    inner.ensure_not_shutdown()?;
+    inner.auto_sync_enabled.store(enabled, Ordering::Relaxed);
+    inner.persist_dns_rules()?;
+    get_dashboard_state_inner(inner)
+}
+
+pub fn set_open_in_background_inner(
+    inner: &Arc<EngineInner>,
+    enabled: bool,
+) -> Result<DashboardStateDto, BridgeError> {
+    inner.ensure_not_shutdown()?;
+    inner.open_in_background.store(enabled, Ordering::Relaxed);
+    inner.persist_dns_rules()?;
+    get_dashboard_state_inner(inner)
+}
+
+pub fn set_android_notifications_enabled_inner(
+    inner: &Arc<EngineInner>,
+    enabled: bool,
+) -> Result<DashboardStateDto, BridgeError> {
+    inner.ensure_not_shutdown()?;
+    inner
+        .android_notifications_enabled
+        .store(enabled, Ordering::Relaxed);
+    inner.persist_dns_rules()?;
     get_dashboard_state_inner(inner)
 }

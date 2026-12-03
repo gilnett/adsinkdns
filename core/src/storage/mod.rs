@@ -242,6 +242,20 @@ pub struct PersistedV02Config {
     pub custom_domains: Vec<String>,
     #[serde(default)]
     pub allowlist: Vec<String>,
+    #[serde(default)]
+    pub auto_sync_enabled: bool,
+    #[serde(default)]
+    pub open_in_background: bool,
+    #[serde(default = "default_true")]
+    pub android_notifications_enabled: bool,
+    #[serde(default)]
+    pub last_sync_at_unix: Option<u64>,
+    #[serde(default)]
+    pub last_sync_peer_id: Option<String>,
+    #[serde(default)]
+    pub last_sync_peer_name: Option<String>,
+    #[serde(default)]
+    pub last_synced_config_hash: Option<String>,
 }
 
 impl Default for PersistedV02Config {
@@ -253,8 +267,62 @@ impl Default for PersistedV02Config {
             custom_filter_urls: Vec::new(),
             custom_domains: Vec::new(),
             allowlist: Vec::new(),
+            auto_sync_enabled: false,
+            open_in_background: false,
+            android_notifications_enabled: true,
+            last_sync_at_unix: None,
+            last_sync_peer_id: None,
+            last_sync_peer_name: None,
+            last_synced_config_hash: None,
         }
     }
+}
+
+/// Computes a deterministic BLAKE3 hash of the syncable DNS/filter configuration.
+pub fn compute_v02_config_hash(config: &PersistedV02Config) -> String {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"adsinkdns-v02-cfg-v1");
+    hasher.update(&[u8::from(config.safe_search_enabled)]);
+
+    let mut ids = config.enabled_catalog_ids.clone();
+    ids.sort_unstable();
+    hasher.update(&(ids.len() as u32).to_le_bytes());
+    for id in ids {
+        hasher.update(&id.to_le_bytes());
+    }
+
+    let mut urls: Vec<_> = config
+        .custom_filter_urls
+        .iter()
+        .map(|u| (u.url.as_str(), u.name.as_str(), u.enabled))
+        .collect();
+    urls.sort();
+    hasher.update(&(urls.len() as u32).to_le_bytes());
+    for (url, name, enabled) in urls {
+        hasher.update(&(url.len() as u32).to_le_bytes());
+        hasher.update(url.as_bytes());
+        hasher.update(&(name.len() as u32).to_le_bytes());
+        hasher.update(name.as_bytes());
+        hasher.update(&[u8::from(enabled)]);
+    }
+
+    let mut domains = config.custom_domains.clone();
+    domains.sort();
+    hasher.update(&(domains.len() as u32).to_le_bytes());
+    for d in domains {
+        hasher.update(&(d.len() as u32).to_le_bytes());
+        hasher.update(d.as_bytes());
+    }
+
+    let mut allow = config.allowlist.clone();
+    allow.sort();
+    hasher.update(&(allow.len() as u32).to_le_bytes());
+    for a in allow {
+        hasher.update(&(a.len() as u32).to_le_bytes());
+        hasher.update(a.as_bytes());
+    }
+
+    hasher.finalize().to_hex().to_string()
 }
 
 #[derive(Debug, Clone)]
@@ -940,10 +1008,25 @@ mod tests {
             }],
             custom_domains: vec!["tracker.example.com".into()],
             allowlist: vec!["safe.example.com".into()],
+            auto_sync_enabled: true,
+            open_in_background: true,
+            android_notifications_enabled: false,
+            last_sync_at_unix: Some(1_765_000_000),
+            last_sync_peer_id: Some("peer-123".into()),
+            last_sync_peer_name: Some("Pixel-8".into()),
+            last_synced_config_hash: Some("abc123".into()),
         };
         store.save_v02_config(&custom).expect("save v02 config");
         let reloaded = store.load_v02_config().expect("reload v02 config");
         assert_eq!(reloaded, custom);
+        assert_eq!(
+            compute_v02_config_hash(&custom),
+            compute_v02_config_hash(&reloaded)
+        );
+        assert_ne!(
+            compute_v02_config_hash(&custom),
+            compute_v02_config_hash(&defaults)
+        );
     }
 
     #[test]

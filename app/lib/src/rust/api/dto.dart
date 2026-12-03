@@ -527,6 +527,7 @@ class RecentDnsQueryDto {
 
 class DashboardStateDto {
   const DashboardStateDto({
+    this.appVersion = '0.2.2',
     required this.shieldActive,
     required this.status,
     required this.dnsListenAddr,
@@ -538,6 +539,14 @@ class DashboardStateDto {
     required this.uptimeSecs,
     required this.avgLatencyMs,
     required this.lanSyncEnabled,
+    this.autoSyncEnabled = false,
+    this.openInBackground = false,
+    this.androidNotificationsEnabled = true,
+    this.lastSyncAtUnix,
+    this.lastSyncPeerId,
+    this.lastSyncPeerName,
+    this.configHash = '',
+    this.needsSync = false,
     required this.safesearchEnabled,
     required this.killSwitchArmed,
     required this.screenOffCutoff,
@@ -555,6 +564,7 @@ class DashboardStateDto {
     final recentLogsRaw = json['recent_logs'] ?? json['recentLogs'];
 
     return DashboardStateDto(
+      appVersion: (json['app_version'] ?? json['appVersion'] ?? '0.2.2').toString(),
       shieldActive: _parseBool(json['shield_active'] ?? json['shieldActive']),
       status: ProtectionStatus.fromJson(json['status']),
       dnsListenAddr: (json['dns_listen_addr'] ?? json['dnsListenAddr'] ?? '127.0.0.1:15353').toString(),
@@ -566,6 +576,19 @@ class DashboardStateDto {
       uptimeSecs: _parseInt(json['uptime_secs'] ?? json['uptimeSecs']),
       avgLatencyMs: _parseDouble(json['avg_latency_ms'] ?? json['avgLatencyMs'], 1.1),
       lanSyncEnabled: _parseBool(json['lan_sync_enabled'] ?? json['lanSyncEnabled'], false),
+      autoSyncEnabled: _parseBool(json['auto_sync_enabled'] ?? json['autoSyncEnabled'], false),
+      openInBackground: _parseBool(json['open_in_background'] ?? json['openInBackground'], false),
+      androidNotificationsEnabled: _parseBool(
+        json['android_notifications_enabled'] ?? json['androidNotificationsEnabled'],
+        true,
+      ),
+      lastSyncAtUnix: (json['last_sync_at_unix'] ?? json['lastSyncAtUnix']) == null
+          ? null
+          : _parseInt(json['last_sync_at_unix'] ?? json['lastSyncAtUnix']),
+      lastSyncPeerId: (json['last_sync_peer_id'] ?? json['lastSyncPeerId'])?.toString(),
+      lastSyncPeerName: (json['last_sync_peer_name'] ?? json['lastSyncPeerName'])?.toString(),
+      configHash: (json['config_hash'] ?? json['configHash'] ?? '').toString(),
+      needsSync: _parseBool(json['needs_sync'] ?? json['needsSync'], false),
       safesearchEnabled: _parseBool(json['safesearch_enabled'] ?? json['safesearchEnabled'], true),
       killSwitchArmed: _parseBool(json['kill_switch_armed'] ?? json['killSwitchArmed'], false),
       screenOffCutoff: _parseBool(json['screen_off_cutoff'] ?? json['screenOffCutoff'], true),
@@ -585,6 +608,7 @@ class DashboardStateDto {
     );
   }
 
+  final String appVersion;
   final bool shieldActive;
   final ProtectionStatus status;
   final String dnsListenAddr;
@@ -596,6 +620,14 @@ class DashboardStateDto {
   final int uptimeSecs;
   final double avgLatencyMs;
   final bool lanSyncEnabled;
+  final bool autoSyncEnabled;
+  final bool openInBackground;
+  final bool androidNotificationsEnabled;
+  final int? lastSyncAtUnix;
+  final String? lastSyncPeerId;
+  final String? lastSyncPeerName;
+  final String configHash;
+  final bool needsSync;
   final bool safesearchEnabled;
   final bool killSwitchArmed;
   final bool screenOffCutoff;
@@ -739,4 +771,59 @@ class DnsLookupResultDto {
   final String resolvedIp;
   final int latencyMs;
   final String timestampHms;
+}
+
+class LanPeerDto {
+  const LanPeerDto({
+    required this.devId,
+    required this.devName,
+    required this.ip,
+    required this.port,
+    required this.lastSeenSecsAgo,
+  });
+
+  factory LanPeerDto.fromJson(Map<String, dynamic> json) {
+    return LanPeerDto(
+      devId: (json['dev_id'] ?? json['devId'] ?? '').toString(),
+      devName: (json['dev_name'] ?? json['devName'] ?? 'Unknown').toString(),
+      ip: (json['ip'] ?? '').toString(),
+      port: _parseInt(json['port'], 15354),
+      lastSeenSecsAgo: _parseInt(json['last_seen_secs_ago'] ?? json['lastSeenSecsAgo'], 0),
+    );
+  }
+
+  final String devId;
+  final String devName;
+  final String ip;
+  final int port;
+  final int lastSeenSecsAgo;
+}
+
+class LanSyncResultDto {
+  const LanSyncResultDto({
+    required this.success,
+    required this.peerName,
+    required this.peerIp,
+    required this.syncedAtUnix,
+    required this.configHash,
+    required this.message,
+  });
+
+  factory LanSyncResultDto.fromJson(Map<String, dynamic> json) {
+    return LanSyncResultDto(
+      success: _parseBool(json['success'], false),
+      peerName: (json['peer_name'] ?? json['peerName'] ?? '').toString(),
+      peerIp: (json['peer_ip'] ?? json['peerIp'] ?? '').toString(),
+      syncedAtUnix: _parseInt(json['synced_at_unix'] ?? json['syncedAtUnix'], 0),
+      configHash: (json['config_hash'] ?? json['configHash'] ?? '').toString(),
+      message: (json['message'] ?? '').toString(),
+    );
+  }
+
+  final bool success;
+  final String peerName;
+  final String peerIp;
+  final int syncedAtUnix;
+  final String configHash;
+  final String message;
 }

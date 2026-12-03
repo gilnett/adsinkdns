@@ -7,6 +7,8 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.hardware.camera2.CameraAccessException
 import android.hardware.camera2.CameraManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.VpnService
 import android.os.Build
 import com.adsinkdns.app.ChannelContract
@@ -27,6 +29,8 @@ class MainActivity : FlutterActivity() {
 
     private var pendingVpnResult: MethodChannel.Result? = null
     private var pendingVpnDnsPort: Int = DnsVpnPacketCodec.DEFAULT_LOCAL_DNS_PORT
+    private var pendingNotificationPermResult: MethodChannel.Result? = null
+    private var notificationsEnabled: Boolean = true
 
     private var pendingPermissionResult: MethodChannel.Result? = null
     private var pendingCaptureResult: MethodChannel.Result? = null
@@ -83,7 +87,7 @@ class MainActivity : FlutterActivity() {
                 val prepareIntent = VpnService.prepare(this)
                 val action = vpnConsentCoordinator.onStartRequested(
                     needsConsentDialog = prepareIntent != null,
-                    isAlreadyActive = AdSinkDnsVpnService.isRunning.get(),
+                    isAlreadyActive = isVpnActiveCrossProcess(),
                 )
 
                 when (action) {
@@ -123,20 +127,57 @@ class MainActivity : FlutterActivity() {
             }
 
             ChannelContract.METHOD_STOP_VPN -> {
-                if (AdSinkDnsVpnService.isRunning.get()) {
-                    val stopIntent = Intent(this, AdSinkDnsVpnService::class.java).apply {
-                        action = AdSinkDnsVpnService.ACTION_STOP
-                    }
-                    startService(stopIntent)
+                val stopIntent = Intent(this, AdSinkDnsVpnService::class.java).apply {
+                    action = AdSinkDnsVpnService.ACTION_STOP
                 }
+                startService(stopIntent)
                 result.success(true)
             }
 
             ChannelContract.METHOD_IS_VPN_ACTIVE -> {
-                result.success(AdSinkDnsVpnService.isRunning.get())
+                result.success(isVpnActiveCrossProcess())
+            }
+
+            ChannelContract.METHOD_REQUEST_NOTIFICATION_PERMISSION -> {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                    result.success(true)
+                    return
+                }
+                if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
+                    result.success(true)
+                    return
+                }
+                pendingNotificationPermResult?.success(false)
+                pendingNotificationPermResult = result
+                requestPermissions(
+                    arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                    ChannelContract.REQUEST_CODE_NOTIFICATION_PERMISSION,
+                )
+            }
+
+            ChannelContract.METHOD_SET_NOTIFICATIONS_ENABLED -> {
+                val enabled = call.argument<Boolean>(ChannelContract.ARG_ENABLED) ?: true
+                notificationsEnabled = enabled
+                if (isVpnActiveCrossProcess()) {
+                    val intent = Intent(this, AdSinkDnsVpnService::class.java).apply {
+                        action = AdSinkDnsVpnService.ACTION_SET_NOTIFICATIONS
+                        putExtra(AdSinkDnsVpnService.EXTRA_NOTIFICATIONS_ENABLED, enabled)
+                    }
+                    startService(intent)
+                }
+                result.success(true)
             }
 
             else -> result.notImplemented()
+        }
+    }
+
+    private fun isVpnActiveCrossProcess(): Boolean {
+        if (AdSinkDnsVpnService.isRunning.get()) return true
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        @Suppress("DEPRECATION")
+        return cm.allNetworks.any { network ->
+            cm.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
         }
     }
 
@@ -144,6 +185,7 @@ class MainActivity : FlutterActivity() {
         val intent = Intent(this, AdSinkDnsVpnService::class.java).apply {
             action = AdSinkDnsVpnService.ACTION_START
             putExtra(AdSinkDnsVpnService.EXTRA_DNS_PORT, dnsPort)
+            putExtra(AdSinkDnsVpnService.EXTRA_NOTIFICATIONS_ENABLED, notificationsEnabled)
         }
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -357,6 +399,12 @@ class MainActivity : FlutterActivity() {
         grantResults: IntArray,
     ) {
         val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
+        if (requestCode == ChannelContract.REQUEST_CODE_NOTIFICATION_PERMISSION) {
+            val res = pendingNotificationPermResult
+            pendingNotificationPermResult = null
+            res?.success(granted)
+            return
+        }
         when (qrCameraCoordinator.onPermissionResult(requestCode, granted)) {
             ChannelContract.QrCameraCoordinator.PermissionResultDecision.GRANTED -> {
                 val permRes = pendingPermissionResult

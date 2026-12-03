@@ -4,9 +4,9 @@ use tokio::sync::mpsc::Receiver;
 
 use crate::api::dto::{
     AppFirewallRuleDto, BridgeError, ConfigSyncExportDto, ConfigSyncInspectDto,
-    DashboardStateDto, DiagnosticResultDto, DnsLookupResultDto, EngineStateDto,
-    NetworkInterfaceType, NetworkLogEventDto, PairingSessionDto, PeerDto, PeerMessageDto,
-    QrPayloadDto, ThemeModePreference, TransferManifestDto, TransferProgressDto,
+    DashboardStateDto, DiagnosticResultDto, DnsLookupResultDto, EngineStateDto, LanPeerDto,
+    LanSyncResultDto, NetworkInterfaceType, NetworkLogEventDto, PairingSessionDto, PeerDto,
+    PeerMessageDto, QrPayloadDto, ThemeModePreference, TransferManifestDto, TransferProgressDto,
 };
 use crate::internal_helpers::{
     add_custom_filter_or_rule_inner, add_dns_allow_rule_inner, add_dns_block_rule_inner,
@@ -16,18 +16,19 @@ use crate::internal_helpers::{
     dns_lookup_test_inner, get_dashboard_state_inner, get_theme_preference_inner,
     grant_temp_allow_inner, import_qr_payload_inner, init_engine_inner,
     inject_simulated_chunk_corruption_inner, isolate_app_inner, list_app_firewall_rules_inner,
-    list_dns_allow_rules_inner, list_dns_block_rules_inner, list_trusted_peers_inner,
-    pack_air_gapped_capsule_inner, pause_protection_millis_inner, pause_transfer_inner,
-    prepare_transfer_manifest_inner, remove_custom_filter_or_rule_inner,
+    list_dns_allow_rules_inner, list_dns_block_rules_inner, list_lan_peers_inner,
+    list_trusted_peers_inner, pack_air_gapped_capsule_inner, pause_protection_millis_inner,
+    pause_transfer_inner, prepare_transfer_manifest_inner, remove_custom_filter_or_rule_inner,
     remove_dns_allow_rule_inner, remove_dns_block_rule_inner, remove_trusted_peer_inner,
     respond_transfer_inner, resume_protection_inner, resume_transfer_inner,
-    revoke_temp_allow_inner, send_ephemeral_message_inner, send_file_inner,
+    revoke_temp_allow_inner, send_config_to_lan_peer_inner, send_ephemeral_message_inner,
+    send_file_inner, set_android_notifications_enabled_inner, set_auto_sync_enabled_inner,
     set_kill_switch_inner, set_lan_sync_enabled_inner, set_network_type_inner,
-    set_safesearch_enabled_inner, set_screen_off_cutoff_inner, set_screen_state_inner,
-    set_theme_preference_inner, set_wifi_only_inner, shutdown_inner, start_protection_inner,
-    stop_protection_inner, submit_manual_sas_inner, subscribe_engine_state_inner,
-    subscribe_network_logs_inner, subscribe_peer_messages_inner,
-    subscribe_transfer_progress_inner, test_dns_and_firewall_inner,
+    set_open_in_background_inner, set_safesearch_enabled_inner, set_screen_off_cutoff_inner,
+    set_screen_state_inner, set_theme_preference_inner, set_wifi_only_inner, shutdown_inner,
+    start_protection_inner, stop_protection_inner, submit_manual_sas_inner,
+    subscribe_engine_state_inner, subscribe_network_logs_inner, subscribe_peer_messages_inner,
+    subscribe_transfer_progress_inner, sync_if_needed_inner, test_dns_and_firewall_inner,
     toggle_custom_filter_or_rule_inner, toggle_filter_list_inner, unisolate_app_inner,
     unpack_air_gapped_capsule_inner, EngineInner,
 };
@@ -418,5 +419,44 @@ impl AdSinkDnsEngine {
         mode: String,
     ) -> Result<DashboardStateDto, BridgeError> {
         config_sync_apply_inner(&self.inner, raw_payload, mode)
+    }
+
+    pub async fn list_lan_peers(&self) -> Result<Vec<LanPeerDto>, BridgeError> {
+        list_lan_peers_inner(&self.inner)
+    }
+
+    pub async fn send_config_to_lan_peer(
+        &self,
+        peer_ip: String,
+        peer_port: u16,
+        peer_name: String,
+        peer_id: String,
+    ) -> Result<LanSyncResultDto, BridgeError> {
+        send_config_to_lan_peer_inner(&self.inner, peer_ip, peer_port, peer_name, peer_id)
+    }
+
+    pub async fn sync_if_needed(&self) -> Result<Option<LanSyncResultDto>, BridgeError> {
+        sync_if_needed_inner(&self.inner)
+    }
+
+    pub async fn set_auto_sync_enabled(
+        &self,
+        enabled: bool,
+    ) -> Result<DashboardStateDto, BridgeError> {
+        set_auto_sync_enabled_inner(&self.inner, enabled)
+    }
+
+    pub async fn set_open_in_background(
+        &self,
+        enabled: bool,
+    ) -> Result<DashboardStateDto, BridgeError> {
+        set_open_in_background_inner(&self.inner, enabled)
+    }
+
+    pub async fn set_android_notifications_enabled(
+        &self,
+        enabled: bool,
+    ) -> Result<DashboardStateDto, BridgeError> {
+        set_android_notifications_enabled_inner(&self.inner, enabled)
     }
 }

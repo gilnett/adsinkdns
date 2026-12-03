@@ -9,6 +9,9 @@ object ChannelContract {
     const val METHOD_START_VPN = "startVpn"
     const val METHOD_STOP_VPN = "stopVpn"
     const val METHOD_IS_VPN_ACTIVE = "isVpnActive"
+    const val METHOD_REQUEST_NOTIFICATION_PERMISSION = "requestNotificationPermission"
+    const val METHOD_SET_NOTIFICATIONS_ENABLED = "setNotificationsEnabled"
+    const val ARG_ENABLED = "enabled"
 
     const val QR_CAMERA_CHANNEL = "com.adsinkdns.app/qr_camera"
     const val QR_CAMERA_FRAMES_EVENT_CHANNEL = "com.adsinkdns.app/qr_camera/frames"
@@ -44,6 +47,7 @@ object ChannelContract {
     const val REQUEST_CODE_VPN_PREPARE = 4101
     const val REQUEST_CODE_CAMERA_PERMISSION = 4102
     const val REQUEST_CODE_QR_CAPTURE = 4103
+    const val REQUEST_CODE_NOTIFICATION_PERMISSION = 4104
 
     fun clampFrameIntervalMs(requestedMs: Int?): Int {
         return (requestedMs ?: DEFAULT_FRAME_INTERVAL_MS)

@@ -566,3 +566,60 @@ fn ffi_config_sync_inspect_rejects_public_lan_ip_with_malformed_payload() {
     assert_eq!(resp["ok"], json!(false));
     assert_eq!(resp["error_kind"], json!("MalformedPayload"));
 }
+
+#[test]
+fn ffi_send_config_to_lan_peer_fails_when_unreachable_and_succeeds_with_ack() {
+    let sender = FfiEngineGuard::new("Sender-PC");
+    let lan_on = call_ffi(
+        "set_lan_sync_enabled",
+        &json!({ "engine_id": sender.engine_id(), "enabled": true }),
+    );
+    assert_eq!(lan_on["ok"], json!(true));
+
+    // Unreachable port must return Network error instead of faking success
+    let fail_resp = call_ffi(
+        "send_config_to_lan_peer",
+        &json!({
+            "engine_id": sender.engine_id(),
+            "peer_ip": "127.0.0.1",
+            "peer_port": 1,
+            "peer_name": "Ghost-Phone",
+            "peer_id": "ghost-id"
+        }),
+    );
+    assert_eq!(fail_resp["ok"], json!(false));
+
+    // Real TCP receiver returning OK:<hash>
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind mock peer");
+    let port = listener.local_addr().expect("local_addr").port();
+    let handle = std::thread::spawn(move || {
+        use std::io::{BufRead, BufReader, Write};
+        let (mut stream, _) = listener.accept().expect("accept");
+        let mut reader = BufReader::new(&stream);
+        let mut line = String::new();
+        reader.read_line(&mut line).expect("read payload");
+        assert!(line.trim().starts_with("PS1:"));
+        stream.write_all(b"OK:mockhash\n").expect("write ack");
+    });
+
+    let ok_resp = call_ffi(
+        "send_config_to_lan_peer",
+        &json!({
+            "engine_id": sender.engine_id(),
+            "peer_ip": "127.0.0.1",
+            "peer_port": port,
+            "peer_name": "Pixel-8",
+            "peer_id": "pixel-8-id"
+        }),
+    );
+    handle.join().expect("join receiver");
+    assert_eq!(ok_resp["ok"], json!(true));
+    assert_eq!(ok_resp["data"]["peer_name"], json!("Pixel-8"));
+
+    let dash = call_ffi(
+        "get_dashboard_state",
+        &json!({ "engine_id": sender.engine_id() }),
+    );
+    assert_eq!(dash["data"]["last_sync_peer_name"], json!("Pixel-8"));
+    assert_eq!(dash["data"]["needs_sync"], json!(false));
+}
