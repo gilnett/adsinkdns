@@ -16,6 +16,7 @@ import com.adsinkdns.app.adsinkdns_app.R
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
@@ -114,6 +115,7 @@ class AdSinkDnsVpnService : VpnService() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action
         if (action == ACTION_STOP) {
+            clearVpnActiveMarker()
             stopVpn()
             return START_NOT_STICKY
         }
@@ -154,6 +156,7 @@ class AdSinkDnsVpnService : VpnService() {
     }
 
     override fun onRevoke() {
+        clearVpnActiveMarker()
         stopVpn()
         super.onRevoke()
     }
@@ -304,6 +307,7 @@ class AdSinkDnsVpnService : VpnService() {
         tunOutput = FileOutputStream(established.fileDescriptor)
         activeDnsPort = localDnsPort
         isRunning.set(true)
+        writeVpnActiveMarker()
 
         val executor = ThreadPoolExecutor(
             2,
@@ -749,6 +753,20 @@ class AdSinkDnsVpnService : VpnService() {
             dnsResp[n - 2] == 0.toByte() &&
             dnsResp[n - 3] == 0.toByte() &&
             dnsResp[n - 4] == 0.toByte()
+    }
+
+    private fun writeVpnActiveMarker() {
+        try {
+            File(filesDir, "vpn_active.flag").writeText("1")
+        } catch (_: IOException) {
+        }
+    }
+
+    private fun clearVpnActiveMarker() {
+        try {
+            File(filesDir, "vpn_active.flag").delete()
+        } catch (_: SecurityException) {
+        }
     }
 
     private fun nextIpId(): Int {
