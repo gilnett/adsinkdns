@@ -791,6 +791,18 @@ fn dispatch_ffi_action(action: &str, args: Value) -> Result<Value, BridgeError> 
             let state = rt.block_on(engine.set_android_notifications_enabled(enabled))?;
             ok_json(state)
         }
+        "set_device_role" => {
+            let engine = get_engine(req_u64(&args, "engine_id")?)?;
+            let role = req_str(&args, "role")?;
+            let state = rt.block_on(engine.set_device_role(role))?;
+            ok_json(state)
+        }
+        "set_onboarding_completed" => {
+            let engine = get_engine(req_u64(&args, "engine_id")?)?;
+            let completed = req_bool(&args, "completed")?;
+            let state = rt.block_on(engine.set_onboarding_completed(completed))?;
+            ok_json(state)
+        }
         other => Err(BridgeError::MalformedPayload(format!(
             "Unsupported FFI action: {other}"
         ))),

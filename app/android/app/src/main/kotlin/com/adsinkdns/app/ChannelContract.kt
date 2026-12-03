@@ -11,7 +11,9 @@ object ChannelContract {
     const val METHOD_IS_VPN_ACTIVE = "isVpnActive"
     const val METHOD_REQUEST_NOTIFICATION_PERMISSION = "requestNotificationPermission"
     const val METHOD_SET_NOTIFICATIONS_ENABLED = "setNotificationsEnabled"
+    const val METHOD_OPEN_EXTERNAL_URL = "openExternalUrl"
     const val ARG_ENABLED = "enabled"
+    const val ARG_URL = "url"
 
     const val QR_CAMERA_CHANNEL = "com.adsinkdns.app/qr_camera"
     const val QR_CAMERA_FRAMES_EVENT_CHANNEL = "com.adsinkdns.app/qr_camera/frames"

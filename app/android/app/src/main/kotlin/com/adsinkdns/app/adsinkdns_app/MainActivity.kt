@@ -9,6 +9,7 @@ import android.hardware.camera2.CameraAccessException
 import android.hardware.camera2.CameraManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.Uri
 import android.net.VpnService
 import android.os.Build
 import com.adsinkdns.app.ChannelContract
@@ -166,6 +167,23 @@ class MainActivity : FlutterActivity() {
                     startService(intent)
                 }
                 result.success(true)
+            }
+
+            ChannelContract.METHOD_OPEN_EXTERNAL_URL -> {
+                val rawUrl = call.argument<String>(ChannelContract.ARG_URL)?.trim() ?: ""
+                if (!rawUrl.startsWith("https://")) {
+                    result.error("INVALID_URL", "Only https:// URLs are allowed", null)
+                    return
+                }
+                try {
+                    val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse(rawUrl)).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    startActivity(viewIntent)
+                    result.success(true)
+                } catch (e: Exception) {
+                    result.error("OPEN_URL_FAILED", e.message ?: "Failed to open URL", null)
+                }
             }
 
             else -> result.notImplemented()

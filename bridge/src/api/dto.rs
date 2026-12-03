@@ -230,6 +230,8 @@ pub struct DashboardStateDto {
     pub auto_sync_enabled: bool,
     pub open_in_background: bool,
     pub android_notifications_enabled: bool,
+    pub device_role: String,
+    pub onboarding_completed: bool,
     pub last_sync_at_unix: Option<u64>,
     pub last_sync_peer_id: Option<String>,
     pub last_sync_peer_name: Option<String>,
@@ -292,6 +294,7 @@ pub struct DnsLookupResultDto {
 pub struct LanPeerDto {
     pub dev_id: String,
     pub dev_name: String,
+    pub role: String,
     pub ip: String,
     pub port: u16,
     pub last_seen_secs_ago: u64,

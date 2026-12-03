@@ -228,6 +228,10 @@ pub struct PersistedCustomFilterUrl {
     pub rules_count: usize,
 }
 
+fn default_admin_role() -> String {
+    "admin".to_string()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PersistedV02Config {
     #[serde(default)]
@@ -248,6 +252,10 @@ pub struct PersistedV02Config {
     pub open_in_background: bool,
     #[serde(default = "default_true")]
     pub android_notifications_enabled: bool,
+    #[serde(default = "default_admin_role")]
+    pub device_role: String,
+    #[serde(default)]
+    pub onboarding_completed: bool,
     #[serde(default)]
     pub last_sync_at_unix: Option<u64>,
     #[serde(default)]
@@ -270,6 +278,8 @@ impl Default for PersistedV02Config {
             auto_sync_enabled: false,
             open_in_background: false,
             android_notifications_enabled: true,
+            device_role: default_admin_role(),
+            onboarding_completed: false,
             last_sync_at_unix: None,
             last_sync_peer_id: None,
             last_sync_peer_name: None,
@@ -1011,6 +1021,8 @@ mod tests {
             auto_sync_enabled: true,
             open_in_background: true,
             android_notifications_enabled: false,
+            device_role: "user".into(),
+            onboarding_completed: true,
             last_sync_at_unix: Some(1_765_000_000),
             last_sync_peer_id: Some("peer-123".into()),
             last_sync_peer_name: Some("Pixel-8".into()),

@@ -82,6 +82,27 @@ void FlutterWindow::SetupTrayChannel() {
         } else if (method == "restoreFromTray") {
           RestoreFromTray();
           result->Success(flutter::EncodableValue(true));
+        } else if (method == "openExternalUrl") {
+          std::string url;
+          if (const auto* args = std::get_if<flutter::EncodableMap>(call.arguments())) {
+            auto it = args->find(flutter::EncodableValue("url"));
+            if (it != args->end()) {
+              if (const auto* val = std::get_if<std::string>(&it->second)) {
+                url = *val;
+              }
+            }
+          }
+          if (url.rfind("https://", 0) != 0) {
+            result->Error("INVALID_URL", "Only https:// URLs are allowed");
+            return;
+          }
+          int len = MultiByteToWideChar(CP_UTF8, 0, url.c_str(), -1, nullptr, 0);
+          std::wstring wide_url(len > 0 ? len - 1 : 0, L'\0');
+          if (len > 1) {
+            MultiByteToWideChar(CP_UTF8, 0, url.c_str(), -1, &wide_url[0], len);
+          }
+          ShellExecuteW(nullptr, L"open", wide_url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+          result->Success(flutter::EncodableValue(true));
         } else {
           result->NotImplemented();
         }

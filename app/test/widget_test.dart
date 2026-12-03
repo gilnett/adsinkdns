@@ -215,6 +215,9 @@ void main() {
     await tester.tap(find.byKey(const Key('nav_pc_sync')));
     await tester.pump();
 
+    await tester.tap(find.byKey(const Key('manual_offline_sync_tile')));
+    await tester.pump();
+
     final syncField = tester.widget<TextField>(
       find.byKey(const Key('offline_sync_code_input')),
     );

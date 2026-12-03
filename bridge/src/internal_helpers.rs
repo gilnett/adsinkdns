@@ -175,6 +175,8 @@ pub struct EngineInner {
     pub auto_sync_enabled: AtomicBool,
     pub open_in_background: AtomicBool,
     pub android_notifications_enabled: AtomicBool,
+    pub device_role: RwLock<String>,
+    pub onboarding_completed: AtomicBool,
     pub last_sync_at_unix: Mutex<Option<u64>>,
     pub last_sync_peer_id: Mutex<Option<String>>,
     pub last_sync_peer_name: Mutex<Option<String>>,
@@ -416,6 +418,12 @@ impl EngineInner {
             android_notifications_enabled: self
                 .android_notifications_enabled
                 .load(Ordering::Relaxed),
+            device_role: self
+                .device_role
+                .read()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone(),
+            onboarding_completed: self.onboarding_completed.load(Ordering::Relaxed),
             last_sync_at_unix: *self
                 .last_sync_at_unix
                 .lock()
@@ -695,6 +703,8 @@ pub async fn init_engine_inner(
         auto_sync_enabled: AtomicBool::new(v02_cfg.auto_sync_enabled),
         open_in_background: AtomicBool::new(v02_cfg.open_in_background),
         android_notifications_enabled: AtomicBool::new(v02_cfg.android_notifications_enabled),
+        device_role: RwLock::new(v02_cfg.device_role.clone()),
+        onboarding_completed: AtomicBool::new(v02_cfg.onboarding_completed),
         last_sync_at_unix: Mutex::new(v02_cfg.last_sync_at_unix),
         last_sync_peer_id: Mutex::new(v02_cfg.last_sync_peer_id.clone()),
         last_sync_peer_name: Mutex::new(v02_cfg.last_sync_peer_name.clone()),
@@ -2878,6 +2888,8 @@ pub fn get_dashboard_state_inner(
         auto_sync_enabled: v02_snapshot.auto_sync_enabled,
         open_in_background: v02_snapshot.open_in_background,
         android_notifications_enabled: v02_snapshot.android_notifications_enabled,
+        device_role: v02_snapshot.device_role,
+        onboarding_completed: v02_snapshot.onboarding_completed,
         last_sync_at_unix: v02_snapshot.last_sync_at_unix,
         last_sync_peer_id: v02_snapshot.last_sync_peer_id,
         last_sync_peer_name: v02_snapshot.last_sync_peer_name,
@@ -3448,6 +3460,15 @@ pub fn list_lan_peers_inner(inner: &Arc<EngineInner>) -> Result<Vec<LanPeerDto>,
     if !inner.lan_sync_enabled.load(Ordering::Relaxed) {
         return Ok(Vec::new());
     }
+    let local_role = inner
+        .device_role
+        .read()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
+    if local_role == "user" {
+        // Privacy & isolation: User devices do not see other devices managed by the Admin.
+        return Ok(Vec::new());
+    }
     let _ = start_lan_sync_services(inner, 15354);
     let peers = {
         let guard = inner
@@ -3466,6 +3487,7 @@ pub fn list_lan_peers_inner(inner: &Arc<EngineInner>) -> Result<Vec<LanPeerDto>,
         .map(|p| LanPeerDto {
             dev_id: p.dev_id,
             dev_name: p.dev_name,
+            role: "user".to_string(),
             ip: p.ip.to_string(),
             port: p.port,
             last_seen_secs_ago: now.saturating_sub(p.last_seen_unix),
@@ -3483,6 +3505,16 @@ pub fn send_config_to_lan_peer_inner(
     peer_id: String,
 ) -> Result<LanSyncResultDto, BridgeError> {
     inner.ensure_not_shutdown()?;
+    let local_role = inner
+        .device_role
+        .read()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
+    if local_role == "user" {
+        return Err(BridgeError::Network(
+            "User devices cannot push configuration to other devices".to_string(),
+        ));
+    }
     if !inner.lan_sync_enabled.load(Ordering::Relaxed) {
         return Err(BridgeError::Network(
             "Local Wi-Fi Sync is disabled".to_string(),
@@ -3624,6 +3656,34 @@ pub fn set_android_notifications_enabled_inner(
     inner
         .android_notifications_enabled
         .store(enabled, Ordering::Relaxed);
+    inner.persist_dns_rules()?;
+    get_dashboard_state_inner(inner)
+}
+
+pub fn set_device_role_inner(
+    inner: &Arc<EngineInner>,
+    role: String,
+) -> Result<DashboardStateDto, BridgeError> {
+    inner.ensure_not_shutdown()?;
+    let normalized = role.trim().to_ascii_lowercase();
+    if normalized != "admin" && normalized != "user" {
+        return Err(BridgeError::MalformedPayload(format!(
+            "Invalid device role: {role}"
+        )));
+    }
+    *inner.device_role.write().unwrap_or_else(|p| p.into_inner()) = normalized;
+    inner.persist_dns_rules()?;
+    get_dashboard_state_inner(inner)
+}
+
+pub fn set_onboarding_completed_inner(
+    inner: &Arc<EngineInner>,
+    completed: bool,
+) -> Result<DashboardStateDto, BridgeError> {
+    inner.ensure_not_shutdown()?;
+    inner
+        .onboarding_completed
+        .store(completed, Ordering::Relaxed);
     inner.persist_dns_rules()?;
     get_dashboard_state_inner(inner)
 }

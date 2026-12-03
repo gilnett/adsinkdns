@@ -542,6 +542,8 @@ class DashboardStateDto {
     this.autoSyncEnabled = false,
     this.openInBackground = false,
     this.androidNotificationsEnabled = true,
+    this.deviceRole = 'admin',
+    this.onboardingCompleted = false,
     this.lastSyncAtUnix,
     this.lastSyncPeerId,
     this.lastSyncPeerName,
@@ -581,6 +583,11 @@ class DashboardStateDto {
       androidNotificationsEnabled: _parseBool(
         json['android_notifications_enabled'] ?? json['androidNotificationsEnabled'],
         true,
+      ),
+      deviceRole: (json['device_role'] ?? json['deviceRole'] ?? 'admin').toString(),
+      onboardingCompleted: _parseBool(
+        json['onboarding_completed'] ?? json['onboardingCompleted'],
+        false,
       ),
       lastSyncAtUnix: (json['last_sync_at_unix'] ?? json['lastSyncAtUnix']) == null
           ? null
@@ -623,6 +630,8 @@ class DashboardStateDto {
   final bool autoSyncEnabled;
   final bool openInBackground;
   final bool androidNotificationsEnabled;
+  final String deviceRole;
+  final bool onboardingCompleted;
   final int? lastSyncAtUnix;
   final String? lastSyncPeerId;
   final String? lastSyncPeerName;
@@ -777,6 +786,7 @@ class LanPeerDto {
   const LanPeerDto({
     required this.devId,
     required this.devName,
+    this.role = 'user',
     required this.ip,
     required this.port,
     required this.lastSeenSecsAgo,
@@ -786,6 +796,7 @@ class LanPeerDto {
     return LanPeerDto(
       devId: (json['dev_id'] ?? json['devId'] ?? '').toString(),
       devName: (json['dev_name'] ?? json['devName'] ?? 'Unknown').toString(),
+      role: (json['role'] ?? 'user').toString(),
       ip: (json['ip'] ?? '').toString(),
       port: _parseInt(json['port'], 15354),
       lastSeenSecsAgo: _parseInt(json['last_seen_secs_ago'] ?? json['lastSeenSecsAgo'], 0),
@@ -794,6 +805,7 @@ class LanPeerDto {
 
   final String devId;
   final String devName;
+  final String role;
   final String ip;
   final int port;
   final int lastSeenSecsAgo;

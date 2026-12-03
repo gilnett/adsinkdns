@@ -917,4 +917,28 @@ class AdSinkDnsEngine {
     ) as Map<String, dynamic>;
     return DashboardStateDto.fromJson(res);
   }
+
+  Future<DashboardStateDto> setDeviceRole({required String role}) async {
+    final res = RustLib.instance.callJson(
+      'set_device_role',
+      <String, Object?>{
+        'engine_id': _engineId,
+        'role': role,
+      },
+    ) as Map<String, dynamic>;
+    return DashboardStateDto.fromJson(res);
+  }
+
+  Future<DashboardStateDto> setOnboardingCompleted({
+    required bool completed,
+  }) async {
+    final res = RustLib.instance.callJson(
+      'set_onboarding_completed',
+      <String, Object?>{
+        'engine_id': _engineId,
+        'completed': completed,
+      },
+    ) as Map<String, dynamic>;
+    return DashboardStateDto.fromJson(res);
+  }
 }
