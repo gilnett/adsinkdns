@@ -167,6 +167,8 @@ class _AdSinkDnsAppState extends State<AdSinkDnsApp> {
   final TextEditingController _dnsLookupController =
       TextEditingController(text: 'doubleclick.net');
   final TextEditingController _syncCodeController = TextEditingController();
+  final TextEditingController _pasteSyncCodeController =
+      TextEditingController();
   final TextEditingController _deviceNameController = TextEditingController();
 
   int _sampleBlockedIdx = 0;
@@ -579,11 +581,7 @@ ipconfig /flushdns | Out-Null
   void _applyExportDto(ConfigSyncExportDto exported) {
     if (exported.syncCode.isNotEmpty) {
       _syncCodePs1 = exported.syncCode;
-      if (!_isUserRole) {
-        _syncCodeController.text = exported.syncCode;
-      } else if (_syncCodeController.text == _syncCodePs1) {
-        _syncCodeController.clear();
-      }
+      _syncCodeController.text = exported.syncCode;
     }
     _qrMatrixWidth = exported.qrMatrixWidth;
     _qrMatrixModules = exported.qrMatrixModules;
@@ -596,6 +594,7 @@ ipconfig /flushdns | Out-Null
     _pcCustomRuleController.dispose();
     _dnsLookupController.dispose();
     _syncCodeController.dispose();
+    _pasteSyncCodeController.dispose();
     _deviceNameController.dispose();
     super.dispose();
   }
@@ -1865,6 +1864,7 @@ ipconfig /flushdns | Out-Null
         }
       }
     }
+    _pasteSyncCodeController.clear();
     _recordSyncActivity('Synced from $adminName');
   }
 
@@ -3229,20 +3229,18 @@ ipconfig /flushdns | Out-Null
                     'Auto-detect',
                     style: TextStyle(fontSize: 11, color: _textSub),
                   ),
-                  Transform.scale(
-                    scale: 0.78,
-                    child: Switch(
-                      key: const Key('auto_detect_peers_switch'),
-                      value: _autoDetectLanPeers,
-                      activeTrackColor: _greenMain,
-                      onChanged: (val) {
-                        setState(() => _autoDetectLanPeers = val);
-                        if (val) {
-                          unawaited(_refreshLanPeers());
-                        }
-                      },
-                    ),
+                  const SizedBox(width: 6),
+                  _buildPillToggle(
+                    key: const Key('auto_detect_peers_switch'),
+                    value: _autoDetectLanPeers,
+                    onChanged: (val) {
+                      setState(() => _autoDetectLanPeers = val);
+                      if (val) {
+                        unawaited(_refreshLanPeers());
+                      }
+                    },
                   ),
+                  const SizedBox(width: 8),
                   _buildActionButton(
                     key: scanKey,
                     label: 'Scan',
@@ -3561,51 +3559,39 @@ ipconfig /flushdns | Out-Null
               );
               final pasteBtn = _buildActionButton(
                 key: const Key('paste_sync_code_btn'),
-                label: _isUserRole ? 'Connect' : 'Paste',
-                primary: _isUserRole,
+                label: 'Connect',
+                primary: true,
                 onTap: () =>
-                    _inspectAndStageSyncCode(_syncCodeController.text),
-              );
-              final syncField = _buildMonoTextField(
-                key: const Key('offline_sync_code_input'),
-                controller: _syncCodeController,
-                hintText: 'PS1:...',
+                    _inspectAndStageSyncCode(_pasteSyncCodeController.text),
               );
 
               if (_isUserRole) {
+                final pasteField = _buildMonoTextField(
+                  key: const Key('offline_sync_code_input'),
+                  controller: _pasteSyncCodeController,
+                  hintText: 'Paste Admin PS1:... code',
+                );
                 return Row(
                   children: <Widget>[
-                    Expanded(child: syncField),
+                    Expanded(child: pasteField),
                     const SizedBox(width: 6),
                     pasteBtn,
                   ],
                 );
               }
 
-              if (constraints.maxWidth < 220) {
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: <Widget>[
-                    syncField,
-                    const SizedBox(height: 6),
-                    Row(
-                      children: <Widget>[
-                        Expanded(child: copyBtn),
-                        const SizedBox(width: 6),
-                        Expanded(child: pasteBtn),
-                      ],
-                    ),
-                  ],
-                );
-              }
+              final exportField = _buildMonoTextField(
+                key: const Key('offline_sync_code_input'),
+                controller: _syncCodeController,
+                hintText: 'PS1:...',
+                readOnly: true,
+              );
 
               return Row(
                 children: <Widget>[
-                  Expanded(child: syncField),
+                  Expanded(child: exportField),
                   const SizedBox(width: 6),
                   copyBtn,
-                  const SizedBox(width: 6),
-                  pasteBtn,
                 ],
               );
             },
@@ -5425,12 +5411,14 @@ ipconfig /flushdns | Out-Null
     required Key key,
     required TextEditingController controller,
     required String hintText,
+    bool readOnly = false,
   }) {
     return SizedBox(
       height: 36,
       child: TextField(
         key: key,
         controller: controller,
+        readOnly: readOnly,
         style: TextStyle(
           fontSize: 12,
           fontFamily: 'Consolas',

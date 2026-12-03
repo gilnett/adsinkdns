@@ -233,6 +233,16 @@ void main() {
     await tester.pump();
     expect(find.byKey(const Key('lan_nearby_panel')), findsOneWidget);
 
+    // Switch to User role to test pasting Admin sync codes (Admin export is read-only)
+    await tester.tap(find.byKey(const Key('nav_pc_settings')));
+    await tester.pump();
+    await tester.drag(find.byType(ListView).first, const Offset(0, -400));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('role_user_btn')));
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('nav_pc_sync')));
+    await tester.pump();
+
     // Verify every invalid/quishing payload is rejected without mutating settings
     for (final badPayload in <String>[
       'http://phish.example/qr',
