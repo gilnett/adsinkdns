@@ -36,6 +36,9 @@
 # Local E2E scratch & temporary harnesses
 /tests_e2e/
 
+# Release bundles & distribution archives
+/dist/
+
 # IDE & OS metadata
 .idea/
 .vscode/
