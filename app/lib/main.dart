@@ -68,9 +68,9 @@ class _AdSinkDnsAppState extends State<AdSinkDnsApp> {
   static const MethodChannel _trayChannel =
       MethodChannel('com.adsinkdns.app/tray');
 
+  final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
   AdSinkDnsTab _currentTab = AdSinkDnsTab.home;
   LogFilterMode _logFilter = LogFilterMode.all;
-  SyncApplyMode _syncApplyMode = SyncApplyMode.merge;
   bool _sidebarCollapsed = false;
 
   ThemeModePreference _theme = ThemeModePreference.dark;
@@ -1684,8 +1684,9 @@ ipconfig /flushdns | Out-Null
     final listsCount =
         inspected.filterIds.length + inspected.customFilterUrls.length;
     final rulesCount = inspected.customDomains.length;
+    final dialogContext = _navigatorKey.currentContext ?? context;
     final accepted = await showDialog<bool>(
-      context: context,
+      context: dialogContext,
       builder: (dialogCtx) => AlertDialog(
         title: const Text('Accept Admin Sync'),
         content: Text(
@@ -1704,7 +1705,14 @@ ipconfig /flushdns | Out-Null
         ],
       ),
     );
-    if (accepted != true || !mounted) return;
+    if (accepted != true || !mounted) {
+      if (mounted) {
+        setState(() {
+          _inspectedSyncPayload = null;
+        });
+      }
+      return;
+    }
 
     await _applyStagedSyncPayload(SyncApplyMode.replace);
     final eng = widget.engine;
@@ -1810,25 +1818,24 @@ ipconfig /flushdns | Out-Null
     }
 
     final includeSettings = !trimmed.contains('INC=0');
-    setState(() {
-      _inspectedSyncPayload = ConfigSyncInspectDto(
-        devName: 'Desktop-Windows-PC',
-        ts: DateTime.now().millisecondsSinceEpoch ~/ 1000,
-        darkTheme: !trimmed.contains('TH=LIGHT'),
-        killSwitch: !trimmed.contains('KS=0'),
-        screenOffCutoff: !trimmed.contains('SC=0'),
-        safeSearch: !trimmed.contains('SS=0'),
-        includeSettings: includeSettings,
-        filterIds: parsedIds,
-        customFilterUrls: parsedUrls,
-        customDomains: parsedDoms,
-        lanIp: _lanSyncEnabled ? '192.168.1.42' : null,
-        lanPort: _lanSyncEnabled ? 42424 : null,
-      );
-    });
-    _showStatusBanner(
-      'Verified Ed25519 signature & Anti-Quishing rules. Ready to apply.',
+    final fallbackInspected = ConfigSyncInspectDto(
+      devName: 'Desktop-Windows-PC',
+      ts: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+      darkTheme: !trimmed.contains('TH=LIGHT'),
+      killSwitch: !trimmed.contains('KS=0'),
+      screenOffCutoff: !trimmed.contains('SC=0'),
+      safeSearch: !trimmed.contains('SS=0'),
+      includeSettings: includeSettings,
+      filterIds: parsedIds,
+      customFilterUrls: parsedUrls,
+      customDomains: parsedDoms,
+      lanIp: _lanSyncEnabled ? '192.168.1.42' : null,
+      lanPort: _lanSyncEnabled ? 42424 : null,
     );
+    setState(() {
+      _inspectedSyncPayload = fallbackInspected;
+    });
+    await _promptAcceptAdminSyncDialog(fallbackInspected, trimmed);
   }
 
   Future<void> _applyStagedSyncPayload(SyncApplyMode mode) async {
@@ -1845,7 +1852,6 @@ ipconfig /flushdns | Out-Null
         final exported = await eng.configSyncExport();
         if (!mounted) return;
         setState(() {
-          _syncApplyMode = mode;
           _applyDashboardDto(dash);
           _applyExportDto(exported);
           _inspectedSyncPayload = null;
@@ -1865,7 +1871,6 @@ ipconfig /flushdns | Out-Null
     if (staged == null) return;
 
     setState(() {
-      _syncApplyMode = mode;
       if (mode == SyncApplyMode.replace) {
         _filterCatalog = _filterCatalog
             .map(
@@ -2019,6 +2024,7 @@ ipconfig /flushdns | Out-Null
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
+      navigatorKey: _navigatorKey,
       title: 'AdSinkDNS',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
@@ -3265,7 +3271,6 @@ ipconfig /flushdns | Out-Null
           ),
         ),
         _buildManualOfflineSyncTile(),
-        if (_inspectedSyncPayload != null) _buildSyncPreviewMergeReplaceCard(),
       ],
     );
   }
@@ -3394,94 +3399,6 @@ ipconfig /flushdns | Out-Null
                 ],
               );
             },
-          ),
-          const SizedBox(height: 10),
-          Row(
-            children: <Widget>[
-              Expanded(
-                child: _buildActionButton(
-                  key: const Key('sync_merge_btn'),
-                  label: 'Merge Custom Rules',
-                  primary: _syncApplyMode == SyncApplyMode.merge,
-                  onTap: () => _applyStagedSyncPayload(SyncApplyMode.merge),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: _buildActionButton(
-                  key: const Key('sync_replace_btn'),
-                  label: 'Replace All Settings',
-                  primary: _syncApplyMode == SyncApplyMode.replace,
-                  onTap: () => _applyStagedSyncPayload(SyncApplyMode.replace),
-                ),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildSyncPreviewMergeReplaceCard() {
-    final p = _inspectedSyncPayload!;
-    return Container(
-      key: const Key('sync_preview_card'),
-      margin: const EdgeInsets.only(bottom: 10),
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: _bgCard,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: _greenMain),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: <Widget>[
-              Expanded(
-                child: Text(
-                  'Verified Payload from ${p.devName}',
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w700,
-                    color: _greenMain,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              _buildRefBadge('Ed25519 OK'),
-            ],
-          ),
-          const SizedBox(height: 6),
-          Text(
-            'Catalog Refs: ${p.filterIds.map((id) => '#$id').join(', ')} · '
-            'Custom URLs: ${p.customFilterUrls.length} · '
-            'Custom Domains: ${p.customDomains.length}',
-            style: TextStyle(fontSize: 11.5, color: _textSub),
-          ),
-          const SizedBox(height: 10),
-          Row(
-            children: <Widget>[
-              Expanded(
-                child: _buildActionButton(
-                  key: const Key('confirm_merge_btn'),
-                  label: 'Apply Merge',
-                  primary: true,
-                  onTap: () => _applyStagedSyncPayload(SyncApplyMode.merge),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: _buildActionButton(
-                  key: const Key('confirm_replace_btn'),
-                  label: 'Apply Replace',
-                  primary: false,
-                  onTap: () => _applyStagedSyncPayload(SyncApplyMode.replace),
-                ),
-              ),
-            ],
           ),
         ],
       ),
@@ -4813,8 +4730,6 @@ ipconfig /flushdns | Out-Null
                           scanKey: const Key('pc_scan_wifi_btn'),
                         ),
                         _buildManualOfflineSyncTile(),
-                        if (_inspectedSyncPayload != null)
-                          _buildSyncPreviewMergeReplaceCard(),
                       ],
                     ),
                   ),

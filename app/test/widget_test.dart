@@ -252,10 +252,10 @@ void main() {
       );
       await tester.tap(find.byKey(const Key('paste_sync_code_btn')));
       await tester.pump();
-      expect(find.byKey(const Key('sync_preview_card')), findsNothing);
+      expect(find.byKey(const Key('accept_admin_sync_btn')), findsNothing);
     }
 
-    // Valid PS1 payload passes inspection, shows preview card, and applies Replace mode
+    // Valid PS1 payload passes inspection, shows Accept Admin Sync popup, and applies Replace mode
     await tester.ensureVisible(
       find.byKey(const Key('offline_sync_code_input')),
     );
@@ -264,14 +264,11 @@ void main() {
       'PS1:F=1,4;U=https://adaway.org/hosts.txt;D=synced.example.org;KS=1;SS=1;SC=1;TH=DARK;SIG=9f8a',
     );
     await tester.tap(find.byKey(const Key('paste_sync_code_btn')));
-    await tester.pump();
-    expect(find.byKey(const Key('sync_preview_card')), findsOneWidget);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('accept_admin_sync_btn')), findsOneWidget);
 
-    await tester.ensureVisible(
-      find.byKey(const Key('confirm_replace_btn')),
-    );
-    await tester.tap(find.byKey(const Key('confirm_replace_btn')));
-    await tester.pump();
+    await tester.tap(find.byKey(const Key('accept_admin_sync_btn')));
+    await tester.pumpAndSettle();
     expect(
       find.textContaining('Applied Config Sync in Replace mode'),
       findsOneWidget,
