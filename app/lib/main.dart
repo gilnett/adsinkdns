@@ -14,8 +14,22 @@ Future<void> main() async {
   AdSinkDnsEngine? engine;
   try {
     await RustLib.init();
-    final dataDir =
-        '${Directory.systemTemp.path}${Platform.pathSeparator}adsinkdns_runtime';
+    var baseDir = Directory.systemTemp.path;
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      try {
+        final filesPath = await const MethodChannel('com.adsinkdns.app/vpn')
+            .invokeMethod<String>('getDataDir');
+        if (filesPath != null && filesPath.trim().isNotEmpty) {
+          baseDir = filesPath.trim();
+        }
+      } catch (_) {}
+    } else if (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows) {
+      final localAppData = Platform.environment['LOCALAPPDATA'];
+      if (localAppData != null && localAppData.trim().isNotEmpty) {
+        baseDir = '${localAppData.trim()}${Platform.pathSeparator}AdSinkDNS';
+      }
+    }
+    final dataDir = '$baseDir${Platform.pathSeparator}adsinkdns_runtime';
     Directory(dataDir).createSync(recursive: true);
     engine = await AdSinkDnsEngine.init(
       dataDir: dataDir,
@@ -426,6 +440,9 @@ ipconfig /flushdns | Out-Null
           dash.lastSyncAtUnix != _lastSyncAtUnix ||
           dash.lastSyncPeerName != _lastSyncPeerName ||
           dash.needsSync != _needsSync ||
+          dash.onboardingCompleted != _onboardingCompleted ||
+          dash.deviceRole != _deviceRole ||
+          dash.deviceName != _deviceName ||
           dash.customFilterUrls.length != _customFilterUrls.length ||
           dash.customDomains.length != _customDomains.length ||
           catalogRulesSum != currentRulesSum;
@@ -1462,8 +1479,7 @@ ipconfig /flushdns | Out-Null
                     ),
                   ),
                   const SizedBox(height: 12),
-                  _buildDeviceNameCard(),
-        _buildRoleSelectorCard(),
+                  _buildRoleSelectorCard(),
                 ] else if (_onboardingStep == 1) ...<Widget>[
                   Text(
                     'Recommended setup for this device:',

@@ -139,6 +139,10 @@ class MainActivity : FlutterActivity() {
                 result.success(isVpnActiveCrossProcess())
             }
 
+            ChannelContract.METHOD_GET_DATA_DIR -> {
+                result.success(filesDir.absolutePath)
+            }
+
             ChannelContract.METHOD_REQUEST_NOTIFICATION_PERMISSION -> {
                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
                     result.success(true)
