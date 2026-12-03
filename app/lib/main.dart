@@ -91,6 +91,8 @@ class _AdSinkDnsAppState extends State<AdSinkDnsApp> {
   final Map<String, int> _peerLastSyncAtUnix = <String, int>{};
   bool _isSendingLanSync = false;
   bool _isAutoSyncing = false;
+  bool _autoDetectLanPeers = true;
+  int _pollTickCount = 0;
   bool _killSwitchArmed = true;
   bool _screenOffCutoff = true;
   bool _safeSearchEnabled = true;
@@ -432,6 +434,27 @@ ipconfig /flushdns | Out-Null
           _applyDashboardDto(dash);
         });
       }
+      _pollTickCount++;
+      if (!_isUserRole &&
+          _lanSyncEnabled &&
+          _autoDetectLanPeers &&
+          _pollTickCount % 5 == 0) {
+        final peers = await eng.listLanPeers();
+        if (mounted) {
+          final changedPeers = peers.length != _lanPeers.length ||
+              peers.asMap().entries.any(
+                    (e) =>
+                        e.value.devId != _lanPeers[e.key].devId ||
+                        e.value.devName != _lanPeers[e.key].devName ||
+                        e.value.ip != _lanPeers[e.key].ip,
+                  );
+          if (changedPeers) {
+            setState(() {
+              _lanPeers = peers;
+            });
+          }
+        }
+      }
       if (!_isUserRole &&
           _autoSyncEnabled &&
           _lanSyncEnabled &&
@@ -588,9 +611,17 @@ ipconfig /flushdns | Out-Null
         setState(() => _applyDashboardDto(dash));
       } catch (_) {}
     }
+    if (mounted) {
+      _showStatusBanner('Device name saved: $trimmed');
+    }
   }
 
   Future<void> _completeOnboarding() async {
+    final pendingName = _deviceNameController.text.trim();
+    if (pendingName.isNotEmpty && pendingName != _deviceName) {
+      await _saveDeviceName(pendingName);
+    }
+    if (!mounted) return;
     setState(() {
       _onboardingCompleted = true;
       _onboardingStep = 0;
@@ -1431,7 +1462,8 @@ ipconfig /flushdns | Out-Null
                     ),
                   ),
                   const SizedBox(height: 12),
-                  _buildRoleSelectorCard(),
+                  _buildDeviceNameCard(),
+        _buildRoleSelectorCard(),
                 ] else if (_onboardingStep == 1) ...<Widget>[
                   Text(
                     'Recommended setup for this device:',
@@ -3137,26 +3169,54 @@ ipconfig /flushdns | Out-Null
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: <Widget>[
-              Text(
-                'Devices on Same Wi-Fi',
-                style: TextStyle(
-                  fontSize: 13.5,
-                  fontWeight: FontWeight.w700,
-                  color: _textMain,
+              Expanded(
+                child: Text(
+                  'Devices on Same Wi-Fi',
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w700,
+                    color: _textMain,
+                  ),
                 ),
               ),
-              _buildActionButton(
-                key: scanKey,
-                label: 'Scan',
-                primary: false,
-                onTap: _refreshLanPeers,
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Text(
+                    'Auto-detect',
+                    style: TextStyle(fontSize: 11, color: _textSub),
+                  ),
+                  Transform.scale(
+                    scale: 0.78,
+                    child: Switch(
+                      key: const Key('auto_detect_peers_switch'),
+                      value: _autoDetectLanPeers,
+                      activeTrackColor: _greenMain,
+                      onChanged: (val) {
+                        setState(() => _autoDetectLanPeers = val);
+                        if (val) {
+                          unawaited(_refreshLanPeers());
+                        }
+                      },
+                    ),
+                  ),
+                  _buildActionButton(
+                    key: scanKey,
+                    label: 'Scan',
+                    primary: false,
+                    onTap: _refreshLanPeers,
+                  ),
+                ],
               ),
             ],
           ),
           const SizedBox(height: 8),
           if (_lanPeers.isEmpty)
             Text(
-              'No other AdSinkDNS device found on this Wi-Fi yet. Tap Scan.',
+              _autoDetectLanPeers
+                  ? 'Listening for AdSinkDNS devices on Wi-Fi...'
+                  : 'No other AdSinkDNS device found on this Wi-Fi yet. Tap Scan.',
               style: TextStyle(fontSize: 11.5, color: _textSub),
             )
           else
@@ -3598,6 +3658,7 @@ ipconfig /flushdns | Out-Null
             value: _openInBackground,
             onChanged: (_) => _toggleOpenInBackground(),
           ),
+        _buildDeviceNameCard(),
         _buildRoleSelectorCard(),
         Padding(
           padding: const EdgeInsets.only(bottom: 9),
@@ -3618,6 +3679,73 @@ ipconfig /flushdns | Out-Null
         const SizedBox(height: 8),
         _buildDiagnosticsPanel(),
       ],
+    );
+  }
+
+  Widget _buildDeviceNameCard() {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 9),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: _bgCard,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: _borderSubtle),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text(
+            'Your Name / Device Name',
+            style: TextStyle(
+              fontSize: 13.5,
+              fontWeight: FontWeight.w600,
+              color: _textMain,
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            'Used to identify your device to the Admin and on Wi-Fi',
+            style: TextStyle(fontSize: 11.5, color: _textSub),
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: TextField(
+                  key: const Key('setting_device_name_input'),
+                  controller: _deviceNameController,
+                  style: TextStyle(fontSize: 13, color: _textMain),
+                  decoration: InputDecoration(
+                    hintText: 'e.g. Gilles-PC or Leo-Phone',
+                    hintStyle: TextStyle(fontSize: 12, color: _textSub),
+                    filled: true,
+                    fillColor: _bgInput,
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(8),
+                      borderSide: BorderSide(color: _borderSubtle),
+                    ),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(8),
+                      borderSide: BorderSide(color: _borderSubtle),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              _buildActionButton(
+                key: const Key('setting_device_name_save_btn'),
+                label: 'Save',
+                primary: true,
+                onTap: () => _saveDeviceName(_deviceNameController.text),
+              ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 
@@ -5085,7 +5213,8 @@ ipconfig /flushdns | Out-Null
                           value: _androidNotificationsEnabled,
                           onChanged: (_) => _toggleAndroidNotifications(),
                         ),
-                      _buildRoleSelectorCard(),
+                      _buildDeviceNameCard(),
+        _buildRoleSelectorCard(),
                       Padding(
                         padding: const EdgeInsets.only(bottom: 9),
                         child: SizedBox(

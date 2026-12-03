@@ -3736,5 +3736,9 @@ pub fn set_device_name_inner(
         .write()
         .unwrap_or_else(|p| p.into_inner()) = trimmed;
     inner.persist_settings()?;
+    if inner.lan_sync_enabled.load(Ordering::Relaxed) {
+        stop_lan_sync_services(inner);
+        let _ = start_lan_sync_services(inner, 15354);
+    }
     get_dashboard_state_inner(inner)
 }
