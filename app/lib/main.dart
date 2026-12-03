@@ -88,7 +88,9 @@ class _AdSinkDnsAppState extends State<AdSinkDnsApp> {
   String? _lastSyncPeerName;
   bool _needsSync = false;
   List<LanPeerDto> _lanPeers = const <LanPeerDto>[];
+  final Map<String, int> _peerLastSyncAtUnix = <String, int>{};
   bool _isSendingLanSync = false;
+  bool _isAutoSyncing = false;
   bool _killSwitchArmed = true;
   bool _screenOffCutoff = true;
   bool _safeSearchEnabled = true;
@@ -419,11 +421,24 @@ ipconfig /flushdns | Out-Null
           dash.activeListsCount != _activeListsCount ||
           dash.uptimeSecs != _uptimeSecs ||
           dash.dnsListenAddr != _dnsListenAddr ||
+          dash.lastSyncAtUnix != _lastSyncAtUnix ||
+          dash.lastSyncPeerName != _lastSyncPeerName ||
+          dash.needsSync != _needsSync ||
+          dash.customFilterUrls.length != _customFilterUrls.length ||
+          dash.customDomains.length != _customDomains.length ||
           catalogRulesSum != currentRulesSum;
       if (changed) {
         setState(() {
           _applyDashboardDto(dash);
         });
+      }
+      if (!_isUserRole &&
+          _autoSyncEnabled &&
+          _lanSyncEnabled &&
+          _needsSync &&
+          !_isAutoSyncing &&
+          !_isSendingLanSync) {
+        unawaited(_triggerAutoSyncIfNeeded());
       }
       if (_qrMatrixWidth == 0) {
         final exported = await eng.configSyncExport();
@@ -467,8 +482,19 @@ ipconfig /flushdns | Out-Null
     _androidNotificationsEnabled = dash.androidNotificationsEnabled;
     _deviceRole = dash.deviceRole;
     _onboardingCompleted = dash.onboardingCompleted;
+    final prevSyncAt = _lastSyncAtUnix;
     _lastSyncAtUnix = dash.lastSyncAtUnix;
     _lastSyncPeerName = dash.lastSyncPeerName;
+    if (dash.lastSyncAtUnix != null &&
+        dash.lastSyncAtUnix! > 0 &&
+        dash.lastSyncAtUnix != prevSyncAt &&
+        _isUserRole) {
+      final adminLabel =
+          (dash.lastSyncPeerName != null && dash.lastSyncPeerName!.isNotEmpty)
+              ? dash.lastSyncPeerName!
+              : 'Admin';
+      _recordSyncActivityAt(dash.lastSyncAtUnix!, 'Synced from $adminLabel');
+    }
     _needsSync = dash.needsSync;
     _safeSearchEnabled = dash.safesearchEnabled;
     if (Platform.isWindows) {
@@ -511,14 +537,25 @@ ipconfig /flushdns | Out-Null
   bool get _isDark => _theme == ThemeModePreference.dark;
   bool get _isUserRole => _deviceRole == 'user';
 
-  void _recordSyncActivity(String text) {
-    final now = DateTime.now().toLocal();
-    final hh = now.hour.toString().padLeft(2, '0');
-    final mm = now.minute.toString().padLeft(2, '0');
-    _syncActivityLog.insert(0, '$hh:$mm - $text');
+  String _formatTimeHHMM(int unixSecs) {
+    final dt = DateTime.fromMillisecondsSinceEpoch(unixSecs * 1000).toLocal();
+    final hh = dt.hour.toString().padLeft(2, '0');
+    final mm = dt.minute.toString().padLeft(2, '0');
+    return '$hh:$mm';
+  }
+
+  void _recordSyncActivityAt(int unixSecs, String text) {
+    final entry = '${_formatTimeHHMM(unixSecs)} - $text';
+    if (_syncActivityLog.isNotEmpty && _syncActivityLog.first == entry) return;
+    _syncActivityLog.insert(0, entry);
     if (_syncActivityLog.length > 3) {
       _syncActivityLog.removeRange(3, _syncActivityLog.length);
     }
+  }
+
+  void _recordSyncActivity(String text) {
+    final nowSecs = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    _recordSyncActivityAt(nowSecs, text);
   }
 
   Future<void> _setDeviceRole(String role) async {
@@ -968,16 +1005,33 @@ ipconfig /flushdns | Out-Null
 
   Future<void> _triggerAutoSyncIfNeeded() async {
     final eng = widget.engine;
-    if (eng == null || !_autoSyncEnabled || !_lanSyncEnabled) return;
+    if (eng == null ||
+        !_autoSyncEnabled ||
+        !_lanSyncEnabled ||
+        _isUserRole ||
+        _isAutoSyncing) {
+      return;
+    }
+    _isAutoSyncing = true;
     try {
       final res = await eng.syncIfNeeded();
       if (res != null && mounted) {
         final dash = await eng.getDashboardState();
         if (!mounted) return;
-        setState(() => _applyDashboardDto(dash));
+        setState(() {
+          _peerLastSyncAtUnix[res.peerName] = res.syncedAtUnix;
+          _applyDashboardDto(dash);
+          _recordSyncActivityAt(
+            res.syncedAtUnix,
+            'Auto-synced to ${res.peerName} (ACK OK)',
+          );
+        });
         _showStatusBanner(res.message);
       }
-    } catch (_) {}
+    } catch (_) {
+    } finally {
+      _isAutoSyncing = false;
+    }
   }
 
   Future<void> _sendToActiveLanPeer([LanPeerDto? specificPeer]) async {
@@ -1009,8 +1063,13 @@ ipconfig /flushdns | Out-Null
       final dash = await eng.getDashboardState();
       if (!mounted) return;
       setState(() {
+        _peerLastSyncAtUnix[target.devId] = res.syncedAtUnix;
+        _peerLastSyncAtUnix[res.peerName] = res.syncedAtUnix;
         _applyDashboardDto(dash);
-        _recordSyncActivity('Pushed to ${res.peerName} (ACK OK)');
+        _recordSyncActivityAt(
+          res.syncedAtUnix,
+          'Pushed to ${res.peerName} (ACK OK)',
+        );
       });
       _showStatusBanner(res.message);
     } catch (e) {
@@ -3131,7 +3190,16 @@ ipconfig /flushdns | Out-Null
                             ),
                           ),
                           Text(
-                            peer.ip,
+                            () {
+                              final syncedAt = _peerLastSyncAtUnix[peer.devId] ??
+                                  _peerLastSyncAtUnix[peer.devName] ??
+                                  (_lastSyncPeerName == peer.devName
+                                      ? _lastSyncAtUnix
+                                      : null);
+                              return syncedAt != null
+                                  ? '${peer.ip} · Synced ${_formatTimeHHMM(syncedAt)}'
+                                  : peer.ip;
+                            }(),
                             style: TextStyle(
                               fontSize: 11,
                               fontFamily: 'Consolas',
@@ -3245,7 +3313,22 @@ ipconfig /flushdns | Out-Null
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
                     Text(
-                      _isUserRole ? 'Scan Admin QR Code' : 'Scan PC QR Code',
+                      () {
+                        final hasSynced = _isUserRole &&
+                            ((_lastSyncPeerName != null &&
+                                    _lastSyncPeerName!.isNotEmpty) ||
+                                _lastSyncAtUnix != null);
+                        if (hasSynced) {
+                          final adminLabel = (_lastSyncPeerName != null &&
+                                  _lastSyncPeerName!.isNotEmpty)
+                              ? _lastSyncPeerName!
+                              : 'Admin';
+                          return 'Connected to $adminLabel';
+                        }
+                        return _isUserRole
+                            ? 'Scan Admin QR Code'
+                            : 'Scan PC QR Code';
+                      }(),
                       style: TextStyle(
                         fontSize: 13.5,
                         fontWeight: FontWeight.w600,
@@ -3254,7 +3337,12 @@ ipconfig /flushdns | Out-Null
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      'Import signed rules directly using your camera',
+                      (_isUserRole &&
+                              ((_lastSyncPeerName != null &&
+                                      _lastSyncPeerName!.isNotEmpty) ||
+                                  _lastSyncAtUnix != null))
+                          ? 'Connection active · Last sync ${_formatLastSyncDate(_lastSyncAtUnix)}'
+                          : 'Import signed rules directly using your camera',
                       style: TextStyle(fontSize: 11.5, color: _textSub),
                     ),
                   ],
@@ -3263,7 +3351,12 @@ ipconfig /flushdns | Out-Null
               const SizedBox(width: 10),
               _buildActionButton(
                 key: const Key('mob_qr_scanner_box'),
-                label: 'Scan QR',
+                label: (_isUserRole &&
+                        ((_lastSyncPeerName != null &&
+                                _lastSyncPeerName!.isNotEmpty) ||
+                            _lastSyncAtUnix != null))
+                    ? 'Re-scan'
+                    : 'Scan QR',
                 primary: !_isUserRole ? false : true,
                 onTap: _triggerPhoneQrScanner,
               ),

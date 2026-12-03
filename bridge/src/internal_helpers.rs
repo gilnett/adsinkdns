@@ -3418,7 +3418,7 @@ async fn handle_incoming_lan_sync(
     let inspect_res = config_sync_inspect_inner(inner, payload.clone());
     match inspect_res {
         Ok(inspected) => {
-            if let Err(err) = config_sync_apply_inner(inner, payload, "merge".to_string()) {
+            if let Err(err) = config_sync_apply_inner(inner, payload, "replace".to_string()) {
                 let msg = format!("ERR:{err}\n");
                 let _ = stream.write_all(msg.as_bytes()).await;
                 return Err(err);
@@ -3611,6 +3611,14 @@ pub fn sync_if_needed_inner(inner: &Arc<EngineInner>) -> Result<Option<LanSyncRe
     {
         return Ok(None);
     }
+    let role = inner
+        .device_role
+        .read()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
+    if role.eq_ignore_ascii_case("user") {
+        return Ok(None);
+    }
     let current_hash = compute_v02_config_hash(&inner.snapshot_v02_config());
     let last_hash = inner
         .last_synced_config_hash
@@ -3625,24 +3633,31 @@ pub fn sync_if_needed_inner(inner: &Arc<EngineInner>) -> Result<Option<LanSyncRe
     if peers.is_empty() {
         return Ok(None);
     }
-    let preferred_id = inner
-        .last_sync_peer_id
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .clone();
-    let target = preferred_id
-        .as_deref()
-        .and_then(|id| peers.iter().find(|p| p.dev_id == id))
-        .unwrap_or(&peers[0]);
-
-    let res = send_config_to_lan_peer_inner(
-        inner,
-        target.ip.clone(),
-        target.port,
-        target.dev_name.clone(),
-        target.dev_id.clone(),
-    )?;
-    Ok(Some(res))
+    let mut last_res: Option<LanSyncResultDto> = None;
+    let mut first_err: Option<BridgeError> = None;
+    for target in &peers {
+        match send_config_to_lan_peer_inner(
+            inner,
+            target.ip.clone(),
+            target.port,
+            target.dev_name.clone(),
+            target.dev_id.clone(),
+        ) {
+            Ok(res) => last_res = Some(res),
+            Err(err) => {
+                if first_err.is_none() {
+                    first_err = Some(err);
+                }
+            }
+        }
+    }
+    if let Some(res) = last_res {
+        Ok(Some(res))
+    } else if let Some(err) = first_err {
+        Err(err)
+    } else {
+        Ok(None)
+    }
 }
 
 pub fn set_auto_sync_enabled_inner(
