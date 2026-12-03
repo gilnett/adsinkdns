@@ -941,4 +941,15 @@ class AdSinkDnsEngine {
     ) as Map<String, dynamic>;
     return DashboardStateDto.fromJson(res);
   }
+
+  Future<DashboardStateDto> setDeviceName({required String name}) async {
+    final res = RustLib.instance.callJson(
+      'set_device_name',
+      <String, Object?>{
+        'engine_id': _engineId,
+        'name': name,
+      },
+    ) as Map<String, dynamic>;
+    return DashboardStateDto.fromJson(res);
+  }
 }

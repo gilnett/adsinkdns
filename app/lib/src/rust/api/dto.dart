@@ -528,6 +528,7 @@ class RecentDnsQueryDto {
 class DashboardStateDto {
   const DashboardStateDto({
     this.appVersion = '0.2.2',
+    this.deviceName = 'AdSinkDNS',
     required this.shieldActive,
     required this.status,
     required this.dnsListenAddr,
@@ -567,6 +568,7 @@ class DashboardStateDto {
 
     return DashboardStateDto(
       appVersion: (json['app_version'] ?? json['appVersion'] ?? '0.2.2').toString(),
+      deviceName: (json['device_name'] ?? json['deviceName'] ?? 'AdSinkDNS').toString(),
       shieldActive: _parseBool(json['shield_active'] ?? json['shieldActive']),
       status: ProtectionStatus.fromJson(json['status']),
       dnsListenAddr: (json['dns_listen_addr'] ?? json['dnsListenAddr'] ?? '127.0.0.1:15353').toString(),
@@ -616,6 +618,7 @@ class DashboardStateDto {
   }
 
   final String appVersion;
+  final String deviceName;
   final bool shieldActive;
   final ProtectionStatus status;
   final String dnsListenAddr;

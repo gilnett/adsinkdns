@@ -160,7 +160,7 @@ pub struct StagedTransfer {
 
 pub struct EngineInner {
     pub dev_id: String,
-    pub device_name: String,
+    pub device_name: RwLock<String>,
     pub data_dir: PathBuf,
     pub dns_port: u16,
     pub p2p_port: u16,
@@ -213,6 +213,13 @@ pub struct EngineInner {
 }
 
 impl EngineInner {
+    pub fn device_name_str(&self) -> String {
+        self.device_name
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
     pub fn ensure_not_shutdown(&self) -> Result<(), BridgeError> {
         if self.is_shutdown.load(Ordering::SeqCst) {
             return Err(BridgeError::Network(
@@ -367,7 +374,7 @@ impl EngineInner {
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let settings = AppSettings {
-            device_name: self.device_name.clone(),
+            device_name: self.device_name_str(),
             theme: match theme {
                 ThemeModePreference::Dark => ThemePreference::Dark,
                 ThemeModePreference::Light => ThemePreference::Light,
@@ -688,7 +695,15 @@ pub async fn init_engine_inner(
 
     let inner = Arc::new(EngineInner {
         dev_id: dev_id.clone(),
-        device_name,
+        device_name: RwLock::new(
+            if (settings.device_name.trim().is_empty() || settings.device_name == "AdSinkDNS")
+                && !device_name.trim().is_empty()
+            {
+                device_name
+            } else {
+                settings.device_name.clone()
+            },
+        ),
         data_dir: path,
         dns_port,
         p2p_port,
@@ -1306,7 +1321,7 @@ pub fn create_qr_payload_inner(inner: &Arc<EngineInner>) -> Result<QrPayloadDto,
     inner.ensure_not_shutdown()?;
     let payload = QrPairingPayload::create(
         inner.dev_id.clone(),
-        inner.device_name.clone(),
+        inner.device_name_str(),
         "127.0.0.1".to_string(),
         inner.p2p_port,
         &inner.identity,
@@ -1454,7 +1469,7 @@ pub async fn connect_peer_manual_inner(
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(peer_eng) = reg.get(&format!("{parsed_ip}:{port}")) {
-            (peer_eng.dev_id.clone(), peer_eng.device_name.clone())
+            (peer_eng.dev_id.clone(), peer_eng.device_name_str())
         } else {
             (
                 format!("dev_{}", &peer_pk_hex[..12]),
@@ -2874,6 +2889,7 @@ pub fn get_dashboard_state_inner(
 
     Ok(DashboardStateDto {
         app_version: env!("CARGO_PKG_VERSION").to_string(),
+        device_name: inner.device_name_str(),
         shield_active,
         status,
         dns_listen_addr,
@@ -3197,9 +3213,10 @@ pub fn config_sync_export_inner(
         (None, None)
     };
 
+    let dev_name_now = inner.device_name_str();
     let payload = QrConfigSyncPayload::create_signed(
         &inner.identity,
-        &inner.device_name,
+        &dev_name_now,
         inner.current_unix_secs(),
         flags,
         filter_ids,
@@ -3339,7 +3356,7 @@ pub fn start_lan_sync_services(inner: &Arc<EngineInner>, tcp_port: u16) -> Resul
 
     let eng_weak = Arc::downgrade(inner);
     let dev_id = inner.dev_id.clone();
-    let device_name = inner.device_name.clone();
+    let device_name = inner.device_name_str();
     let identity = inner.identity.clone();
 
     global_runtime().spawn(async move {
@@ -3685,5 +3702,24 @@ pub fn set_onboarding_completed_inner(
         .onboarding_completed
         .store(completed, Ordering::Relaxed);
     inner.persist_dns_rules()?;
+    get_dashboard_state_inner(inner)
+}
+
+pub fn set_device_name_inner(
+    inner: &Arc<EngineInner>,
+    name: String,
+) -> Result<DashboardStateDto, BridgeError> {
+    inner.ensure_not_shutdown()?;
+    let trimmed = name.trim().to_string();
+    if trimmed.is_empty() {
+        return Err(BridgeError::MalformedPayload(
+            "Device name cannot be empty".to_string(),
+        ));
+    }
+    *inner
+        .device_name
+        .write()
+        .unwrap_or_else(|p| p.into_inner()) = trimmed;
+    inner.persist_settings()?;
     get_dashboard_state_inner(inner)
 }

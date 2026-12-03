@@ -96,6 +96,7 @@ class _AdSinkDnsAppState extends State<AdSinkDnsApp> {
   bool _pcQrCodeAuthorized = false;
 
   String _appVersion = '0.2.2';
+  String _deviceName = 'AdSinkDNS';
   String _dnsListenAddr = '127.0.0.1:15353';
   int _totalQueries = 485;
   int _blockedQueries = 142;
@@ -126,6 +127,8 @@ class _AdSinkDnsAppState extends State<AdSinkDnsApp> {
   final TextEditingController _dnsLookupController =
       TextEditingController(text: 'doubleclick.net');
   final TextEditingController _syncCodeController = TextEditingController();
+  final TextEditingController _deviceNameController =
+      TextEditingController(text: 'AdSinkDNS');
 
   int _sampleBlockedIdx = 0;
   static const List<String> _sampleBlockedDomains = <String>[
@@ -444,6 +447,13 @@ ipconfig /flushdns | Out-Null
           dash.shieldActive || dash.status == ProtectionStatus.active;
     }
     _appVersion = dash.appVersion.isNotEmpty ? dash.appVersion : _appVersion;
+    if (dash.deviceName.isNotEmpty) {
+      _deviceName = dash.deviceName;
+      if (_deviceNameController.text.isEmpty ||
+          _deviceNameController.text == 'AdSinkDNS') {
+        _deviceNameController.text = _deviceName;
+      }
+    }
     _dnsListenAddr = dash.dnsListenAddr;
     _totalQueries = dash.totalQueries;
     _blockedQueries = dash.blockedQueries;
@@ -494,6 +504,7 @@ ipconfig /flushdns | Out-Null
     _pcCustomRuleController.dispose();
     _dnsLookupController.dispose();
     _syncCodeController.dispose();
+    _deviceNameController.dispose();
     super.dispose();
   }
 
@@ -522,6 +533,20 @@ ipconfig /flushdns | Out-Null
     if (eng != null) {
       try {
         final dash = await eng.setDeviceRole(role: normalized);
+        if (!mounted) return;
+        setState(() => _applyDashboardDto(dash));
+      } catch (_) {}
+    }
+  }
+
+  Future<void> _saveDeviceName(String rawName) async {
+    final trimmed = rawName.trim();
+    if (trimmed.isEmpty) return;
+    setState(() => _deviceName = trimmed);
+    final eng = widget.engine;
+    if (eng != null) {
+      try {
+        final dash = await eng.setDeviceName(name: trimmed);
         if (!mounted) return;
         setState(() => _applyDashboardDto(dash));
       } catch (_) {}
@@ -1265,7 +1290,7 @@ ipconfig /flushdns | Out-Null
   }
 
   Widget _buildOnboardingWizard(bool isDesktop) {
-    final steps = <String>['Device Role', 'OS Experience', 'Support & Ready'];
+    final steps = <String>['Your Name & Role', 'OS Experience', 'Support & Ready'];
     return Center(
       child: ConstrainedBox(
         constraints: BoxConstraints(maxWidth: isDesktop ? 560 : 440),
@@ -1281,26 +1306,72 @@ ipconfig /flushdns | Out-Null
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: <Widget>[
-                Text(
-                  'Welcome to AdSinkDNS',
-                  style: TextStyle(
-                    fontSize: 20,
-                    fontWeight: FontWeight.w700,
-                    color: _textMain,
-                  ),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  'Step ${_onboardingStep + 1} of 3: ${steps[_onboardingStep]}',
-                  style: const TextStyle(fontSize: 12.5, color: _greenMain),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: <Widget>[
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Text(
+                            'Welcome to AdSinkDNS',
+                            style: TextStyle(
+                              fontSize: 20,
+                              fontWeight: FontWeight.w700,
+                              color: _textMain,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            'Step ${_onboardingStep + 1} of 3: ${steps[_onboardingStep]}',
+                            style: const TextStyle(fontSize: 12.5, color: _greenMain),
+                          ),
+                        ],
+                      ),
+                    ),
+                    _buildActionButton(
+                      key: const Key('onboarding_skip_btn'),
+                      label: 'Skip',
+                      primary: false,
+                      onTap: _completeOnboarding,
+                    ),
+                  ],
                 ),
                 const SizedBox(height: 16),
                 if (_onboardingStep == 0) ...<Widget>[
                   Text(
-                    'Choose how this device will be used:',
-                    style: TextStyle(fontSize: 13, color: _textMain),
+                    'Your Name / Device Name',
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      color: _textMain,
+                    ),
                   ),
-                  const SizedBox(height: 10),
+                  const SizedBox(height: 6),
+                  TextField(
+                    key: const Key('onboarding_device_name_input'),
+                    controller: _deviceNameController,
+                    style: TextStyle(fontSize: 13, color: _textMain),
+                    decoration: InputDecoration(
+                      hintText: 'e.g. Gilles-PC or Leo-Phone',
+                      hintStyle: TextStyle(fontSize: 12, color: _textSub),
+                      filled: true,
+                      fillColor: _bgInput,
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 10,
+                      ),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(8),
+                        borderSide: BorderSide(color: _borderSubtle),
+                      ),
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(8),
+                        borderSide: BorderSide(color: _borderSubtle),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
                   _buildRoleSelectorCard(),
                 ] else if (_onboardingStep == 1) ...<Widget>[
                   Text(
@@ -1351,11 +1422,15 @@ ipconfig /flushdns | Out-Null
                       key: const Key('onboarding_next_btn'),
                       label: _onboardingStep == 2 ? 'Finish Setup' : 'Next',
                       primary: true,
-                      onTap: () {
+                      onTap: () async {
+                        if (_onboardingStep == 0) {
+                          await _saveDeviceName(_deviceNameController.text);
+                        }
+                        if (!mounted) return;
                         if (_onboardingStep < 2) {
                           setState(() => _onboardingStep += 1);
                         } else {
-                          _completeOnboarding();
+                          await _completeOnboarding();
                         }
                       },
                     ),
@@ -1452,20 +1527,91 @@ ipconfig /flushdns | Out-Null
           Row(
             children: <Widget>[
               Expanded(
-                child: _buildActionButton(
+                child: GestureDetector(
                   key: const Key('donate_btn'),
-                  label: 'Donate (Buy Me a Coffee)',
-                  primary: true,
+                  behavior: HitTestBehavior.opaque,
                   onTap: () => _openExternalUrl('https://buymeacoffee.com/gilnett'),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 9,
+                    ),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFFDD00),
+                      borderRadius: BorderRadius.circular(7),
+                    ),
+                    child: const Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: <Widget>[
+                        SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CustomPaint(painter: _BuyMeACoffeeLogoPainter()),
+                        ),
+                        SizedBox(width: 8),
+                        Flexible(
+                          child: Text(
+                            'Donate',
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: Color(0xFF0A0F0D),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
               ),
               const SizedBox(width: 8),
               Expanded(
-                child: _buildActionButton(
+                child: GestureDetector(
                   key: const Key('github_bug_btn'),
-                  label: 'GitHub / Bugs',
-                  primary: false,
+                  behavior: HitTestBehavior.opaque,
                   onTap: () => _openExternalUrl('https://github.com/gilnett'),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 9,
+                    ),
+                    decoration: BoxDecoration(
+                      color: _isDark
+                          ? const Color(0xFF1E242B)
+                          : const Color(0xFFE5E7EB),
+                      borderRadius: BorderRadius.circular(7),
+                      border: Border.all(
+                        color: _isDark
+                            ? const Color(0xFF2E3640)
+                            : const Color(0xFFCBD5E1),
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: <Widget>[
+                        SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CustomPaint(
+                            painter: _GitHubLogoPainter(color: _textMain),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Flexible(
+                          child: Text(
+                            'GitHub / Bugs',
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: _textMain,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
               ),
             ],
@@ -1527,6 +1673,60 @@ ipconfig /flushdns | Out-Null
     return false;
   }
 
+  Future<void> _promptAcceptAdminSyncDialog(
+    ConfigSyncInspectDto inspected,
+    String rawPayload,
+  ) async {
+    if (!mounted) return;
+    final adminName = inspected.devName.trim().isEmpty
+        ? 'Admin'
+        : inspected.devName.trim();
+    final listsCount =
+        inspected.filterIds.length + inspected.customFilterUrls.length;
+    final rulesCount = inspected.customDomains.length;
+    final accepted = await showDialog<bool>(
+      context: context,
+      builder: (dialogCtx) => AlertDialog(
+        title: const Text('Accept Admin Sync'),
+        content: Text(
+          'Accept sync from Admin "$adminName" ($rulesCount custom rules, $listsCount filter lists) and enable automatic synchronization?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogCtx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            key: const Key('accept_admin_sync_btn'),
+            onPressed: () => Navigator.of(dialogCtx).pop(true),
+            child: const Text('Accept & Sync'),
+          ),
+        ],
+      ),
+    );
+    if (accepted != true || !mounted) return;
+
+    await _applyStagedSyncPayload(SyncApplyMode.replace);
+    final eng = widget.engine;
+    if (eng != null) {
+      try {
+        if (!_lanSyncEnabled) {
+          final lanDto = await eng.setLanSyncEnabled(enabled: true);
+          if (mounted) _applyDashboardDto(lanDto);
+        }
+        if (!_autoSyncEnabled) {
+          final autoDto = await eng.setAutoSyncEnabled(enabled: true);
+          if (mounted) _applyDashboardDto(autoDto);
+        }
+      } catch (e) {
+        if (mounted) {
+          _showStatusBanner(e.toString(), isError: true);
+        }
+      }
+    }
+    _recordSyncActivity('Synced from $adminName');
+  }
+
   Future<void> _inspectAndStageSyncCode(String rawInput) async {
     final trimmed = rawInput.trim();
     if (trimmed.isEmpty) {
@@ -1549,9 +1749,7 @@ ipconfig /flushdns | Out-Null
         setState(() {
           _inspectedSyncPayload = inspected;
         });
-        _showStatusBanner(
-          'Verified Ed25519 signature from ${inspected.devName}. Choose Merge or Replace.',
-        );
+        await _promptAcceptAdminSyncDialog(inspected, trimmed);
         return;
       } catch (e) {
         _showStatusBanner(e.toString(), isError: true);
@@ -5321,4 +5519,113 @@ class QrMatrixPainter extends CustomPainter {
     return oldDelegate.matrixWidth != matrixWidth ||
         oldDelegate.modules.length != modules.length;
   }
+}
+
+class _BuyMeACoffeeLogoPainter extends CustomPainter {
+  const _BuyMeACoffeeLogoPainter();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width;
+    final h = size.height;
+    final stroke = Paint()
+      ..color = const Color(0xFF111827)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = w * 0.10
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+
+    final cupPath = Path()
+      ..moveTo(w * 0.22, h * 0.34)
+      ..lineTo(w * 0.72, h * 0.34)
+      ..lineTo(w * 0.65, h * 0.84)
+      ..quadraticBezierTo(w * 0.63, h * 0.90, w * 0.56, h * 0.90)
+      ..lineTo(w * 0.38, h * 0.90)
+      ..quadraticBezierTo(w * 0.31, h * 0.90, w * 0.29, h * 0.84)
+      ..close();
+
+    final fill = Paint()
+      ..color = const Color(0xFFFFDD00)
+      ..style = PaintingStyle.fill;
+    canvas.drawPath(cupPath, fill);
+    canvas.drawPath(cupPath, stroke);
+
+    // Handle
+    final handle = Path()
+      ..moveTo(w * 0.71, h * 0.43)
+      ..quadraticBezierTo(w * 0.88, h * 0.43, w * 0.88, h * 0.56)
+      ..quadraticBezierTo(w * 0.88, h * 0.68, w * 0.69, h * 0.68);
+    canvas.drawPath(handle, stroke);
+
+    // Lid / steam
+    canvas.drawLine(
+      Offset(w * 0.20, h * 0.28),
+      Offset(w * 0.74, h * 0.28),
+      stroke,
+    );
+    canvas.drawLine(
+      Offset(w * 0.38, h * 0.14),
+      Offset(w * 0.41, h * 0.21),
+      stroke,
+    );
+    canvas.drawLine(
+      Offset(w * 0.54, h * 0.12),
+      Offset(w * 0.57, h * 0.21),
+      stroke,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _BuyMeACoffeeLogoPainter oldDelegate) => false;
+}
+
+class _GitHubLogoPainter extends CustomPainter {
+  const _GitHubLogoPainter({this.color = const Color(0xFFE5E7EB)});
+
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width;
+    final h = size.height;
+    final paint = Paint()
+      ..color = color
+      ..style = PaintingStyle.fill;
+
+    // Octocat-style silhouette (head + ears + shoulders)
+    final path = Path()
+      ..moveTo(w * 0.50, h * 0.08)
+      ..cubicTo(w * 0.25, h * 0.08, w * 0.08, h * 0.26, w * 0.08, h * 0.50)
+      ..cubicTo(w * 0.08, h * 0.69, w * 0.20, h * 0.85, w * 0.37, h * 0.90)
+      ..cubicTo(w * 0.39, h * 0.91, w * 0.40, h * 0.89, w * 0.40, h * 0.87)
+      ..lineTo(w * 0.40, h * 0.79)
+      ..cubicTo(w * 0.28, h * 0.81, w * 0.25, h * 0.74, w * 0.25, h * 0.74)
+      ..cubicTo(w * 0.23, h * 0.69, w * 0.20, h * 0.68, w * 0.20, h * 0.68)
+      ..cubicTo(w * 0.16, h * 0.65, w * 0.21, h * 0.65, w * 0.21, h * 0.65)
+      ..cubicTo(w * 0.25, h * 0.65, w * 0.27, h * 0.70, w * 0.27, h * 0.70)
+      ..cubicTo(w * 0.31, h * 0.76, w * 0.37, h * 0.74, w * 0.40, h * 0.73)
+      ..cubicTo(w * 0.40, h * 0.70, w * 0.42, h * 0.68, w * 0.43, h * 0.67)
+      ..cubicTo(w * 0.33, h * 0.66, w * 0.24, h * 0.62, w * 0.24, h * 0.47)
+      ..cubicTo(w * 0.24, h * 0.42, w * 0.26, h * 0.39, w * 0.28, h * 0.36)
+      ..cubicTo(w * 0.27, h * 0.35, w * 0.26, h * 0.30, w * 0.28, h * 0.25)
+      ..cubicTo(w * 0.28, h * 0.25, w * 0.32, h * 0.24, w * 0.40, h * 0.29)
+      ..cubicTo(w * 0.43, h * 0.28, w * 0.47, h * 0.28, w * 0.50, h * 0.28)
+      ..cubicTo(w * 0.53, h * 0.28, w * 0.57, h * 0.28, w * 0.60, h * 0.29)
+      ..cubicTo(w * 0.68, h * 0.24, w * 0.72, h * 0.25, w * 0.72, h * 0.25)
+      ..cubicTo(w * 0.74, h * 0.30, w * 0.73, h * 0.35, w * 0.72, h * 0.36)
+      ..cubicTo(w * 0.74, h * 0.39, w * 0.76, h * 0.42, w * 0.76, h * 0.47)
+      ..cubicTo(w * 0.76, h * 0.62, w * 0.67, h * 0.66, w * 0.57, h * 0.67)
+      ..cubicTo(w * 0.59, h * 0.69, w * 0.60, h * 0.72, w * 0.60, h * 0.76)
+      ..lineTo(w * 0.60, h * 0.87)
+      ..cubicTo(w * 0.60, h * 0.89, w * 0.61, h * 0.91, w * 0.63, h * 0.90)
+      ..cubicTo(w * 0.80, h * 0.85, w * 0.92, h * 0.69, w * 0.92, h * 0.50)
+      ..cubicTo(w * 0.92, h * 0.26, w * 0.75, h * 0.08, w * 0.50, h * 0.08)
+      ..close();
+
+    canvas.drawPath(path, paint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _GitHubLogoPainter oldDelegate) =>
+      oldDelegate.color != color;
 }
