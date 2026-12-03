@@ -527,6 +527,7 @@ class RecentDnsQueryDto {
 
 class DashboardStateDto {
   const DashboardStateDto({
+    this.appVersion = '0.2.2',
     required this.shieldActive,
     required this.status,
     required this.dnsListenAddr,
@@ -563,6 +564,7 @@ class DashboardStateDto {
     final recentLogsRaw = json['recent_logs'] ?? json['recentLogs'];
 
     return DashboardStateDto(
+      appVersion: (json['app_version'] ?? json['appVersion'] ?? '0.2.2').toString(),
       shieldActive: _parseBool(json['shield_active'] ?? json['shieldActive']),
       status: ProtectionStatus.fromJson(json['status']),
       dnsListenAddr: (json['dns_listen_addr'] ?? json['dnsListenAddr'] ?? '127.0.0.1:15353').toString(),
@@ -606,6 +608,7 @@ class DashboardStateDto {
     );
   }
 
+  final String appVersion;
   final bool shieldActive;
   final ProtectionStatus status;
   final String dnsListenAddr;

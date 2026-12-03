@@ -91,6 +91,7 @@ class _AdSinkDnsAppState extends State<AdSinkDnsApp> {
   bool _syncIncludeSettings = true;
   bool _pcQrCodeAuthorized = false;
 
+  String _appVersion = '0.2.2';
   String _dnsListenAddr = '127.0.0.1:15353';
   int _totalQueries = 485;
   int _blockedQueries = 142;
@@ -438,6 +439,7 @@ ipconfig /flushdns | Out-Null
       _shieldActive =
           dash.shieldActive || dash.status == ProtectionStatus.active;
     }
+    _appVersion = dash.appVersion.isNotEmpty ? dash.appVersion : _appVersion;
     _dnsListenAddr = dash.dnsListenAddr;
     _totalQueries = dash.totalQueries;
     _blockedQueries = dash.blockedQueries;
@@ -3278,7 +3280,7 @@ ipconfig /flushdns | Out-Null
             ),
           ),
           Text(
-            'v0.2',
+            'v$_appVersion',
             style: TextStyle(
               fontSize: 11.5,
               fontFamily: 'Consolas',

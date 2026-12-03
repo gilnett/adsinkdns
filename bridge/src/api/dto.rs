@@ -215,6 +215,7 @@ pub struct RecentDnsQueryDto {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DashboardStateDto {
+    pub app_version: String,
     pub shield_active: bool,
     pub status: ProtectionStatus,
     pub dns_listen_addr: String,

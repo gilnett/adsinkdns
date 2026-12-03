@@ -10,6 +10,7 @@ import android.content.pm.ServiceInfo
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.widget.RemoteViews
 import com.adsinkdns.app.adsinkdns_app.MainActivity
 import com.adsinkdns.app.adsinkdns_app.R
 import java.io.ByteArrayOutputStream
@@ -210,14 +211,52 @@ class AdSinkDnsVpnService : VpnService() {
             "VPN & DNS Blocker: Silent"
         }
 
-        return builder
+        val stopIntent = Intent(this, AdSinkDnsVpnService::class.java).apply {
+            action = ACTION_STOP
+        }
+        val stopPendingIntent = PendingIntent.getService(
+            this,
+            1,
+            stopIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+
+        val metricViews = RemoteViews(packageName, R.layout.notification_metric_vpn).apply {
+            setTextViewText(R.id.metric_blocked_value, "0")
+            setTextViewText(R.id.metric_queries_value, "0")
+            setTextViewText(
+                R.id.metric_status_value,
+                if (notificationsEnabled) "Active" else "Silent",
+            )
+        }
+
+        builder
             .setContentTitle("AdSinkDNS")
             .setContentText(statusText)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSubText("Local DNS")
+            .setSmallIcon(R.drawable.ic_stat_shield)
             .setContentIntent(pendingIntent)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .build()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            builder
+                .setStyle(Notification.DecoratedCustomViewStyle())
+                .setCustomBigContentView(metricViews)
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            @Suppress("DEPRECATION")
+            builder.addAction(
+                Notification.Action.Builder(
+                    null,
+                    "Stop",
+                    stopPendingIntent,
+                ).build(),
+            )
+        }
+
+        return builder.build()
     }
 
     @Synchronized

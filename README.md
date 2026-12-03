@@ -111,6 +111,7 @@ flutter build apk --release
 ## Project Governance & Community Files
 
 - **Architecture Specification**: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+- **Product Roadmap (v0.3.0+)**: [docs/ROADMAP.md](docs/ROADMAP.md)
 - **Security Policy & Vulnerability Reporting**: [SECURITY.md](SECURITY.md)
 - **Contribution Guidelines**: [CONTRIBUTING.md](CONTRIBUTING.md)
 - **Code of Conduct**: [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)

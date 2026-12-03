@@ -2863,6 +2863,7 @@ pub fn get_dashboard_state_inner(
     let needs_sync = v02_snapshot.last_synced_config_hash.as_deref() != Some(config_hash.as_str());
 
     Ok(DashboardStateDto {
+        app_version: env!("CARGO_PKG_VERSION").to_string(),
         shield_active,
         status,
         dns_listen_addr,
