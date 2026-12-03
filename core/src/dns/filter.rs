@@ -11,7 +11,7 @@ use crate::error::{Error, Result};
 
 const MAX_CUSTOM_FILTER_URL_LEN: usize = 2048;
 
-const PRIVSUITE_CORE_SEED_DOMAINS: &[&str] = &[
+const ADSINKDNS_CORE_SEED_DOMAINS: &[&str] = &[
     // Google Ads, AdSense & DoubleClick
     "doubleclick.net",
     "ad.doubleclick.net",
@@ -273,8 +273,8 @@ pub struct DnsFilterEngine {
 
 impl DnsFilterEngine {
     pub fn new() -> Self {
-        let mut seed_domains = HashSet::with_capacity(PRIVSUITE_CORE_SEED_DOMAINS.len());
-        for domain in PRIVSUITE_CORE_SEED_DOMAINS {
+        let mut seed_domains = HashSet::with_capacity(ADSINKDNS_CORE_SEED_DOMAINS.len());
+        for domain in ADSINKDNS_CORE_SEED_DOMAINS {
             let cleaned = normalize_domain(domain);
             if !cleaned.is_empty() {
                 seed_domains.insert(cleaned);
@@ -285,8 +285,8 @@ impl DnsFilterEngine {
         let catalog = vec![
             FilterCatalogEntry {
                 id: 1,
-                name: "PrivSuite Core Ads & Trackers".to_string(),
-                url: "builtin://privsuite-core".to_string(),
+                name: "AdSinkDNS Core Ads & Trackers".to_string(),
+                url: "builtin://adsinkdns-core".to_string(),
                 rules_count: seed_count,
                 enabled: true,
             },
@@ -981,7 +981,7 @@ pub fn fetch_https_filter_text(url: &str) -> Result<String> {
     let agent = ureq::Agent::new_with_config(config);
     let mut response = agent
         .get(&validated)
-        .header("User-Agent", "PrivSuite-DNS-Filter/0.2")
+        .header("User-Agent", "AdSinkDNS-DNS-Filter/0.2")
         .call()
         .map_err(|e| Error::Network(format!("HTTPS filter list fetch failed for {validated}: {e}")))?;
     let body = response
@@ -1369,7 +1369,7 @@ mod tests {
 
         let ref1 = &filter.catalog_entries()[0];
         assert_eq!(ref1.id, 1);
-        assert_eq!(ref1.url, "builtin://privsuite-core");
+        assert_eq!(ref1.url, "builtin://adsinkdns-core");
         assert!(ref1.enabled);
         assert!(ref1.rules_count >= 25);
         assert!(!filter.catalog_entries()[4].enabled);

@@ -1,4 +1,4 @@
-package com.privsuite.app
+package com.adsinkdns.app
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -9,13 +9,13 @@ class ChannelContractTest {
 
     @Test
     fun channelAndMethodNamesMatchContract() {
-        assertEquals("com.privsuite.app/vpn", ChannelContract.VPN_CHANNEL)
+        assertEquals("com.adsinkdns.app/vpn", ChannelContract.VPN_CHANNEL)
         assertEquals("startVpn", ChannelContract.METHOD_START_VPN)
         assertEquals("stopVpn", ChannelContract.METHOD_STOP_VPN)
         assertEquals("isVpnActive", ChannelContract.METHOD_IS_VPN_ACTIVE)
 
-        assertEquals("com.privsuite.app/qr_camera", ChannelContract.QR_CAMERA_CHANNEL)
-        assertEquals("com.privsuite.app/qr_camera/frames", ChannelContract.QR_CAMERA_FRAMES_EVENT_CHANNEL)
+        assertEquals("com.adsinkdns.app/qr_camera", ChannelContract.QR_CAMERA_CHANNEL)
+        assertEquals("com.adsinkdns.app/qr_camera/frames", ChannelContract.QR_CAMERA_FRAMES_EVENT_CHANNEL)
         assertEquals("isCameraAvailable", ChannelContract.METHOD_IS_CAMERA_AVAILABLE)
         assertEquals("hasCameraPermission", ChannelContract.METHOD_HAS_CAMERA_PERMISSION)
         assertEquals("requestCameraPermission", ChannelContract.METHOD_REQUEST_CAMERA_PERMISSION)

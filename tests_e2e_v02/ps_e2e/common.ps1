@@ -61,21 +61,21 @@ function Resolve-BridgeDll {
         )
     }
 
-    $envDll = [Environment]::GetEnvironmentVariable("PRIVSUITE_BRIDGE_DLL")
+    $envDll = [Environment]::GetEnvironmentVariable("ADSINKDNS_BRIDGE_DLL")
     if (-not [string]::IsNullOrWhiteSpace($envDll)) {
         $trimmedEnv = $envDll.Trim()
         if (Test-Path -LiteralPath $trimmedEnv -PathType Leaf) {
             return (Resolve-Path -LiteralPath $trimmedEnv).Path
         }
         throw [System.IO.FileNotFoundException]::new(
-            "PRIVSUITE_BRIDGE_DLL points to a missing file: '$trimmedEnv'."
+            "ADSINKDNS_BRIDGE_DLL points to a missing file: '$trimmedEnv'."
         )
     }
 
     $defaultCandidates = @(
-        (Join-Path $RepoRoot "app\privsuite_bridge.dll"),
-        (Join-Path $RepoRoot "target\release\privsuite_bridge.dll"),
-        (Join-Path $RepoRoot "target\debug\privsuite_bridge.dll")
+        (Join-Path $RepoRoot "app\adsinkdns_bridge.dll"),
+        (Join-Path $RepoRoot "target\release\adsinkdns_bridge.dll"),
+        (Join-Path $RepoRoot "target\debug\adsinkdns_bridge.dll")
     )
 
     foreach ($cand in $defaultCandidates) {
@@ -86,7 +86,7 @@ function Resolve-BridgeDll {
 
     if ($Required) {
         throw [System.IO.FileNotFoundException]::new(
-            "Unable to locate privsuite_bridge.dll. Checked: $($defaultCandidates -join ', ')"
+            "Unable to locate adsinkdns_bridge.dll. Checked: $($defaultCandidates -join ', ')"
         )
     }
 
@@ -365,10 +365,10 @@ function New-PsCheck {
     }
 }
 
-if (-not ("PrivSuite.E2E.SkipCheckException" -as [type])) {
+if (-not ("AdSinkDNS.E2E.SkipCheckException" -as [type])) {
     Add-Type -TypeDefinition @"
 using System;
-namespace PrivSuite.E2E {
+namespace AdSinkDNS.E2E {
     public sealed class SkipCheckException : Exception {
         public SkipCheckException(string message) : base(message) {}
     }
@@ -383,7 +383,7 @@ function Invoke-SkipCheck {
         [string]$Reason
     )
 
-    throw [PrivSuite.E2E.SkipCheckException]::new($Reason)
+    throw [AdSinkDNS.E2E.SkipCheckException]::new($Reason)
 }
 
 function Invoke-TierReport {
@@ -424,7 +424,7 @@ function Invoke-TierReport {
                     Error      = ""
                 })
             }
-            catch [PrivSuite.E2E.SkipCheckException] {
+            catch [AdSinkDNS.E2E.SkipCheckException] {
                 $sw.Stop()
                 $ms = [int]$sw.ElapsedMilliseconds
                 $skipReason = $_.Exception.Message
@@ -489,7 +489,7 @@ function Invoke-TierReport {
 }
 
 
-if (-not ("PrivSuite.E2E.NativeBridge" -as [type])) {
+if (-not ("AdSinkDNS.E2E.NativeBridge" -as [type])) {
     Add-Type -TypeDefinition @"
 using System;
 using System.Collections.Generic;
@@ -497,7 +497,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 
-namespace PrivSuite.E2E {
+namespace AdSinkDNS.E2E {
     public sealed class BridgeExportProbe {
         public bool HasJsonCall { get; set; }
         public bool HasFreeBuf { get; set; }
@@ -536,13 +536,13 @@ namespace PrivSuite.E2E {
                 IntPtr handle = NativeLibrary.Load(fullPath);
                 IntPtr callPtr;
                 IntPtr freePtr;
-                if (!NativeLibrary.TryGetExport(handle, "privsuite_ffi_json_call", out callPtr)) {
+                if (!NativeLibrary.TryGetExport(handle, "adsinkdns_ffi_json_call", out callPtr)) {
                     NativeLibrary.Free(handle);
-                    throw new EntryPointNotFoundException("Missing export: privsuite_ffi_json_call");
+                    throw new EntryPointNotFoundException("Missing export: adsinkdns_ffi_json_call");
                 }
-                if (!NativeLibrary.TryGetExport(handle, "privsuite_ffi_free_buf", out freePtr)) {
+                if (!NativeLibrary.TryGetExport(handle, "adsinkdns_ffi_free_buf", out freePtr)) {
                     NativeLibrary.Free(handle);
-                    throw new EntryPointNotFoundException("Missing export: privsuite_ffi_free_buf");
+                    throw new EntryPointNotFoundException("Missing export: adsinkdns_ffi_free_buf");
                 }
                 var loaded = new LoadedBridge {
                     Handle = handle,
@@ -560,8 +560,8 @@ namespace PrivSuite.E2E {
             try {
                 IntPtr p1;
                 IntPtr p2;
-                bool hasCall = NativeLibrary.TryGetExport(handle, "privsuite_ffi_json_call", out p1) && p1 != IntPtr.Zero;
-                bool hasFree = NativeLibrary.TryGetExport(handle, "privsuite_ffi_free_buf", out p2) && p2 != IntPtr.Zero;
+                bool hasCall = NativeLibrary.TryGetExport(handle, "adsinkdns_ffi_json_call", out p1) && p1 != IntPtr.Zero;
+                bool hasFree = NativeLibrary.TryGetExport(handle, "adsinkdns_ffi_free_buf", out p2) && p2 != IntPtr.Zero;
                 return new BridgeExportProbe {
                     HasJsonCall = hasCall,
                     HasFreeBuf = hasFree
@@ -599,10 +599,10 @@ namespace PrivSuite.E2E {
                 );
 
                 if (resPtr == IntPtr.Zero) {
-                    throw new InvalidOperationException("privsuite_ffi_json_call returned null pointer for action '" + action + "'.");
+                    throw new InvalidOperationException("adsinkdns_ffi_json_call returned null pointer for action '" + action + "'.");
                 }
                 if (outLen == 0) {
-                    throw new InvalidOperationException("privsuite_ffi_json_call returned zero-length buffer for action '" + action + "'.");
+                    throw new InvalidOperationException("adsinkdns_ffi_json_call returned zero-length buffer for action '" + action + "'.");
                 }
 
                 byte[] outBytes = new byte[checked((int)outLen)];
@@ -629,7 +629,7 @@ function Test-BridgeExports {
         [string]$DllPath
     )
 
-    return [PrivSuite.E2E.NativeBridge]::TestExports($DllPath)
+    return [AdSinkDNS.E2E.NativeBridge]::TestExports($DllPath)
 }
 
 function Invoke-BridgeJsonCall {
@@ -651,7 +651,7 @@ function Invoke-BridgeJsonCall {
         ConvertTo-Json -InputObject $Args -Compress -Depth 12
     }
 
-    $rawJson = [PrivSuite.E2E.NativeBridge]::CallJson($DllPath, $Action, $argsJson)
+    $rawJson = [AdSinkDNS.E2E.NativeBridge]::CallJson($DllPath, $Action, $argsJson)
     return ($rawJson | ConvertFrom-Json -Depth 16)
 }
 
@@ -682,7 +682,7 @@ function Invoke-WithBridgeEngine {
         [Parameter(Mandatory = $true)]
         [string]$DllPath,
 
-        [string]$DeviceName = "PrivSuite-PS-E2E",
+        [string]$DeviceName = "AdSinkDNS-PS-E2E",
 
         [int]$DnsPort = 0,
 
@@ -690,7 +690,7 @@ function Invoke-WithBridgeEngine {
         [scriptblock]$Script
     )
 
-    $tempDir = Join-Path ([System.IO.Path]::GetTempPath()) ("privsuite_ps_e2e_" + [System.Guid]::NewGuid().ToString("N"))
+    $tempDir = Join-Path ([System.IO.Path]::GetTempPath()) ("adsinkdns_ps_e2e_" + [System.Guid]::NewGuid().ToString("N"))
     [System.IO.Directory]::CreateDirectory($tempDir) | Out-Null
     $engineId = $null
     $innerFailed = $false

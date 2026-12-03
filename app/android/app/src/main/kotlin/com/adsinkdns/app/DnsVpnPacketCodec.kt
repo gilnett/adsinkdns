@@ -1,4 +1,4 @@
-package com.privsuite.app
+package com.adsinkdns.app
 
 /**
  * Pure-Kotlin IPv4 / UDP / TCP packet codec and RFC 1071 checksum engine for

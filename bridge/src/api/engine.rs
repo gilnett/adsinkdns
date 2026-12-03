@@ -33,13 +33,13 @@ use crate::internal_helpers::{
 };
 
 #[derive(Clone)]
-pub struct PrivSuiteEngine {
+pub struct AdSinkDnsEngine {
     pub(crate) inner: Arc<EngineInner>,
 }
 
-impl std::fmt::Debug for PrivSuiteEngine {
+impl std::fmt::Debug for AdSinkDnsEngine {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PrivSuiteEngine")
+        f.debug_struct("AdSinkDnsEngine")
             .field("dev_id", &self.inner.dev_id)
             .field("device_name", &self.inner.device_name)
             .field("dns_port", &self.inner.dns_port)
@@ -48,12 +48,12 @@ impl std::fmt::Debug for PrivSuiteEngine {
     }
 }
 
-impl PrivSuiteEngine {
+impl AdSinkDnsEngine {
     pub async fn init(
         data_dir: String,
         device_name: String,
         dns_port: u16,
-    ) -> Result<PrivSuiteEngine, BridgeError> {
+    ) -> Result<AdSinkDnsEngine, BridgeError> {
         let inner = init_engine_inner(data_dir, device_name, dns_port).await?;
         Ok(Self { inner })
     }

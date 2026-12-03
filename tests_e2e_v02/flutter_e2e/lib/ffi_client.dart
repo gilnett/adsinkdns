@@ -57,7 +57,7 @@ List<String> _buildDllCandidates(List<String> relativeSuffix) {
   final candidates = <String>[
     _joinPath('.', <String>['..', '..', ...relativeSuffix]),
     _joinPath('.', relativeSuffix),
-    _joinPath('.', <String>['privsuite', ...relativeSuffix]),
+    _joinPath('.', <String>['adsinkdns', ...relativeSuffix]),
   ];
 
   Directory current = Directory.current.absolute;
@@ -72,10 +72,10 @@ List<String> _buildDllCandidates(List<String> relativeSuffix) {
   return candidates;
 }
 
-/// Resolves the PrivSuite bridge DLL path using explicit override,
-/// `PRIVSUITE_BRIDGE_DLL`, `app/privsuite_bridge.dll`,
-/// `target/release/privsuite_bridge.dll`, and
-/// `target/debug/privsuite_bridge.dll` in order.
+/// Resolves the AdSinkDNS bridge DLL path using explicit override,
+/// `ADSINKDNS_BRIDGE_DLL`, `app/adsinkdns_bridge.dll`,
+/// `target/release/adsinkdns_bridge.dll`, and
+/// `target/debug/adsinkdns_bridge.dll` in order.
 String resolveBridgeDllPath({String? explicitPath}) {
   final trimmedExplicit = explicitPath?.trim();
   if (trimmedExplicit != null && trimmedExplicit.isNotEmpty) {
@@ -88,12 +88,12 @@ String resolveBridgeDllPath({String? explicitPath}) {
     return file.absolute.path;
   }
 
-  final envPath = Platform.environment['PRIVSUITE_BRIDGE_DLL']?.trim();
+  final envPath = Platform.environment['ADSINKDNS_BRIDGE_DLL']?.trim();
   if (envPath != null && envPath.isNotEmpty) {
     final file = File(envPath);
     if (!file.existsSync()) {
       throw StateError(
-        'PRIVSUITE_BRIDGE_DLL points to a missing file: $envPath',
+        'ADSINKDNS_BRIDGE_DLL points to a missing file: $envPath',
       );
     }
     return file.absolute.path;
@@ -101,13 +101,13 @@ String resolveBridgeDllPath({String? explicitPath}) {
 
   final searched = <String>{};
   final appCandidates = _buildDllCandidates(
-    const <String>['app', 'privsuite_bridge.dll'],
+    const <String>['app', 'adsinkdns_bridge.dll'],
   );
   final releaseCandidates = _buildDllCandidates(
-    const <String>['target', 'release', 'privsuite_bridge.dll'],
+    const <String>['target', 'release', 'adsinkdns_bridge.dll'],
   );
   final debugCandidates = _buildDllCandidates(
-    const <String>['target', 'debug', 'privsuite_bridge.dll'],
+    const <String>['target', 'debug', 'adsinkdns_bridge.dll'],
   );
 
   for (final candidate in <String>[
@@ -123,20 +123,20 @@ String resolveBridgeDllPath({String? explicitPath}) {
   }
 
   throw StateError(
-    'Unable to locate privsuite_bridge.dll from ${Directory.current.path}. '
+    'Unable to locate adsinkdns_bridge.dll from ${Directory.current.path}. '
     'Searched: ${searched.join(', ')}',
   );
 }
 
-/// Opaque-box C-ABI client wrapping `privsuite_ffi_json_call` and
-/// `privsuite_ffi_free_buf` with zero dependency on `package:privsuite_app`.
+/// Opaque-box C-ABI client wrapping `adsinkdns_ffi_json_call` and
+/// `adsinkdns_ffi_free_buf` with zero dependency on `package:adsinkdns_app`.
 class FfiBridgeClient {
   FfiBridgeClient._(this.dllPath, ffi.DynamicLibrary library)
       : _jsonCall = library.lookupFunction<_FfiJsonCallNative, _FfiJsonCallDart>(
-          'privsuite_ffi_json_call',
+          'adsinkdns_ffi_json_call',
         ),
         _freeBuf = library.lookupFunction<_FfiFreeBufNative, _FfiFreeBufDart>(
-          'privsuite_ffi_free_buf',
+          'adsinkdns_ffi_free_buf',
         );
 
   /// Opens the native bridge DLL lazily at call time (never at import time).
@@ -150,7 +150,7 @@ class FfiBridgeClient {
   final _FfiJsonCallDart _jsonCall;
   final _FfiFreeBufDart _freeBuf;
 
-  /// Invokes `privsuite_ffi_json_call` and returns the full JSON envelope
+  /// Invokes `adsinkdns_ffi_json_call` and returns the full JSON envelope
   /// (`{ok, data?, error_kind?, error?}`).
   Map<String, dynamic> call(
     String action, [
@@ -188,7 +188,7 @@ class FfiBridgeClient {
 
       if (resPtr == ffi.nullptr) {
         throw StateError(
-          'privsuite_ffi_json_call returned null pointer for action "$action".',
+          'adsinkdns_ffi_json_call returned null pointer for action "$action".',
         );
       }
 
@@ -196,7 +196,7 @@ class FfiBridgeClient {
       try {
         if (outLen == 0) {
           throw StateError(
-            'privsuite_ffi_json_call returned zero-length output for "$action".',
+            'adsinkdns_ffi_json_call returned zero-length output for "$action".',
           );
         }
         rawJson = utf8.decode(resPtr.asTypedList(outLen));
@@ -248,7 +248,7 @@ class FfiBridgeClient {
   /// `engine_id`.
   int initEngine(
     Directory tempDir, {
-    String deviceName = 'PrivSuite-E2E',
+    String deviceName = 'AdSinkDNS-E2E',
     int dnsPort = 0,
   }) {
     final data = callData(
@@ -320,7 +320,7 @@ class FfiBridgeClient {
   }
 
   /// Creates an isolated temporary `data_dir` for a test case.
-  static Directory createTempDataDir([String prefix = 'privsuite_e2e_']) {
+  static Directory createTempDataDir([String prefix = 'adsinkdns_e2e_']) {
     return Directory.systemTemp.createTempSync(prefix);
   }
 

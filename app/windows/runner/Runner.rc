@@ -89,13 +89,13 @@ BEGIN
     BEGIN
         BLOCK "040904e4"
         BEGIN
-            VALUE "CompanyName", "com.privsuite.app" "\0"
-            VALUE "FileDescription", "privsuite_app" "\0"
+            VALUE "CompanyName", "com.adsinkdns.app" "\0"
+            VALUE "FileDescription", "adsinkdns_app" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
-            VALUE "InternalName", "privsuite_app" "\0"
-            VALUE "LegalCopyright", "Copyright (C) 2026 com.privsuite.app. All rights reserved." "\0"
-            VALUE "OriginalFilename", "privsuite_app.exe" "\0"
-            VALUE "ProductName", "privsuite_app" "\0"
+            VALUE "InternalName", "adsinkdns_app" "\0"
+            VALUE "LegalCopyright", "Copyright (C) 2026 com.adsinkdns.app. All rights reserved." "\0"
+            VALUE "OriginalFilename", "adsinkdns_app.exe" "\0"
+            VALUE "ProductName", "adsinkdns_app" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END

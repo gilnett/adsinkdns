@@ -1,6 +1,6 @@
-# Contributing to PrivSuite
+# Contributing to AdSinkDNS
 
-Thank you for your interest in contributing to **PrivSuite**. To maintain code quality, deterministic testing, and zero-telemetry security invariants, please review these guidelines before opening an issue or submitting a pull request on [Codeberg](https://codeberg.org/gilnett/privsuite).
+Thank you for your interest in contributing to **AdSinkDNS**. To maintain code quality, deterministic testing, and zero-telemetry security invariants, please review these guidelines before opening an issue or submitting a pull request on [Codeberg](https://codeberg.org/gilnett/adsinkdns).
 
 ---
 
@@ -22,10 +22,10 @@ Thank you for your interest in contributing to **PrivSuite**. To maintain code q
 
 ## 2. Test Architecture & Organization
 
-PrivSuite strictly separates **Unit Tests** from **Integration Tests** in accordance with Rust and Flutter best practices:
+AdSinkDNS strictly separates **Unit Tests** from **Integration Tests** in accordance with Rust and Flutter best practices:
 
 ```
-privsuite/
+adsinkdns/
 ├── core/
 │   ├── src/                         # Unit tests (internal algorithms & private helpers)
 │   │   ├── dns/
@@ -83,10 +83,10 @@ Set-Location ..
 ### A. Windows Desktop
 ```powershell
 # 1. Build Rust FFI bridge DLL
-cargo build --release -p privsuite-bridge
+cargo build --release -p adsinkdns-bridge
 
 # 2. Copy DLL to Flutter app directory
-Copy-Item target\release\privsuite_bridge.dll app\privsuite_bridge.dll -Force
+Copy-Item target\release\adsinkdns_bridge.dll app\adsinkdns_bridge.dll -Force
 
 # 3. Run Flutter desktop in debug mode
 Set-Location app
@@ -94,7 +94,7 @@ flutter run -d windows
 
 # 4. Build Windows Desktop release
 flutter build windows --release
-Copy-Item privsuite_bridge.dll build\windows\x64\runner\Release\privsuite_bridge.dll -Force
+Copy-Item adsinkdns_bridge.dll build\windows\x64\runner\Release\adsinkdns_bridge.dll -Force
 ```
 
 ---
@@ -108,14 +108,14 @@ Copy-Item privsuite_bridge.dll build\windows\x64\runner\Release\privsuite_bridge
   ```
 - Compile the x86_64 native Rust bridge:
   ```powershell
-  cargo ndk -t x86_64 -o app\android\app\src\main\jniLibs build --release -p privsuite-bridge
+  cargo ndk -t x86_64 -o app\android\app\src\main\jniLibs build --release -p adsinkdns-bridge
   ```
 - Run Flutter on the emulator:
   ```powershell
   Set-Location app
   flutter run -d emulator
   ```
-- In the emulator, activate the hexagonal shield to start the local `PrivSuiteVpnService` DNS tunnel.
+- In the emulator, activate the hexagonal shield to start the local `AdSinkDnsVpnService` DNS tunnel.
 
 #### 2. Physical Android Device via ADB
 - Enable **USB Debugging** on your Android smartphone and connect via USB or Wi-Fi pairing.
@@ -125,7 +125,7 @@ Copy-Item privsuite_bridge.dll build\windows\x64\runner\Release\privsuite_bridge
   ```
 - Compile all Android architectures (`arm64-v8a`, `armeabi-v7a`, `x86_64`):
   ```powershell
-  cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o app\android\app\src\main\jniLibs build --release -p privsuite-bridge
+  cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o app\android\app\src\main\jniLibs build --release -p adsinkdns-bridge
   ```
 - Deploy to your device:
   ```powershell
@@ -134,7 +134,7 @@ Copy-Item privsuite_bridge.dll build\windows\x64\runner\Release\privsuite_bridge
   ```
 - Monitor real-time VPN packet interception and local resolver logs:
   ```powershell
-  adb logcat -s PrivSuiteVpnService:D flutter:I
+  adb logcat -s AdSinkDnsVpnService:D flutter:I
   ```
 - **Local Network / Deco Testing**: If testing local sync between your PC and Phone across a home mesh router (e.g. TP-Link Deco), ensure both devices are connected to the same subnet (PC on Ethernet, Phone on Wi-Fi share the same bridge).
 

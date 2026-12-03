@@ -34,7 +34,7 @@ This Code of Conduct applies within all community spaces, and also applies when 
 
 ## Enforcement
 
-Instances of abusive, harassing, or otherwise unacceptable behavior may be reported to the project maintainer (**gilnett**) via [Codeberg](https://codeberg.org/gilnett/privsuite/issues). All complaints will be reviewed and investigated promptly and fairly.
+Instances of abusive, harassing, or otherwise unacceptable behavior may be reported to the project maintainer (**gilnett**) via [Codeberg](https://codeberg.org/gilnett/adsinkdns/issues). All complaints will be reviewed and investigated promptly and fairly.
 
 ## Attribution
 

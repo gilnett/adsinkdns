@@ -2,8 +2,8 @@ import 'dart:io';
 
 import 'package:flutter/widgets.dart' show Key;
 import 'package:flutter_test/flutter_test.dart';
-import 'package:privsuite_v02_flutter_e2e/ffi_client.dart';
-import 'package:privsuite_v02_flutter_e2e/ui_harness.dart';
+import 'package:adsinkdns_v02_flutter_e2e/ffi_client.dart';
+import 'package:adsinkdns_v02_flutter_e2e/ui_harness.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -15,7 +15,7 @@ void main() {
 
     setUp(() {
       activeEngineId = null;
-      tempDir = FfiBridgeClient.createTempDataDir('privsuite_t3_');
+      tempDir = FfiBridgeClient.createTempDataDir('adsinkdns_t3_');
       client = FfiBridgeClient.open();
       activeEngineId = client.initEngine(tempDir, deviceName: 'PairwiseRunner');
     });
@@ -215,7 +215,7 @@ void main() {
       }) as Map<String, dynamic>;
       final syncCodeA = exportA['sync_code'] as String;
 
-      final dirB = FfiBridgeClient.createTempDataDir('privsuite_t3_b_');
+      final dirB = FfiBridgeClient.createTempDataDir('adsinkdns_t3_b_');
       addTearDown(() => FfiBridgeClient.cleanupTempDataDir(dirB));
       final engineB = client.initEngine(dirB, deviceName: 'InstanceB');
       addTearDown(() => expect(client.shutdownEngine(engineB), isTrue));
@@ -262,7 +262,7 @@ void main() {
       }) as Map<String, dynamic>;
       final syncCodeA = exportA['sync_code'] as String;
 
-      final dirB = FfiBridgeClient.createTempDataDir('privsuite_t3_r_');
+      final dirB = FfiBridgeClient.createTempDataDir('adsinkdns_t3_r_');
       addTearDown(() => FfiBridgeClient.cleanupTempDataDir(dirB));
       final engineB = client.initEngine(dirB, deviceName: 'InstanceBReplace');
       addTearDown(() => expect(client.shutdownEngine(engineB), isTrue));
@@ -292,7 +292,7 @@ void main() {
     testWidgets('T3-FL-05a: Desktop navigation switches from Console to Query Logs tab', (tester) async {
       // Arrange
       final captured = await captureUiErrors(() async {
-        await pumpPrivSuiteApp(tester, viewport: desktopStandard);
+        await pumpAdSinkDnsApp(tester, viewport: desktopStandard);
 
         // Act
         await tester.tap(find.byKey(const Key('nav_pc_logs')));
@@ -309,7 +309,7 @@ void main() {
     testWidgets('T3-FL-05b: Desktop navigation switches from Console to Filter Lists tab', (tester) async {
       // Arrange
       final captured = await captureUiErrors(() async {
-        await pumpPrivSuiteApp(tester, viewport: desktopStandard);
+        await pumpAdSinkDnsApp(tester, viewport: desktopStandard);
 
         // Act
         await tester.tap(find.byKey(const Key('nav_pc_filters')));
@@ -329,7 +329,7 @@ void main() {
     testWidgets('T3-FL-05c: Desktop navigation switches from Console to Config Sync tab', (tester) async {
       // Arrange
       final captured = await captureUiErrors(() async {
-        await pumpPrivSuiteApp(tester, viewport: desktopStandard);
+        await pumpAdSinkDnsApp(tester, viewport: desktopStandard);
 
         // Act
         await tester.tap(find.byKey(const Key('nav_pc_sync')));
@@ -346,7 +346,7 @@ void main() {
     testWidgets('T3-FL-05d: Desktop navigation switches from Console to Settings tab', (tester) async {
       // Arrange
       final captured = await captureUiErrors(() async {
-        await pumpPrivSuiteApp(tester, viewport: desktopStandard);
+        await pumpAdSinkDnsApp(tester, viewport: desktopStandard);
 
         // Act
         await tester.tap(find.byKey(const Key('nav_pc_settings')));

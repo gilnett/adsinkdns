@@ -95,7 +95,7 @@ $checks = @(
     (New-PsCheck -Id "T4-PS-04" -Name "Live UDP ring buffer 50-entry FIFO eviction and shutdown isolation" -Script {
         $bridgeDll = Resolve-BridgeDll -RepoRoot $repoRoot -Required
         $dnsPort = Get-FreeLoopbackPort
-        $smokeTemp = Join-Path ([System.IO.Path]::GetTempPath()) ("privsuite_ps_t4_" + [System.Guid]::NewGuid().ToString("N"))
+        $smokeTemp = Join-Path ([System.IO.Path]::GetTempPath()) ("adsinkdns_ps_t4_" + [System.Guid]::NewGuid().ToString("N"))
         [System.IO.Directory]::CreateDirectory($smokeTemp) | Out-Null
         $engineId = $null
 

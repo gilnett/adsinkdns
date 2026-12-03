@@ -11,24 +11,24 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::runtime::{Builder as RuntimeBuilder, Runtime};
 use tokio::sync::{mpsc, watch, Notify};
 
-use privsuite_core::crypto::{hash_blake3, IdentityKeyPair, KEY_SIZE};
-use privsuite_core::dns::{
+use adsinkdns_core::crypto::{hash_blake3, IdentityKeyPair, KEY_SIZE};
+use adsinkdns_core::dns::{
     format_hms_from_unix_ms, DnsFilterEngine, DnsProxyConfig, DnsProxyServer, DnsQueryLog,
     DnsServerMetrics, DnsVerdict, SafeSearchEngine,
 };
-use privsuite_core::firewall::{
+use adsinkdns_core::firewall::{
     AppState, BlockReason, FirewallPolicyEngine, NetworkInterfaceType as CoreNetType, PolicyVerdict,
 };
-use privsuite_core::net::{LanRouteFilter, PeerSessionClient, PeerSessionListener, RouteAction};
-use privsuite_core::pairing::{
+use adsinkdns_core::net::{LanRouteFilter, PeerSessionClient, PeerSessionListener, RouteAction};
+use adsinkdns_core::pairing::{
     decode_qr_from_bytes, decode_qr_from_rgba, qr_matrix_from_text, QrAirGappedCapsule,
     QrConfigSyncPayload, QrPairingPayload, MAX_SAS_ATTEMPTS, PAIRING_WINDOW_SECONDS,
 };
-use privsuite_core::storage::{
+use adsinkdns_core::storage::{
     AppSettings, LocalStore, PersistedCustomFilterUrl, PersistedDnsRules, PersistedFirewallRules,
     PersistedTransferResume, PersistedV02Config, ThemePreference, TrustedPeer,
 };
-use privsuite_core::transfer::{
+use adsinkdns_core::transfer::{
     EphemeralMessage, ResumableTransferState, TransferManifest, TransferServer,
 };
 
@@ -56,7 +56,7 @@ pub fn global_runtime() -> &'static Runtime {
         RuntimeBuilder::new_multi_thread()
             .worker_threads(4)
             .enable_all()
-            .thread_name("privsuite-bridge-rt")
+            .thread_name("adsinkdns-bridge-rt")
             .build()
             .expect("invariant: global Tokio runtime initializes cleanly")
     })
@@ -198,7 +198,7 @@ impl EngineInner {
     pub fn ensure_not_shutdown(&self) -> Result<(), BridgeError> {
         if self.is_shutdown.load(Ordering::SeqCst) {
             return Err(BridgeError::Network(
-                "PrivSuiteEngine has been shut down".to_string(),
+                "AdSinkDnsEngine has been shut down".to_string(),
             ));
         }
         Ok(())
@@ -486,7 +486,7 @@ pub async fn init_engine_inner(
     validate_data_dir_path(&path)?;
 
     let store = LocalStore::open(&path).map_err(|e| match e {
-        privsuite_core::Error::Io(io_err) => BridgeError::Storage(io_err.to_string()),
+        adsinkdns_core::Error::Io(io_err) => BridgeError::Storage(io_err.to_string()),
         other => BridgeError::from(other),
     })?;
 
@@ -724,7 +724,7 @@ fn spawn_background_filter_hydration(inner: &Arc<EngineInner>) {
                 return;
             }
             let fetch_res = tokio::task::spawn_blocking(move || {
-                privsuite_core::dns::fetch_https_filter_text(&url)
+                adsinkdns_core::dns::fetch_https_filter_text(&url)
             })
             .await;
             if let Ok(Ok(content)) = fetch_res {
@@ -757,7 +757,7 @@ fn spawn_background_filter_hydration(inner: &Arc<EngineInner>) {
             }
             let url_clone = url.clone();
             let fetch_res = tokio::task::spawn_blocking(move || {
-                privsuite_core::dns::fetch_https_filter_text(&url_clone)
+                adsinkdns_core::dns::fetch_https_filter_text(&url_clone)
             })
             .await;
             if let Ok(Ok(content)) = fetch_res {
@@ -1263,7 +1263,7 @@ pub fn import_qr_payload_inner(
     let peer_pk = decode_hex_fixed::<32>(&payload.pk_hex, "peer public key")?;
     let local_pk = inner.identity.public_key_bytes();
     let nonce_bytes = payload.timestamp.to_le_bytes();
-    let sas_code = privsuite_core::pairing::compute_sas_code(&local_pk, &peer_pk, &nonce_bytes);
+    let sas_code = adsinkdns_core::pairing::compute_sas_code(&local_pk, &peer_pk, &nonce_bytes);
 
     let seq = NEXT_SEQ_ID.fetch_add(1, Ordering::Relaxed);
     let session_id = format!("sess_{}_{seq}", payload.dev_id);
@@ -1370,7 +1370,7 @@ pub async fn connect_peer_manual_inner(
     )
     .await
     .map_err(|e| match e {
-        privsuite_core::Error::Io(io_err) => BridgeError::Network(io_err.to_string()),
+        adsinkdns_core::Error::Io(io_err) => BridgeError::Network(io_err.to_string()),
         other => BridgeError::from(other),
     })?;
 

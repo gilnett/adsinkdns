@@ -1,58 +1,13 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="100%" height="100%">
-  <defs>
-    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#090D10"/>
-      <stop offset="50%" stop-color="#0F1713"/>
-      <stop offset="100%" stop-color="#06080A"/>
-    </linearGradient>
-    <linearGradient id="borderGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#28C752" stop-opacity="0.85"/>
-      <stop offset="50%" stop-color="#1F6B34" stop-opacity="0.45"/>
-      <stop offset="100%" stop-color="#388BFD" stop-opacity="0.65"/>
-    </linearGradient>
-    <linearGradient id="hexFill" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#1E3F29"/>
-      <stop offset="100%" stop-color="#0E1E14"/>
-    </linearGradient>
-    <filter id="greenGlow" x="-25%" y="-25%" width="150%" height="150%">
-      <feGaussianBlur stdDeviation="8" result="blur1"/>
-      <feGaussianBlur stdDeviation="16" result="blur2"/>
-      <feMerge>
-        <feMergeNode in="blur2"/>
-        <feMergeNode in="blur1"/>
-        <feMergeNode in="SourceGraphic"/>
-      </feMerge>
-    </filter>
-  </defs>
+  <!-- AdSinkDNS Full-Bleed Shield Logo (transparent background) -->
+  <!-- Left Facet -->
+  <path d="M 256,28 L 62,90 L 78,272 C 88,370 162,438 256,484 Z" fill="#28D158"/>
+  <!-- Right Facet -->
+  <path d="M 256,28 L 450,90 L 434,272 C 424,370 350,438 256,484 Z" fill="#179C3E"/>
 
-  <!-- Outer Rounded Chassis -->
-  <rect x="24" y="24" width="464" height="464" rx="96" ry="96" fill="url(#bgGrad)" stroke="url(#borderGrad)" stroke-width="3"/>
-
-  <!-- Outer Dashed Hexagonal Ring -->
-  <polygon points="256,66 420.5,161 420.5,351 256,446 91.5,351 91.5,161"
-           fill="none" stroke="#28C752" stroke-width="2.5" stroke-dasharray="10,12" opacity="0.35"/>
-
-  <!-- Middle Dashed Hexagonal Ring -->
-  <polygon points="256,96 394.5,176 394.5,336 256,416 117.5,336 117.5,176"
-           fill="none" stroke="#28C752" stroke-width="2.5" stroke-dasharray="6,9" opacity="0.55"/>
-
-  <!-- Core Hexagonal Shield -->
-  <polygon points="256,126 368.5,191 368.5,321 256,386 143.5,321 143.5,191"
-           fill="url(#hexFill)" stroke="#28C752" stroke-width="5" stroke-linejoin="round" filter="url(#greenGlow)"/>
-
-  <!-- Inner Hexagonal Accent -->
-  <polygon points="256,148 349.5,202 349.5,310 256,364 162.5,310 162.5,202"
-           fill="none" stroke="#28C752" stroke-width="1.8" opacity="0.45"/>
-
-  <!-- Central Vector Power Symbol -->
-  <path d="M 225,222 A 46,46 0 1,0 287,222"
-        fill="none" stroke="#28C752" stroke-width="10" stroke-linecap="round" filter="url(#greenGlow)"/>
-  <line x1="256" y1="198" x2="256" y2="252"
-        stroke="#28C752" stroke-width="10" stroke-linecap="round" filter="url(#greenGlow)"/>
-
-  <!-- 4 Satellite Indicator Nodes -->
-  <circle cx="91.5" cy="161" r="6" fill="#388BFD"/>
-  <circle cx="420.5" cy="161" r="6" fill="#E3B341"/>
-  <circle cx="91.5" cy="351" r="6" fill="#A371F7"/>
-  <circle cx="420.5" cy="351" r="6" fill="#28C752"/>
+  <!-- DNS Sinkhole / Filter Funnel Symbol -->
+  <rect x="156" y="152" width="200" height="36" rx="18" fill="#F4FBF6"/>
+  <rect x="190" y="216" width="132" height="36" rx="18" fill="#F4FBF6"/>
+  <rect x="224" y="280" width="64" height="36" rx="18" fill="#F4FBF6"/>
+  <circle cx="256" cy="366" r="19" fill="#F4FBF6"/>
 </svg>

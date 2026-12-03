@@ -1,19 +1,19 @@
 [package]
-name = "privsuite-bridge"
+name = "adsinkdns-bridge"
 version = "0.2.1"
 edition = "2021"
 authors = ["gilnett"]
 license = "GPL-3.0-only"
-repository = "https://codeberg.org/gilnett/privsuite"
+repository = "https://codeberg.org/gilnett/adsinkdns"
 publish = false
-description = "FFI and FRB v2 bridge crate exposing privsuite-core to Flutter"
+description = "FFI and FRB v2 bridge crate exposing adsinkdns-core to Flutter"
 
 [lib]
-name = "privsuite_bridge"
+name = "adsinkdns_bridge"
 crate-type = ["cdylib", "staticlib", "rlib"]
 
 [dependencies]
-privsuite-core = { path = "../core" }
+adsinkdns-core = { path = "../core" }
 tokio = { version = "1.38", features = ["full"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

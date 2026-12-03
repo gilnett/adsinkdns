@@ -61,28 +61,28 @@ class RustLib {
 
     final lib = _dylib!;
     _jsonCall = lib.lookupFunction<_FfiJsonCallNative, _FfiJsonCallDart>(
-      'privsuite_ffi_json_call',
+      'adsinkdns_ffi_json_call',
     );
     _freeBuf = lib.lookupFunction<_FfiFreeBufNative, _FfiFreeBufDart>(
-      'privsuite_ffi_free_buf',
+      'adsinkdns_ffi_free_buf',
     );
   }
 
   static ffi.DynamicLibrary _openDefaultDynamicLibrary() {
     if (Platform.isAndroid) {
-      return ffi.DynamicLibrary.open('libprivsuite_bridge.so');
+      return ffi.DynamicLibrary.open('libadsinkdns_bridge.so');
     }
 
     final candidates = <String>[
-      if (Platform.environment['PRIVSUITE_BRIDGE_DLL'] != null)
-        Platform.environment['PRIVSUITE_BRIDGE_DLL']!,
-      'privsuite_bridge.dll',
-      '../target/release/privsuite_bridge.dll',
-      '../target/debug/privsuite_bridge.dll',
-      '../../target/release/privsuite_bridge.dll',
-      '../../target/debug/privsuite_bridge.dll',
-      'privsuite/target/release/privsuite_bridge.dll',
-      'privsuite/target/debug/privsuite_bridge.dll',
+      if (Platform.environment['ADSINKDNS_BRIDGE_DLL'] != null)
+        Platform.environment['ADSINKDNS_BRIDGE_DLL']!,
+      'adsinkdns_bridge.dll',
+      '../target/release/adsinkdns_bridge.dll',
+      '../target/debug/adsinkdns_bridge.dll',
+      '../../target/release/adsinkdns_bridge.dll',
+      '../../target/debug/adsinkdns_bridge.dll',
+      'adsinkdns/target/release/adsinkdns_bridge.dll',
+      'adsinkdns/target/debug/adsinkdns_bridge.dll',
     ];
 
     for (final candidate in candidates) {
@@ -92,7 +92,7 @@ class RustLib {
       }
     }
 
-    return ffi.DynamicLibrary.open('privsuite_bridge.dll');
+    return ffi.DynamicLibrary.open('adsinkdns_bridge.dll');
   }
 
   Object? callJson(String action, Map<String, Object?> args) {
@@ -124,7 +124,7 @@ class RustLib {
       if (resPtr == ffi.nullptr || outLen == 0) {
         throw const BridgeException(
           code: 'Internal',
-          message: 'Empty response from privsuite_ffi_json_call',
+          message: 'Empty response from adsinkdns_ffi_json_call',
         );
       }
 

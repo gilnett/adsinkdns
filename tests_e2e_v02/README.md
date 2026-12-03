@@ -1,11 +1,11 @@
-# PrivSuite v0.2 Opaque-Box E2E Test Suite
+# AdSinkDNS v0.2 Opaque-Box E2E Test Suite
 
-This directory contains the requirement-driven, opaque-box end-to-end (E2E) test infrastructure and 4-tier test suite for PrivSuite v0.2.
+This directory contains the requirement-driven, opaque-box end-to-end (E2E) test infrastructure and 4-tier test suite for AdSinkDNS v0.2.
 
 ## Opaque-Box Principles
 
-- **FFI (`flutter_e2e/lib/ffi_client.dart`)**: Interacts exclusively through the public C-ABI exports (`privsuite_ffi_json_call` and `privsuite_ffi_free_buf`) of `privsuite_bridge.dll` using isolated temporary `data_dir` directories. Zero imports from `package:privsuite_app`.
-- **Flutter UI (`flutter_e2e/lib/ui_harness.dart`)**: Mounts only the public `PrivSuiteApp` entry widget from `package:privsuite_app/main.dart` with configurable viewport sizes (`< 720px` mobile vs `>= 720px` desktop) and bounded frame pumping. Zero imports from `package:privsuite_app/src/...`.
+- **FFI (`flutter_e2e/lib/ffi_client.dart`)**: Interacts exclusively through the public C-ABI exports (`adsinkdns_ffi_json_call` and `adsinkdns_ffi_free_buf`) of `adsinkdns_bridge.dll` using isolated temporary `data_dir` directories. Zero imports from `package:adsinkdns_app`.
+- **Flutter UI (`flutter_e2e/lib/ui_harness.dart`)**: Mounts only the public `AdSinkDnsApp` entry widget from `package:adsinkdns_app/main.dart` with configurable viewport sizes (`< 720px` mobile vs `>= 720px` desktop) and bounded frame pumping. Zero imports from `package:adsinkdns_app/src/...`.
 - **Android & Packaging (`ps_e2e/`)**: Verifies external package, manifest, JNI, release artifact, Zero-GMS, zero-emoji, and English-only contracts.
 
 ## 4-Tier Structure
@@ -53,15 +53,15 @@ pwsh tests_e2e_v02/run_e2e.ps1 [-Tier <1|2|3|4|all>] [-StaticOnly] [-ReleaseDist
 - `-Tier <1|2|3|4|all>`: Selects a specific tier or `all` (default: `all`).
 - `-StaticOnly`: Runs PowerShell AST parsing across `tests_e2e_v02/**/*.ps1`, `flutter analyze` in `tests_e2e_v02/flutter_e2e`, Zero-GMS / zero-emoji / English-only hygiene checks, and per-tier test counting without executing runtime suites.
 - `-ReleaseDist`: Opt-in flag enabling `T4-PS-01` release artifact verification against `dist/SHA256SUMS.txt` (skipped cleanly when omitted on clean checkouts).
-- `-DllPath <path>`: Explicit path override for `privsuite_bridge.dll` (fails immediately if missing).
+- `-DllPath <path>`: Explicit path override for `adsinkdns_bridge.dll` (fails immediately if missing).
 
 ### DLL Resolution Precedence
 
 1. `-DllPath` argument (if provided)
-2. `PRIVSUITE_BRIDGE_DLL` environment variable (if set)
-3. `app/privsuite_bridge.dll`
-4. `target/release/privsuite_bridge.dll`
-5. `target/debug/privsuite_bridge.dll`
+2. `ADSINKDNS_BRIDGE_DLL` environment variable (if set)
+3. `app/adsinkdns_bridge.dll`
+4. `target/release/adsinkdns_bridge.dll`
+5. `target/debug/adsinkdns_bridge.dll`
 
 ### Policy
 

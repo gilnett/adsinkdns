@@ -1,4 +1,4 @@
-package com.privsuite.app.privsuite_app
+package com.adsinkdns.app.adsinkdns_app
 
 import android.Manifest
 import android.app.Activity
@@ -9,11 +9,11 @@ import android.hardware.camera2.CameraAccessException
 import android.hardware.camera2.CameraManager
 import android.net.VpnService
 import android.os.Build
-import com.privsuite.app.ChannelContract
-import com.privsuite.app.DnsVpnPacketCodec
-import com.privsuite.app.PrivSuiteVpnService
-import com.privsuite.app.QrCameraSessionBridge
-import com.privsuite.app.QrCaptureActivity
+import com.adsinkdns.app.ChannelContract
+import com.adsinkdns.app.DnsVpnPacketCodec
+import com.adsinkdns.app.AdSinkDnsVpnService
+import com.adsinkdns.app.QrCameraSessionBridge
+import com.adsinkdns.app.QrCaptureActivity
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
@@ -83,7 +83,7 @@ class MainActivity : FlutterActivity() {
                 val prepareIntent = VpnService.prepare(this)
                 val action = vpnConsentCoordinator.onStartRequested(
                     needsConsentDialog = prepareIntent != null,
-                    isAlreadyActive = PrivSuiteVpnService.isRunning.get(),
+                    isAlreadyActive = AdSinkDnsVpnService.isRunning.get(),
                 )
 
                 when (action) {
@@ -123,9 +123,9 @@ class MainActivity : FlutterActivity() {
             }
 
             ChannelContract.METHOD_STOP_VPN -> {
-                if (PrivSuiteVpnService.isRunning.get()) {
-                    val stopIntent = Intent(this, PrivSuiteVpnService::class.java).apply {
-                        action = PrivSuiteVpnService.ACTION_STOP
+                if (AdSinkDnsVpnService.isRunning.get()) {
+                    val stopIntent = Intent(this, AdSinkDnsVpnService::class.java).apply {
+                        action = AdSinkDnsVpnService.ACTION_STOP
                     }
                     startService(stopIntent)
                 }
@@ -133,7 +133,7 @@ class MainActivity : FlutterActivity() {
             }
 
             ChannelContract.METHOD_IS_VPN_ACTIVE -> {
-                result.success(PrivSuiteVpnService.isRunning.get())
+                result.success(AdSinkDnsVpnService.isRunning.get())
             }
 
             else -> result.notImplemented()
@@ -141,9 +141,9 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun startVpnServiceWithResult(dnsPort: Int, result: MethodChannel.Result) {
-        val intent = Intent(this, PrivSuiteVpnService::class.java).apply {
-            action = PrivSuiteVpnService.ACTION_START
-            putExtra(PrivSuiteVpnService.EXTRA_DNS_PORT, dnsPort)
+        val intent = Intent(this, AdSinkDnsVpnService::class.java).apply {
+            action = AdSinkDnsVpnService.ACTION_START
+            putExtra(AdSinkDnsVpnService.EXTRA_DNS_PORT, dnsPort)
         }
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

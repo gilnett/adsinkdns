@@ -542,7 +542,7 @@ async fn non_zero_opcode_returns_notimp_without_logging() {
     let c = Ctx::off(true);
     let pkt = q_op(0x5101, 2, "example.org", A);
     // Act
-    let r = c.send(&p).await;
+    let r = c.send(&pkt).await;
     // Assert
     hdr(&r, 0x5101, RCODE_NOTIMP, 0);
     assert_eq!(c.metrics.total_queries(), 0);
@@ -629,7 +629,7 @@ async fn tcp_framed_safesearch_query_rewrites_google_fr_to_strict_vip() {
     // Arrange
     let (_udp, tcp_addr, metrics, shutdown_tx, handle) = spawn_proxy().await;
     let mut tcp = TcpStream::connect(tcp_addr).await.expect("invariant: TCP connect");
-    let p = q(0x6101, "www.google.fr", A);
+    let pkt = q(0x6101, "www.google.fr", A);
     let mut len_b = [0u8; 2];
     // Act
     tcp.write_all(&(pkt.len() as u16).to_be_bytes()).await.expect("invariant: write len");

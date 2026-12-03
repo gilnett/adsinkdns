@@ -1,5 +1,5 @@
-name: privsuite_app
-description: "PrivSuite — Local DNS Server, Filter Console & Zero-Cloud Suite (Windows / Android)."
+name: adsinkdns_app
+description: "AdSinkDNS — Local DNS Server, Filter Console & Zero-Cloud Suite (Windows / Android)."
 publish_to: 'none'
 version: 0.2.1+3
 

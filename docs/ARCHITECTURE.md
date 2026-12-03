@@ -1,19 +1,19 @@
-# PrivSuite Architecture
+# AdSinkDNS Architecture
 
-This document describes the internal architecture, crate boundaries, DNS packet processing pipeline, Reference-ID filter synchronization protocol, and security invariants of **PrivSuite**.
+This document describes the internal architecture, crate boundaries, DNS packet processing pipeline, Reference-ID filter synchronization protocol, and security invariants of **AdSinkDNS**.
 
 ---
 
 ## 1. Workspace Layout
 
-PrivSuite is organized as a single Rust + Flutter monorepo with strict separation between core protocol logic, FFI transport, and platform UI:
+AdSinkDNS is organized as a single Rust + Flutter monorepo with strict separation between core protocol logic, FFI transport, and platform UI:
 
 ```text
-privsuite/
+adsinkdns/
 ├── core/                 # Pure Rust engine (DNS, Filter Catalog, Ed25519 Pairing, Storage)
 ├── bridge/               # C-ABI JSON FFI layer & background HTTPS filter hydration
 ├── app/                  # Cross-platform Flutter client (Windows Desktop & Android VPN)
-│   ├── android/          # Kotlin VpnService (PrivSuiteVpnService.kt) & Camera2 QR capture
+│   ├── android/          # Kotlin VpnService (AdSinkDnsVpnService.kt) & Camera2 QR capture
 │   ├── windows/          # Win32 native runner
 │   └── lib/              # Adaptive UI (< 720px Mobile Shield / >= 720px Desktop Console)
 ├── assets/               # Vector logo and UI screenshots
@@ -22,12 +22,12 @@ privsuite/
 
 ---
 
-## 2. Core Engine (`privsuite-core`)
+## 2. Core Engine (`adsinkdns-core`)
 
 ### 2.1 RFC 1035 DNS Sinkhole & Upstream Forwarder (`core/src/dns/server.rs`)
 - **Dual-Stack Local Binding**:
   - On Desktop (Windows), binds simultaneously to `127.0.0.1:53` (UDP/TCP), `[::1]:53` (UDP/TCP), and `127.0.0.1:15353` (UDP/TCP).
-  - On Android, binds to `127.0.0.1:15353`, receiving raw DNS payloads extracted by `PrivSuiteVpnService` from the virtual TUN interface (`10.215.173.1/30`, virtual DNS `10.215.173.2:53`).
+  - On Android, binds to `127.0.0.1:15353`, receiving raw DNS payloads extracted by `AdSinkDnsVpnService` from the virtual TUN interface (`10.215.173.1/30`, virtual DNS `10.215.173.2:53`).
 - **Packet Validation & Pointer Loop Guard**:
   - Rejects packets exceeding `4096` bytes (`MAX_DNS_PACKET_LEN`) and caps compression pointer jumps at `16` (`MAX_QNAME_JUMPS`) to prevent CPU infinite-loop denial of service on malformed packets.
 - **Resolution Pipeline**:
@@ -39,11 +39,11 @@ privsuite/
   - `DnsServerMetrics` tracks `total_queries` and `blocked_queries` with `AtomicU64` counters and maintains a bounded 50-entry `VecDeque<DnsQueryLog>` ring buffer.
 
 ### 2.2 Reference-ID Filter Engine (`core/src/dns/filter.rs`)
-Instead of transferring hundreds of thousands of raw domain strings during device synchronization, PrivSuite assigns immutable Reference IDs (`REF #1` through `REF #5`) to its built-in and installable filter catalog:
+Instead of transferring hundreds of thousands of raw domain strings during device synchronization, AdSinkDNS assigns immutable Reference IDs (`REF #1` through `REF #5`) to its built-in and installable filter catalog:
 
 | Ref ID | Filter List Name | Source / Format | Default |
 | :--- | :--- | :--- | :--- |
-| `REF #1` | PrivSuite Core Ads & Trackers | `builtin://privsuite-core` (Offline seed) | Enabled |
+| `REF #1` | AdSinkDNS Core Ads & Trackers | `builtin://adsinkdns-core` (Offline seed) | Enabled |
 | `REF #2` | EasyPrivacy | `https://easylist.to/easylist/easyprivacy.txt` (AdBlock) | Enabled |
 | `REF #3` | StevenBlack Unified | `https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts` (Hosts) | Enabled |
 | `REF #4` | AdGuard DNS Filter | `https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt` (AdBlock) | Enabled |
@@ -62,7 +62,7 @@ Instead of transferring hundreds of thousands of raw domain strings during devic
 
 ---
 
-## 3. FFI Bridge (`privsuite-bridge`)
+## 3. FFI Bridge (`adsinkdns-bridge`)
 
-- Exposes a single C-ABI entry point (`privsuite_ffi_json_call`) paired with explicit Rust allocator deallocation (`privsuite_ffi_free_buf`).
-- Runs a dedicated multi-threaded Tokio runtime (`privsuite-bridge-rt`) that manages the UDP/TCP DNS proxy sockets and performs non-blocking background HTTPS filter list hydration (`spawn_background_filter_hydration`) on startup and when catalog lists are toggled.
+- Exposes a single C-ABI entry point (`adsinkdns_ffi_json_call`) paired with explicit Rust allocator deallocation (`adsinkdns_ffi_free_buf`).
+- Runs a dedicated multi-threaded Tokio runtime (`adsinkdns-bridge-rt`) that manages the UDP/TCP DNS proxy sockets and performs non-blocking background HTTPS filter list hydration (`spawn_background_filter_hydration`) on startup and when catalog lists are toggled.

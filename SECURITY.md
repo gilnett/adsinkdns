@@ -2,7 +2,7 @@
 
 ## Supported Versions
 
-Security updates are applied to the latest `0.2.x` release branch on [Codeberg](https://codeberg.org/gilnett/privsuite).
+Security updates are applied to the latest `0.2.x` release branch on [Codeberg](https://codeberg.org/gilnett/adsinkdns).
 
 | Version | Supported |
 | :--- | :--- |
@@ -13,7 +13,7 @@ Security updates are applied to the latest `0.2.x` release branch on [Codeberg](
 
 ## Security Architecture & Invariants
 
-PrivSuite is engineered around strict local-first security invariants:
+AdSinkDNS is engineered around strict local-first security invariants:
 
 1. **Zero Telemetry & Local-Only Execution**:
    - No analytics, crash reporters, or background phone-home connections exist in the Rust core or Flutter client.
@@ -30,11 +30,11 @@ PrivSuite is engineered around strict local-first security invariants:
 
 ## Reporting a Vulnerability
 
-If you discover a security vulnerability in PrivSuite (such as a DNS parser crash, compression pointer bypass, anti-quishing bypass, or signature verification flaw):
+If you discover a security vulnerability in AdSinkDNS (such as a DNS parser crash, compression pointer bypass, anti-quishing bypass, or signature verification flaw):
 
 1. **Do not open a public issue** with an active exploit payload before a fix is released.
-2. Report the issue privately via the [Codeberg Repository Issue Tracker](https://codeberg.org/gilnett/privsuite/issues) (marking it confidential) with:
-   - Affected component (`privsuite-core`, `privsuite-bridge`, Android `PrivSuiteVpnService`, or Windows runner).
+2. Report the issue privately via the [Codeberg Repository Issue Tracker](https://codeberg.org/gilnett/adsinkdns/issues) (marking it confidential) with:
+   - Affected component (`adsinkdns-core`, `adsinkdns-bridge`, Android `AdSinkDnsVpnService`, or Windows runner).
    - Minimal non-destructive proof of concept (input packet, `PS1` string, or reproduction steps).
    - Expected vs. actual behavior.
 3. You will receive an acknowledgment within 48 hours and a coordinated patch release on Codeberg.

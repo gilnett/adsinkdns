@@ -139,7 +139,7 @@ $checks = @(
     })
 
     (New-PsCheck -Id "T2-PS-05" -Name "Android DnsVpnPacketCodecTest JUnit IPv4/UDP/TCP boundary suite" -Script {
-        Invoke-AndroidJUnitTests -RepoRoot $repoRoot -TestFilter "com.privsuite.app.DnsVpnPacketCodecTest"
+        Invoke-AndroidJUnitTests -RepoRoot $repoRoot -TestFilter "com.adsinkdns.app.DnsVpnPacketCodecTest"
     })
 )
 

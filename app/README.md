@@ -1,4 +1,4 @@
-# privsuite_app
+# adsinkdns_app
 
 A new Flutter project.
 
