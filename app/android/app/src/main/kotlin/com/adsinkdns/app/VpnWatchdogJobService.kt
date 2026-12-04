@@ -79,13 +79,22 @@ class VpnWatchdogJobService : JobService() {
                 desiredShieldActive = state.desiredShieldActive,
             )
             if (alert.shouldNotify) {
-                AdSinkDnsVpnService.showProtectionInterruptedAlert(
-                    context = this,
-                    title = alert.title,
-                    message = alert.message,
-                    dnsPort = state.dnsPort,
-                    notificationsEnabled = state.notificationsEnabled,
-                )
+                if (state.notificationsEnabled) {
+                    AdSinkDnsVpnService.showProtectionInterruptedAlert(
+                        context = this,
+                        title = alert.title,
+                        message = alert.message,
+                        dnsPort = state.dnsPort,
+                        notificationsEnabled = state.notificationsEnabled,
+                    )
+                } else {
+                    // Even if notifications are muted, always remove any stale zombie 41001 ("Active").
+                    try {
+                        getSystemService(android.app.NotificationManager::class.java)
+                            ?.cancel(VpnNotificationPolicy.ONGOING_NOTIFICATION_ID)
+                    } catch (_: Exception) {
+                    }
+                }
             }
         }
         return false

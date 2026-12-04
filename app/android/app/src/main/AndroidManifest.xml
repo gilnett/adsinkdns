@@ -43,6 +43,8 @@
         <service
             android:name="com.adsinkdns.app.AdSinkDnsVpnService"
             android:process=":vpn"
+            android:stopWithTask="false"
+            android:directBootAware="true"
             android:permission="android.permission.BIND_VPN_SERVICE"
             android:exported="true"
             android:foregroundServiceType="specialUse">
@@ -73,6 +75,7 @@
         <receiver
             android:name="com.adsinkdns.app.BootReceiver"
             android:enabled="true"
+            android:directBootAware="true"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />

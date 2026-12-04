@@ -560,7 +560,28 @@ class MainActivity : FlutterActivity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
     }
 
+    override fun onStop() {
+        // onStop() always runs before the user reaches Recents / Clear All (OneKeyClean).
+        // Scheduling the 3-5s watchdog here guarantees post-SIGKILL detection even when
+        // HyperOS skips onDestroy() and onTaskRemoved().
+        try {
+            val state = BootAutoStartHelper.readState(filesDir)
+            if (state.desiredShieldActive) {
+                com.adsinkdns.app.VpnWatchdogJobService.scheduleFastCheck(this)
+            }
+        } catch (_: Exception) {
+        }
+        super.onStop()
+    }
+
     override fun onDestroy() {
+        try {
+            val state = BootAutoStartHelper.readState(filesDir)
+            if (state.desiredShieldActive) {
+                com.adsinkdns.app.VpnWatchdogJobService.scheduleFastCheck(this)
+            }
+        } catch (_: Exception) {
+        }
         QrCameraSessionBridge.setOnLiveClosedCallback(null)
         QrCameraSessionBridge.setEventSink(null)
         vpnConsentCoordinator.reset()

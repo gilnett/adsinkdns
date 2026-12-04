@@ -4090,8 +4090,8 @@ ipconfig /flushdns | Out-Null
         if (Platform.isAndroid)
           _buildSettingToggleCard(
             toggleKey: const Key('setting_android_notifications_toggle'),
-            title: 'VPN & DNS Status Notification',
-            subtitle: 'Silent notification showing VPN & DNS Blocker status',
+            title: 'Notifications (Live Status & Alerts)',
+            subtitle: 'Show live DNS stats and Protection Interrupted security alerts',
             value: _androidNotificationsEnabled,
             onChanged: (_) => _toggleAndroidNotifications(),
           ),
@@ -5674,9 +5674,9 @@ ipconfig /flushdns | Out-Null
                         _buildSettingToggleCard(
                           toggleKey:
                               const Key('setting_android_notifications_toggle'),
-                          title: 'VPN & DNS Status Notification',
+                          title: 'Notifications (Live Status & Alerts)',
                           subtitle:
-                              'Silent notification showing VPN & DNS Blocker status',
+                              'Show live DNS stats and Protection Interrupted security alerts',
                           value: _androidNotificationsEnabled,
                           onChanged: (_) => _toggleAndroidNotifications(),
                         ),
