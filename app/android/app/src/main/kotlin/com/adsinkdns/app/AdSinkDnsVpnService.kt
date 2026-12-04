@@ -364,50 +364,21 @@ class AdSinkDnsVpnService : VpnService() {
         }
     }
 
-    private fun forwardUdpSingle(
-        dnsPayload: ByteArray,
-        host: String,
-        port: Int,
-        timeoutMs: Int,
-    ): ByteArray? {
-        DatagramSocket().use { socket ->
-            protect(socket)
-            socket.soTimeout = timeoutMs
-            val target = InetAddress.getByName(host)
-            val outPacket = DatagramPacket(dnsPayload, dnsPayload.size, target, port)
-            socket.send(outPacket)
-
-            val recvBuf = ByteArray(DnsVpnPacketCodec.MAX_DNS_PAYLOAD_BYTES)
-            val inPacket = DatagramPacket(recvBuf, recvBuf.size)
-            socket.receive(inPacket)
-
-            if (inPacket.length < DnsVpnPacketCodec.MIN_DNS_HEADER_BYTES) {
-                return null
-            }
-            return recvBuf.copyOfRange(0, inPacket.length)
-        }
-    }
-
     private fun handleUdpDnsQuery(
         query: DnsVpnPacketCodec.ParsedVpnPacket.UdpDnsQuery,
         localDnsPort: Int,
     ) {
         if (!isRunning.get()) return
-        val dnsResp = try {
-            forwardUdpSingle(
-                query.dnsPayload,
-                DnsVpnPacketCodec.LOCAL_DNS_HOST,
-                localDnsPort,
-                1200,
-            )
-        } catch (_: IOException) {
-            // Fallback to protected upstream if local loopback proxy is unavailable/frozen.
-            try {
-                forwardUdpSingle(query.dnsPayload, "1.1.1.1", 53, UDP_TIMEOUT_MS)
-            } catch (_: IOException) {
-                null
-            }
-        } ?: return
+        val dnsResp = DnsForwarder.forwardUdpWithFallback(
+            dnsPayload = query.dnsPayload,
+            primaryHost = DnsVpnPacketCodec.LOCAL_DNS_HOST,
+            primaryPort = localDnsPort,
+            primaryTimeoutMs = 1200,
+            fallbackHost = "1.1.1.1",
+            fallbackPort = 53,
+            fallbackTimeoutMs = UDP_TIMEOUT_MS,
+            protectSocket = { protect(it) },
+        ) ?: return
 
         val ipResp = DnsVpnPacketCodec.buildIpv4UdpResponse(
             query = query,
@@ -633,48 +604,20 @@ class AdSinkDnsVpnService : VpnService() {
         }
     }
 
-    private fun forwardTcpSingle(
-        dnsQuery: ByteArray,
-        host: String,
-        port: Int,
-    ): ByteArray? {
-        Socket().use { socket ->
-            protect(socket)
-            socket.soTimeout = TCP_TIMEOUT_MS
-            socket.connect(InetSocketAddress(host, port), 1500)
-            val out = DataOutputStream(socket.getOutputStream())
-            out.writeShort(dnsQuery.size)
-            out.write(dnsQuery)
-            out.flush()
-
-            val input = DataInputStream(socket.getInputStream())
-            val respLen = input.readUnsignedShort()
-            if (respLen !in DnsVpnPacketCodec.MIN_DNS_HEADER_BYTES..DnsVpnPacketCodec.MAX_DNS_PAYLOAD_BYTES) {
-                return null
-            }
-            val respBytes = ByteArray(respLen)
-            input.readFully(respBytes)
-
-            val framed = ByteArray(2 + respLen)
-            DnsVpnPacketCodec.writeU16(framed, 0, respLen)
-            System.arraycopy(respBytes, 0, framed, 2, respLen)
-            return framed
-        }
-    }
-
     private fun forwardTcpDnsToLoopback(
         dnsQuery: ByteArray,
         localDnsPort: Int,
     ): ByteArray? {
-        return try {
-            forwardTcpSingle(dnsQuery, DnsVpnPacketCodec.LOCAL_DNS_HOST, localDnsPort)
-        } catch (_: IOException) {
-            try {
-                forwardTcpSingle(dnsQuery, "1.1.1.1", 53)
-            } catch (_: IOException) {
-                null
-            }
-        }
+        return DnsForwarder.forwardTcpWithFallback(
+            dnsQuery = dnsQuery,
+            primaryHost = DnsVpnPacketCodec.LOCAL_DNS_HOST,
+            primaryPort = localDnsPort,
+            fallbackHost = "1.1.1.1",
+            fallbackPort = 53,
+            connectTimeoutMs = 1500,
+            readTimeoutMs = TCP_TIMEOUT_MS,
+            protectSocket = { protect(it) },
+        )
     }
 
     private fun emitTcpRst(pkt: DnsVpnPacketCodec.ParsedVpnPacket.TcpDnsPacket) {

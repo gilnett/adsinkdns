@@ -3208,7 +3208,12 @@ pub fn config_sync_export_inner(
 
     let lan_enabled = inner.lan_sync_enabled.load(Ordering::Relaxed);
     let (lan_ip, lan_port) = if lan_enabled {
-        (Some("192.168.1.42".to_string()), Some(inner.p2p_port))
+        let tcp_port = inner
+            .lan_tcp_port
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .unwrap_or(inner.p2p_port);
+        (Some("192.168.1.42".to_string()), Some(tcp_port))
     } else {
         (None, None)
     };
@@ -3356,12 +3361,23 @@ pub fn start_lan_sync_services(inner: &Arc<EngineInner>, tcp_port: u16) -> Resul
         }
     }
 
+    let std_listener = std::net::TcpListener::bind(("0.0.0.0", tcp_port))
+        .or_else(|_| std::net::TcpListener::bind(("0.0.0.0", 0)))
+        .map_err(|e| BridgeError::Network(format!("LAN TCP bind failed: {e}")))?;
+    std_listener
+        .set_nonblocking(true)
+        .map_err(|e| BridgeError::Network(format!("LAN TCP nonblocking failed: {e}")))?;
+    let actual_port = std_listener
+        .local_addr()
+        .map(|a| a.port())
+        .unwrap_or(tcp_port);
+
     let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
     *inner
         .lan_tcp_shutdown_tx
         .lock()
         .unwrap_or_else(|p| p.into_inner()) = Some(shutdown_tx);
-    *inner.lan_tcp_port.lock().unwrap_or_else(|p| p.into_inner()) = Some(tcp_port);
+    *inner.lan_tcp_port.lock().unwrap_or_else(|p| p.into_inner()) = Some(actual_port);
 
     let eng_weak = Arc::downgrade(inner);
     let dev_id = inner.dev_id.clone();
@@ -3369,20 +3385,17 @@ pub fn start_lan_sync_services(inner: &Arc<EngineInner>, tcp_port: u16) -> Resul
     let identity = inner.identity.clone();
 
     global_runtime().spawn(async move {
-        let listener = match TcpListener::bind(("0.0.0.0", tcp_port)).await {
+        let listener = match TcpListener::from_std(std_listener) {
             Ok(l) => l,
-            Err(_) => match TcpListener::bind(("0.0.0.0", 0)).await {
-                Ok(l) => l,
-                Err(_) => return,
-            },
+            Err(_) => return,
         };
-        let actual_port = listener.local_addr().map(|a| a.port()).unwrap_or(tcp_port);
         if let Some(eng) = eng_weak.upgrade() {
-            *eng.lan_tcp_port.lock().unwrap_or_else(|p| p.into_inner()) = Some(actual_port);
             let disc_cfg = DiscoveryConfig::lan(dev_id, device_name, actual_port, &identity);
-            if let Ok(disc) = LanDiscoveryService::bind(disc_cfg).await {
-                *eng.lan_discovery.lock().unwrap_or_else(|p| p.into_inner()) = Some(disc);
-            }
+            tokio::spawn(async move {
+                if let Ok(disc) = LanDiscoveryService::bind(disc_cfg).await {
+                    *eng.lan_discovery.lock().unwrap_or_else(|p| p.into_inner()) = Some(disc);
+                }
+            });
         }
 
         loop {
@@ -3445,6 +3458,8 @@ async fn handle_incoming_lan_sync(
                 if !is_authorized {
                     let msg = "ERR:Unauthorized Admin — scan Admin QR code first\n";
                     let _ = stream.write_all(msg.as_bytes()).await;
+                    let _ = stream.flush().await;
+                    let _ = stream.shutdown().await;
                     return Err(BridgeError::Crypto(
                         "Unauthorized Admin — scan Admin QR code first".to_string(),
                     ));

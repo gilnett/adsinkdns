@@ -623,3 +623,111 @@ fn ffi_send_config_to_lan_peer_fails_when_unreachable_and_succeeds_with_ack() {
     assert_eq!(dash["data"]["last_sync_peer_name"], json!("Pixel-8"));
     assert_eq!(dash["data"]["needs_sync"], json!(false));
 }
+
+#[test]
+fn ffi_user_rejects_unpaired_lan_push_and_accepts_paired_admin_replace_push() {
+    let admin = FfiEngineGuard::new("Gilles-PC");
+    let user = FfiEngineGuard::new("Leo-Phone");
+
+    assert_eq!(
+        call_ffi(
+            "set_device_role",
+            &json!({ "engine_id": user.engine_id(), "role": "user" }),
+        )["ok"],
+        json!(true)
+    );
+    assert_eq!(
+        call_ffi(
+            "set_lan_sync_enabled",
+            &json!({ "engine_id": user.engine_id(), "enabled": true }),
+        )["ok"],
+        json!(true)
+    );
+    assert_eq!(
+        call_ffi(
+            "set_lan_sync_enabled",
+            &json!({ "engine_id": admin.engine_id(), "enabled": true }),
+        )["ok"],
+        json!(true)
+    );
+
+    let user_export = call_ffi(
+        "config_sync_export",
+        &json!({ "engine_id": user.engine_id() }),
+    );
+    let user_port = user_export["data"]["lan_port"]
+        .as_u64()
+        .expect("invariant: user lan_port");
+
+    // 1) Before pairing/accepting Admin, User MUST reject incoming LAN push
+    let unauthorized_push = call_ffi(
+        "send_config_to_lan_peer",
+        &json!({
+            "engine_id": admin.engine_id(),
+            "peer_ip": "127.0.0.1",
+            "peer_port": user_port,
+            "peer_name": "Leo-Phone",
+            "peer_id": "leo-phone-id"
+        }),
+    );
+    assert_eq!(unauthorized_push["ok"], json!(false));
+
+    // 2) Admin adds a custom domain and exports; User explicitly accepts via config_sync_apply
+    assert_eq!(
+        call_ffi(
+            "add_custom_filter_or_rule",
+            &json!({ "engine_id": admin.engine_id(), "input": "ads.track-one.example" }),
+        )["ok"],
+        json!(true)
+    );
+    let admin_export = call_ffi(
+        "config_sync_export",
+        &json!({ "engine_id": admin.engine_id() }),
+    );
+    let admin_ps1 = admin_export["data"]["sync_code"]
+        .as_str()
+        .expect("invariant: admin sync_code");
+    let apply_resp = call_ffi(
+        "config_sync_apply",
+        &json!({
+            "engine_id": user.engine_id(),
+            "raw_payload": admin_ps1,
+            "mode": "replace"
+        }),
+    );
+    assert_eq!(apply_resp["ok"], json!(true));
+    assert_eq!(
+        apply_resp["data"]["last_sync_peer_name"],
+        json!("Gilles-PC")
+    );
+    assert_eq!(
+        apply_resp["data"]["custom_domains"][0]["domain"],
+        json!("ads.track-one.example")
+    );
+
+    // 3) Admin disables REF #2 filter list and pushes via LAN -> User disables REF #2 (replace mode)
+    assert_eq!(
+        call_ffi(
+            "toggle_filter_list",
+            &json!({ "engine_id": admin.engine_id(), "id": 2, "enabled": false }),
+        )["ok"],
+        json!(true)
+    );
+    let push_ok = call_ffi(
+        "send_config_to_lan_peer",
+        &json!({
+            "engine_id": admin.engine_id(),
+            "peer_ip": "127.0.0.1",
+            "peer_port": user_port,
+            "peer_name": "Leo-Phone",
+            "peer_id": "leo-phone-id"
+        }),
+    );
+    assert_eq!(push_ok["ok"], json!(true), "push_ok={push_ok}");
+
+    let user_dash = call_ffi(
+        "get_dashboard_state",
+        &json!({ "engine_id": user.engine_id() }),
+    );
+    assert_eq!(user_dash["data"]["filter_catalog"][1]["enabled"], json!(false));
+}
