@@ -295,6 +295,7 @@ class AdSinkDnsVpnService : VpnService() {
 
         val builder = Builder()
             .setSession("AdSinkDNS Local DNS")
+            .setBlocking(true)
             .addAddress(DnsVpnPacketCodec.VPN_CLIENT_ADDRESS, DnsVpnPacketCodec.VPN_CLIENT_PREFIX)
             .addRoute(DnsVpnPacketCodec.VPN_DNS_ADDRESS, 32)
             .addDnsServer(DnsVpnPacketCodec.VPN_DNS_ADDRESS)
@@ -382,6 +383,11 @@ class AdSinkDnsVpnService : VpnService() {
             }
             if (bytesRead <= 0) {
                 if (bytesRead < 0) break
+                try {
+                    Thread.sleep(5)
+                } catch (_: InterruptedException) {
+                    break
+                }
                 continue
             }
 
