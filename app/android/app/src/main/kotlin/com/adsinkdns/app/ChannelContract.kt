@@ -9,6 +9,7 @@ object ChannelContract {
     const val METHOD_START_VPN = "startVpn"
     const val METHOD_STOP_VPN = "stopVpn"
     const val METHOD_IS_VPN_ACTIVE = "isVpnActive"
+    const val METHOD_RELOAD_VPN_CONFIG = "reloadVpnConfig"
     const val METHOD_REQUEST_NOTIFICATION_PERMISSION = "requestNotificationPermission"
     const val METHOD_SET_NOTIFICATIONS_ENABLED = "setNotificationsEnabled"
     const val METHOD_OPEN_EXTERNAL_URL = "openExternalUrl"

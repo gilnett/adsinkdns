@@ -814,22 +814,21 @@ fn spawn_background_filter_hydration(inner: &Arc<EngineInner>) {
             })
             .await;
             if let Ok(Ok(content)) = fetch_res {
-                let mut cached_domains = Vec::new();
-                {
+                let cached_set = {
                     let mut guard = eng_now
                         .dns_filter
                         .write()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    if guard.import_url_rules(&id.to_string(), &content).is_ok() {
-                        cached_domains = guard.catalog_cached_domains(id);
+                    guard
+                        .import_url_rules_returning_domains(&id.to_string(), &content)
+                        .ok()
+                };
+                if let Some(set) = cached_set {
+                    if !set.is_empty() {
+                        let _ = eng_now
+                            .store
+                            .save_cached_filter_domains(&format!("catalog_{id}"), &set);
                     }
-                }
-                if !cached_domains.is_empty() {
-                    let set: std::collections::HashSet<String> =
-                        cached_domains.into_iter().collect();
-                    let _ = eng_now
-                        .store
-                        .save_cached_filter_domains(&format!("catalog_{id}"), &set);
                 }
             }
         }
@@ -847,21 +846,20 @@ fn spawn_background_filter_hydration(inner: &Arc<EngineInner>) {
             })
             .await;
             if let Ok(Ok(content)) = fetch_res {
-                let mut cached_domains = Vec::new();
-                {
+                let cached_set = {
                     let mut guard = eng_now
                         .dns_filter
                         .write()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    if guard.import_url_rules(&url, &content).is_ok() {
-                        cached_domains = guard.custom_list_cached_domains(&url);
+                    guard
+                        .import_url_rules_returning_domains(&url, &content)
+                        .ok()
+                };
+                if let Some(set) = cached_set {
+                    if !set.is_empty() {
+                        let _ = eng_now.store.save_cached_filter_domains(&url, &set);
+                        let _ = eng_now.persist_dns_rules();
                     }
-                }
-                if !cached_domains.is_empty() {
-                    let set: std::collections::HashSet<String> =
-                        cached_domains.into_iter().collect();
-                    let _ = eng_now.store.save_cached_filter_domains(&url, &set);
-                    let _ = eng_now.persist_dns_rules();
                 }
             }
         }

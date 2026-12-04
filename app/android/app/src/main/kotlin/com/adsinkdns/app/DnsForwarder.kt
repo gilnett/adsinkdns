@@ -8,12 +8,28 @@ import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Pure-JVM UDP/TCP DNS forwarder with automatic protected upstream fallback.
  * Zero `android.*` imports so JVM JUnit tests exercise real socket fallback behavior.
  */
 object DnsForwarder {
+    private const val PRIMARY_COOLDOWN_MS = 3000L
+    private val primaryDownUntilMs = AtomicLong(0L)
+
+    fun resetCircuitBreaker() {
+        primaryDownUntilMs.set(0L)
+    }
+
+    private fun isPrimaryInCooldown(): Boolean {
+        return System.currentTimeMillis() < primaryDownUntilMs.get()
+    }
+
+    private fun markPrimaryDown() {
+        primaryDownUntilMs.set(System.currentTimeMillis() + PRIMARY_COOLDOWN_MS)
+    }
+
     fun forwardUdpSingle(
         dnsPayload: ByteArray,
         host: String,
@@ -25,7 +41,10 @@ object DnsForwarder {
             protectSocket(socket)
             socket.soTimeout = timeoutMs
             val target = InetAddress.getByName(host)
-            val outPacket = DatagramPacket(dnsPayload, dnsPayload.size, target, port)
+            // Connecting the UDP socket enables immediate ICMP PortUnreachableException
+            // (< 1 ms) when the local loopback DNS port is closed instead of waiting out soTimeout.
+            socket.connect(target, port)
+            val outPacket = DatagramPacket(dnsPayload, dnsPayload.size)
             socket.send(outPacket)
 
             val recvBuf = ByteArray(DnsVpnPacketCodec.MAX_DNS_PAYLOAD_BYTES)
@@ -49,20 +68,29 @@ object DnsForwarder {
         fallbackTimeoutMs: Int,
         protectSocket: (DatagramSocket) -> Unit = {},
     ): ByteArray? {
-        return try {
-            forwardUdpSingle(dnsPayload, primaryHost, primaryPort, primaryTimeoutMs, protectSocket)
-        } catch (_: IOException) {
+        if (!isPrimaryInCooldown()) {
             try {
-                forwardUdpSingle(
+                return forwardUdpSingle(
                     dnsPayload,
-                    fallbackHost,
-                    fallbackPort,
-                    fallbackTimeoutMs,
+                    primaryHost,
+                    primaryPort,
+                    primaryTimeoutMs,
                     protectSocket,
                 )
             } catch (_: IOException) {
-                null
+                markPrimaryDown()
             }
+        }
+        return try {
+            forwardUdpSingle(
+                dnsPayload,
+                fallbackHost,
+                fallbackPort,
+                fallbackTimeoutMs,
+                protectSocket,
+            )
+        } catch (_: IOException) {
+            null
         }
     }
 
@@ -108,28 +136,31 @@ object DnsForwarder {
         readTimeoutMs: Int = 2500,
         protectSocket: (Socket) -> Unit = {},
     ): ByteArray? {
-        return try {
-            forwardTcpSingle(
-                dnsQuery = dnsQuery,
-                host = primaryHost,
-                port = primaryPort,
-                connectTimeoutMs = connectTimeoutMs,
-                readTimeoutMs = readTimeoutMs,
-                protectSocket = protectSocket,
-            )
-        } catch (_: IOException) {
+        if (!isPrimaryInCooldown()) {
             try {
-                forwardTcpSingle(
+                return forwardTcpSingle(
                     dnsQuery = dnsQuery,
-                    host = fallbackHost,
-                    port = fallbackPort,
+                    host = primaryHost,
+                    port = primaryPort,
                     connectTimeoutMs = connectTimeoutMs,
                     readTimeoutMs = readTimeoutMs,
                     protectSocket = protectSocket,
                 )
             } catch (_: IOException) {
-                null
+                markPrimaryDown()
             }
+        }
+        return try {
+            forwardTcpSingle(
+                dnsQuery = dnsQuery,
+                host = fallbackHost,
+                port = fallbackPort,
+                connectTimeoutMs = connectTimeoutMs,
+                readTimeoutMs = readTimeoutMs,
+                protectSocket = protectSocket,
+            )
+        } catch (_: IOException) {
+            null
         }
     }
 }

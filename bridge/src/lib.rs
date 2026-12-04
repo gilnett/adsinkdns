@@ -1,3 +1,5 @@
+#[cfg(target_os = "android")]
+pub mod android_jni;
 pub mod api;
 pub mod ffi_c_api;
 pub mod internal_helpers;

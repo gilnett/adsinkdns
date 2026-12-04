@@ -4,6 +4,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import java.io.DataInputStream
 import java.io.DataOutputStream
@@ -16,6 +17,11 @@ import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 class VpnDnsFallbackTest {
+    @Before
+    fun resetCircuitBreaker() {
+        DnsForwarder.resetCircuitBreaker()
+    }
+
     private val sampleDnsQuery = byteArrayOf(
         0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00,
         0x00, 0x00, 0x00, 0x00, 0x03, 0x77, 0x77, 0x77,
@@ -150,5 +156,65 @@ class VpnDnsFallbackTest {
             framed.copyOfRange(2, framed.size),
         )
         assertEquals(2, protectCalls)
+    }
+
+    @Test
+    fun udp_closed_primary_fails_fast_and_circuit_breaker_skips_primary() {
+        // Bind & immediately close a UDP port so ICMP Port Unreachable is returned immediately
+        val closed = DatagramSocket(0, InetAddress.getByName("127.0.0.1"))
+        val closedPort = closed.localPort
+        closed.close()
+
+        val fallbackSocket = DatagramSocket(0, InetAddress.getByName("127.0.0.1"))
+        val fallbackPort = fallbackSocket.localPort
+        val ready = CountDownLatch(1)
+        val worker = thread(start = true) {
+            ready.countDown()
+            repeat(2) {
+                val buf = ByteArray(512)
+                val pkt = DatagramPacket(buf, buf.size)
+                fallbackSocket.receive(pkt)
+                val reply = DatagramPacket(sampleDnsResponse, sampleDnsResponse.size, pkt.address, pkt.port)
+                fallbackSocket.send(reply)
+            }
+            fallbackSocket.close()
+        }
+        assertTrue(ready.await(2, TimeUnit.SECONDS))
+
+        var protectCallsFirst = 0
+        val startMs = System.currentTimeMillis()
+        val resp1 = DnsForwarder.forwardUdpWithFallback(
+            dnsPayload = sampleDnsQuery,
+            primaryHost = "127.0.0.1",
+            primaryPort = closedPort,
+            primaryTimeoutMs = 1500,
+            fallbackHost = "127.0.0.1",
+            fallbackPort = fallbackPort,
+            fallbackTimeoutMs = 1000,
+            protectSocket = { protectCallsFirst++ },
+        )
+        val elapsedMs = System.currentTimeMillis() - startMs
+
+        // Second query during cooldown must bypass closed primary completely (only 1 protect call)
+        var protectCallsSecond = 0
+        val resp2 = DnsForwarder.forwardUdpWithFallback(
+            dnsPayload = sampleDnsQuery,
+            primaryHost = "127.0.0.1",
+            primaryPort = closedPort,
+            primaryTimeoutMs = 1500,
+            fallbackHost = "127.0.0.1",
+            fallbackPort = fallbackPort,
+            fallbackTimeoutMs = 1000,
+            protectSocket = { protectCallsSecond++ },
+        )
+        worker.join(2000)
+
+        assertNotNull(resp1)
+        assertNotNull(resp2)
+        assertArrayEquals(sampleDnsResponse, resp1)
+        assertArrayEquals(sampleDnsResponse, resp2)
+        assertTrue("Expected fail-fast fallback (< 500ms), got ${elapsedMs}ms", elapsedMs < 500L)
+        assertEquals(2, protectCallsFirst)
+        assertEquals(1, protectCallsSecond)
     }
 }

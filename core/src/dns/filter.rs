@@ -259,15 +259,43 @@ pub struct CustomDomainRule {
     pub enabled: bool,
 }
 
+const TAG_CUSTOM_RULE: u16 = 0;
+const TAG_CUSTOM_LIST: u16 = 100;
+
+#[inline]
+fn domain_hash64(domain: &str) -> u64 {
+    let digest = blake3::hash(domain.as_bytes());
+    let bytes = digest.as_bytes();
+    u64::from_le_bytes([
+        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+    ])
+}
+
+fn sorted_unique_hashes<I, S>(domains: I) -> Vec<u64>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut hashes: Vec<u64> = domains
+        .into_iter()
+        .map(|d| domain_hash64(d.as_ref()))
+        .collect();
+    hashes.sort_unstable();
+    hashes.dedup();
+    hashes.shrink_to_fit();
+    hashes
+}
+
 #[derive(Debug, Clone)]
 pub struct DnsFilterEngine {
     catalog: Vec<FilterCatalogEntry>,
-    catalog_domains: HashMap<u16, HashSet<String>>,
+    catalog_hashes: HashMap<u16, Vec<u64>>,
     custom_lists: Vec<CustomFilterList>,
-    custom_list_domains: HashMap<String, HashSet<String>>,
+    custom_list_hashes: HashMap<String, Vec<u64>>,
     custom_domains: Vec<CustomDomainRule>,
     manual_hosts_blocklist: HashSet<String>,
-    active_blocklist: HashSet<String>,
+    active_hashes: Vec<u64>,
+    active_tags: Vec<u16>,
     allowlist: HashSet<String>,
 }
 
@@ -280,7 +308,8 @@ impl DnsFilterEngine {
                 seed_domains.insert(cleaned);
             }
         }
-        let seed_count = seed_domains.len();
+        let seed_hashes = sorted_unique_hashes(seed_domains.iter());
+        let seed_count = seed_hashes.len();
 
         let catalog = vec![
             FilterCatalogEntry {
@@ -321,17 +350,18 @@ impl DnsFilterEngine {
             },
         ];
 
-        let mut catalog_domains = HashMap::new();
-        catalog_domains.insert(1, seed_domains);
+        let mut catalog_hashes = HashMap::new();
+        catalog_hashes.insert(1, seed_hashes);
 
         let mut engine = Self {
             catalog,
-            catalog_domains,
+            catalog_hashes,
             custom_lists: Vec::new(),
-            custom_list_domains: HashMap::new(),
+            custom_list_hashes: HashMap::new(),
             custom_domains: Vec::new(),
             manual_hosts_blocklist: HashSet::new(),
-            active_blocklist: HashSet::new(),
+            active_hashes: Vec::new(),
+            active_tags: Vec::new(),
             allowlist: HashSet::new(),
         };
         engine.rebuild_active_blocklist();
@@ -474,25 +504,6 @@ impl DnsFilterEngine {
             .collect()
     }
 
-    pub fn catalog_cached_domains(&self, id: u16) -> Vec<String> {
-        let Some(domains) = self.catalog_domains.get(&id) else {
-            return Vec::new();
-        };
-        let mut list: Vec<String> = domains.iter().cloned().collect();
-        list.sort();
-        list
-    }
-
-    pub fn custom_list_cached_domains(&self, url: &str) -> Vec<String> {
-        let trimmed = url.trim();
-        let Some(domains) = self.custom_list_domains.get(trimmed) else {
-            return Vec::new();
-        };
-        let mut list: Vec<String> = domains.iter().cloned().collect();
-        list.sort();
-        list
-    }
-
     pub fn toggle_catalog_entry(&mut self, id: u16, enabled: bool) -> Result<()> {
         let Some(entry) = self.catalog.iter_mut().find(|entry| entry.id == id) else {
             return Err(Error::MalformedPayload(format!(
@@ -533,7 +544,7 @@ impl DnsFilterEngine {
         let target = url.trim();
         let orig_len = self.custom_lists.len();
         self.custom_lists.retain(|l| l.url != target);
-        self.custom_list_domains.remove(target);
+        self.custom_list_hashes.remove(target);
         let removed = self.custom_lists.len() != orig_len;
         if removed {
             self.rebuild_active_blocklist();
@@ -582,21 +593,32 @@ impl DnsFilterEngine {
     }
 
     pub fn import_url_rules(&mut self, url_or_catalog_id: &str, content: &str) -> Result<usize> {
+        let parsed = self.import_url_rules_returning_domains(url_or_catalog_id, content)?;
+        Ok(parsed.len())
+    }
+
+    pub fn import_url_rules_returning_domains(
+        &mut self,
+        url_or_catalog_id: &str,
+        content: &str,
+    ) -> Result<HashSet<String>> {
         let trimmed = url_or_catalog_id.trim();
         if let Some(catalog_id) = self.resolve_catalog_target(trimmed) {
             let parsed = parse_filter_list_content(content);
-            let count = parsed.len();
-            self.catalog_domains.insert(catalog_id, parsed);
+            let hashes = sorted_unique_hashes(parsed.iter());
+            let count = hashes.len();
+            self.catalog_hashes.insert(catalog_id, hashes);
             if let Some(entry) = self.catalog.iter_mut().find(|e| e.id == catalog_id) {
                 entry.rules_count = count;
             }
             self.rebuild_active_blocklist();
-            return Ok(count);
+            return Ok(parsed);
         }
 
         let validated_url = validate_custom_filter_url(trimmed)?;
         let parsed = parse_filter_list_content(content);
-        let count = parsed.len();
+        let hashes = sorted_unique_hashes(parsed.iter());
+        let count = hashes.len();
         if let Some(existing) = self
             .custom_lists
             .iter_mut()
@@ -610,9 +632,9 @@ impl DnsFilterEngine {
                 rules_count: count,
             });
         }
-        self.custom_list_domains.insert(validated_url, parsed);
+        self.custom_list_hashes.insert(validated_url, hashes);
         self.rebuild_active_blocklist();
-        Ok(count)
+        Ok(parsed)
     }
 
     pub fn restore_catalog_cached_domains(
@@ -625,15 +647,18 @@ impl DnsFilterEngine {
                 "Unknown filter catalog ID: {id}"
             )));
         }
-        let mut cleaned_set = HashSet::with_capacity(domains.len());
+        let mut hashes = Vec::with_capacity(domains.len());
         for raw in domains {
             let cleaned = normalize_domain(raw);
             if !is_ignorable_host_entry(&cleaned) && is_valid_host_domain(&cleaned) {
-                cleaned_set.insert(cleaned);
+                hashes.push(domain_hash64(&cleaned));
             }
         }
-        let count = cleaned_set.len();
-        self.catalog_domains.insert(id, cleaned_set);
+        hashes.sort_unstable();
+        hashes.dedup();
+        hashes.shrink_to_fit();
+        let count = hashes.len();
+        self.catalog_hashes.insert(id, hashes);
         if let Some(entry) = self.catalog.iter_mut().find(|entry| entry.id == id) {
             entry.rules_count = count;
         }
@@ -649,18 +674,21 @@ impl DnsFilterEngine {
         cached_domains: &[String],
     ) -> Result<()> {
         let validated_url = validate_custom_filter_url(url)?;
-        let mut cleaned_set = HashSet::new();
+        let mut hashes = Vec::with_capacity(cached_domains.len());
         for raw in cached_domains {
             let cleaned = normalize_domain(raw);
             if !is_ignorable_host_entry(&cleaned) && is_valid_host_domain(&cleaned) {
-                cleaned_set.insert(cleaned);
+                hashes.push(domain_hash64(&cleaned));
             }
         }
+        hashes.sort_unstable();
+        hashes.dedup();
+        hashes.shrink_to_fit();
 
-        let final_count = if cleaned_set.is_empty() {
+        let final_count = if hashes.is_empty() {
             rules_count
         } else {
-            cleaned_set.len()
+            hashes.len()
         };
 
         if let Some(existing) = self
@@ -678,8 +706,8 @@ impl DnsFilterEngine {
             });
         }
 
-        if !cleaned_set.is_empty() {
-            self.custom_list_domains.insert(validated_url, cleaned_set);
+        if !hashes.is_empty() {
+            self.custom_list_hashes.insert(validated_url, hashes);
         }
         self.rebuild_active_blocklist();
         Ok(())
@@ -708,32 +736,65 @@ impl DnsFilterEngine {
     }
 
     pub fn rebuild_active_blocklist(&mut self) {
-        self.active_blocklist.clear();
+        let mut est_cap = self.manual_hosts_blocklist.len() + self.custom_domains.len();
         for entry in &self.catalog {
             if entry.enabled {
-                if let Some(domains) = self.catalog_domains.get(&entry.id) {
-                    self.active_blocklist.extend(domains.iter().cloned());
+                if let Some(hashes) = self.catalog_hashes.get(&entry.id) {
+                    est_cap += hashes.len();
                 }
             }
         }
         for list in &self.custom_lists {
             if list.enabled {
-                if let Some(domains) = self.custom_list_domains.get(&list.url) {
-                    self.active_blocklist.extend(domains.iter().cloned());
+                if let Some(hashes) = self.custom_list_hashes.get(&list.url) {
+                    est_cap += hashes.len();
                 }
             }
         }
+
+        let mut pairs: Vec<(u64, u16)> = Vec::with_capacity(est_cap);
+        for domain in &self.manual_hosts_blocklist {
+            pairs.push((domain_hash64(domain), TAG_CUSTOM_RULE));
+        }
         for rule in &self.custom_domains {
             if rule.enabled {
-                self.active_blocklist.insert(rule.domain.clone());
+                pairs.push((domain_hash64(&rule.domain), TAG_CUSTOM_RULE));
             }
         }
-        self.active_blocklist
-            .extend(self.manual_hosts_blocklist.iter().cloned());
+        for entry in &self.catalog {
+            if entry.enabled {
+                if let Some(hashes) = self.catalog_hashes.get(&entry.id) {
+                    pairs.extend(hashes.iter().map(|&h| (h, entry.id)));
+                }
+            }
+        }
+        for list in &self.custom_lists {
+            if list.enabled {
+                if let Some(hashes) = self.custom_list_hashes.get(&list.url) {
+                    pairs.extend(hashes.iter().map(|&h| (h, TAG_CUSTOM_LIST)));
+                }
+            }
+        }
+
+        // Sorting by (hash, tag) ensures dedup keeps the highest-priority tag:
+        // Custom Rule (0) > REF #1..#5 (1..=5) > Custom List (100).
+        pairs.sort_unstable();
+        pairs.dedup_by_key(|(hash, _)| *hash);
+
+        self.active_hashes.clear();
+        self.active_tags.clear();
+        self.active_hashes.reserve(pairs.len());
+        self.active_tags.reserve(pairs.len());
+        for (hash, tag) in pairs {
+            self.active_hashes.push(hash);
+            self.active_tags.push(tag);
+        }
+        self.active_hashes.shrink_to_fit();
+        self.active_tags.shrink_to_fit();
     }
 
     pub fn active_rules_count(&self) -> usize {
-        self.active_blocklist.len()
+        self.active_hashes.len()
     }
 
     pub fn enabled_catalog_count(&self) -> usize {
@@ -796,13 +857,13 @@ impl DnsFilterEngine {
                 .iter()
                 .map(|l| (l.url.clone(), l.rules_count))
                 .collect();
-            self.custom_list_domains
+            self.custom_list_hashes
                 .retain(|url, _| retained_urls.contains(url));
 
             self.custom_lists = validated_urls
                 .into_iter()
                 .map(|url| {
-                    let cached_count = self.custom_list_domains.get(&url).map_or(0, HashSet::len);
+                    let cached_count = self.custom_list_hashes.get(&url).map_or(0, Vec::len);
                     let rules_count = if cached_count > 0 {
                         cached_count
                     } else {
@@ -860,6 +921,22 @@ impl DnsFilterEngine {
         Ok(())
     }
 
+    fn lookup_active_tag(&self, domain: &str) -> Option<u16> {
+        let mut current = domain;
+        loop {
+            let hash = domain_hash64(current);
+            if let Ok(idx) = self.active_hashes.binary_search(&hash) {
+                return Some(self.active_tags[idx]);
+            }
+            match current.find('.') {
+                Some(dot_idx) if dot_idx + 1 < current.len() => {
+                    current = &current[dot_idx + 1..];
+                }
+                _ => return None,
+            }
+        }
+    }
+
     pub fn evaluate_with_tag(&self, query_domain: &str) -> (DnsVerdict, String) {
         let domain = normalize_domain(query_domain);
         if domain.is_empty() {
@@ -870,53 +947,24 @@ impl DnsFilterEngine {
             return (DnsVerdict::Allow, "Allowed".to_string());
         }
 
-        if !matches_domain_or_parent(&domain, |candidate| self.active_blocklist.contains(candidate))
-        {
+        let Some(tag) = self.lookup_active_tag(&domain) else {
             return (DnsVerdict::Allow, "Allowed".to_string());
-        }
+        };
 
-        if matches_domain_or_parent(&domain, |candidate| {
-            self.manual_hosts_blocklist.contains(candidate)
-                || self
-                    .custom_domains
-                    .iter()
-                    .any(|rule| rule.enabled && rule.domain == candidate)
-        }) {
-            return (
+        match tag {
+            TAG_CUSTOM_RULE => (
                 DnsVerdict::Block("Blocked by custom domain rule"),
                 "Custom Rule".to_string(),
-            );
+            ),
+            1..=99 => (
+                DnsVerdict::Block("Blocked by filter catalog"),
+                format!("REF #{tag}"),
+            ),
+            _ => (
+                DnsVerdict::Block("Blocked by custom filter list"),
+                "Custom List".to_string(),
+            ),
         }
-
-        for entry in &self.catalog {
-            if !entry.enabled {
-                continue;
-            }
-            if let Some(domains) = self.catalog_domains.get(&entry.id) {
-                if matches_domain_or_parent(&domain, |candidate| domains.contains(candidate)) {
-                    return (
-                        DnsVerdict::Block("Blocked by filter catalog"),
-                        format!("REF #{}", entry.id),
-                    );
-                }
-            }
-        }
-
-        for list in &self.custom_lists {
-            if !list.enabled {
-                continue;
-            }
-            if let Some(domains) = self.custom_list_domains.get(&list.url) {
-                if matches_domain_or_parent(&domain, |candidate| domains.contains(candidate)) {
-                    return (
-                        DnsVerdict::Block("Blocked by custom filter list"),
-                        "Custom List".to_string(),
-                    );
-                }
-            }
-        }
-
-        (DnsVerdict::Allow, "Allowed".to_string())
     }
 
     pub fn evaluate(&self, query_domain: &str) -> DnsVerdict {
@@ -929,8 +977,7 @@ impl DnsFilterEngine {
             return DnsVerdict::Allow;
         }
 
-        if matches_domain_or_parent(&domain, |candidate| self.active_blocklist.contains(candidate))
-        {
+        if self.lookup_active_tag(&domain).is_some() {
             return DnsVerdict::Block("Blocked by DNS filter ruleset");
         }
 

@@ -44,6 +44,7 @@ class AdSinkDnsVpnService : VpnService() {
         const val ACTION_START = "com.adsinkdns.app.VPN_START"
         const val ACTION_STOP = "com.adsinkdns.app.VPN_STOP"
         const val ACTION_SET_NOTIFICATIONS = "com.adsinkdns.app.SET_NOTIFICATIONS"
+        const val ACTION_RELOAD_CONFIG = "com.adsinkdns.app.VPN_RELOAD_CONFIG"
         const val EXTRA_DNS_PORT = "dns_port"
         const val EXTRA_NOTIFICATIONS_ENABLED = "notifications_enabled"
 
@@ -123,6 +124,21 @@ class AdSinkDnsVpnService : VpnService() {
             notificationsEnabled = intent.getBooleanExtra(EXTRA_NOTIFICATIONS_ENABLED, true)
             if (isRunning.get()) {
                 startForegroundWithNotification()
+            }
+            return START_STICKY
+        }
+        if (action == ACTION_RELOAD_CONFIG) {
+            if (isRunning.get()) {
+                val port = activeDnsPort
+                val dir = runtimeDataDir()
+                Thread(
+                    {
+                        VpnRustBridge.reload(dir, port)
+                        DnsForwarder.resetCircuitBreaker()
+                        writeLiveMetricsSnapshot()
+                    },
+                    "AdSinkDNSVpnReload",
+                ).start()
             }
             return START_STICKY
         }
@@ -308,6 +324,17 @@ class AdSinkDnsVpnService : VpnService() {
         activeDnsPort = localDnsPort
         isRunning.set(true)
         writeVpnActiveMarker()
+        DnsForwarder.resetCircuitBreaker()
+
+        val dir = runtimeDataDir()
+        Thread(
+            {
+                VpnRustBridge.start(dir, localDnsPort)
+                DnsForwarder.resetCircuitBreaker()
+                writeLiveMetricsSnapshot()
+            },
+            "AdSinkDNSRustEngineInit",
+        ).start()
 
         val executor = ThreadPoolExecutor(
             4,
@@ -668,6 +695,7 @@ class AdSinkDnsVpnService : VpnService() {
     @Synchronized
     private fun teardownTunnelResources() {
         isRunning.set(false)
+        VpnRustBridge.stop()
         tcpSessions.clear()
         readerThread?.interrupt()
         readerThread = null
@@ -694,17 +722,42 @@ class AdSinkDnsVpnService : VpnService() {
         stopSelf()
     }
 
+    private fun runtimeDataDir(): String {
+        val dir = File(filesDir, "adsinkdns_runtime")
+        if (!dir.exists()) {
+            dir.mkdirs()
+        }
+        return dir.absolutePath
+    }
+
+    private fun writeLiveMetricsSnapshot() {
+        val json = VpnRustBridge.getMetricsJson() ?: return
+        if (json.length < 4) return
+        try {
+            val tmp = File(filesDir, "vpn_live_metrics.json.tmp")
+            val dest = File(filesDir, "vpn_live_metrics.json")
+            tmp.writeText(json)
+            if (!tmp.renameTo(dest)) {
+                dest.writeText(json)
+                tmp.delete()
+            }
+        } catch (_: IOException) {
+        }
+    }
+
     private fun recordDnsResponseAndMaybeNotify(dnsResp: ByteArray) {
         totalQueriesCount.incrementAndGet()
         if (isSinkholedResponse(dnsResp)) {
             blockedQueriesCount.incrementAndGet()
         }
-        if (!notificationsEnabled) return
         val now = System.currentTimeMillis()
         val prev = lastNotificationUpdateMs.get()
         if (now - prev >= 1500L && lastNotificationUpdateMs.compareAndSet(prev, now)) {
-            val manager = getSystemService(NotificationManager::class.java)
-            manager?.notify(NOTIFICATION_ID, buildNotification())
+            writeLiveMetricsSnapshot()
+            if (notificationsEnabled) {
+                val manager = getSystemService(NotificationManager::class.java)
+                manager?.notify(NOTIFICATION_ID, buildNotification())
+            }
         }
     }
 

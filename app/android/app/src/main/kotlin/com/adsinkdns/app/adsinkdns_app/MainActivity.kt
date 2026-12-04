@@ -78,6 +78,7 @@ class MainActivity : FlutterActivity() {
         when (call.method) {
             ChannelContract.METHOD_START_VPN -> {
                 val requestedPort = call.argument<Int>(ChannelContract.ARG_DNS_PORT)
+                    ?: call.argument<Int>("dns_port")
                     ?: DnsVpnPacketCodec.DEFAULT_LOCAL_DNS_PORT
                 val dnsPort = if (requestedPort in 1..65535) {
                     requestedPort
@@ -137,6 +138,19 @@ class MainActivity : FlutterActivity() {
 
             ChannelContract.METHOD_IS_VPN_ACTIVE -> {
                 result.success(isVpnActiveCrossProcess())
+            }
+
+            ChannelContract.METHOD_RELOAD_VPN_CONFIG -> {
+                if (isVpnActiveCrossProcess()) {
+                    val reloadIntent = Intent(this, AdSinkDnsVpnService::class.java).apply {
+                        action = AdSinkDnsVpnService.ACTION_RELOAD_CONFIG
+                    }
+                    try {
+                        startService(reloadIntent)
+                    } catch (_: Exception) {
+                    }
+                }
+                result.success(true)
             }
 
             ChannelContract.METHOD_GET_DATA_DIR -> {

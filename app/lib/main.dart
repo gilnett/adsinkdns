@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -12,6 +13,7 @@ import 'src/rust/frb_generated.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   AdSinkDnsEngine? engine;
+  String? resolvedBaseDir;
   try {
     await RustLib.init();
     var baseDir = Directory.systemTemp.path;
@@ -29,6 +31,7 @@ Future<void> main() async {
         baseDir = '${localAppData.trim()}${Platform.pathSeparator}AdSinkDNS';
       }
     }
+    resolvedBaseDir = baseDir;
     final dataDir = '$baseDir${Platform.pathSeparator}adsinkdns_runtime';
     final targetDir = Directory(dataDir);
     targetDir.createSync(recursive: true);
@@ -53,16 +56,19 @@ Future<void> main() async {
         }
       } catch (_) {}
     }
+    // On Android, the isolated :vpn process hosts the Rust DNS server on 127.0.0.1:15353
+    // via JNI (VpnRustBridge), so the Flutter UI engine uses dnsPort: 0 (config/sync only).
+    final isAndroid = !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
     engine = await AdSinkDnsEngine.init(
       dataDir: dataDir,
       deviceName: 'AdSinkDNS-Local',
-      dnsPort: 15353,
+      dnsPort: isAndroid ? 0 : 15353,
     );
     await engine.startProtection();
   } catch (_) {
     engine = null;
   }
-  runApp(AdSinkDnsApp(engine: engine));
+  runApp(AdSinkDnsApp(engine: engine, filesDir: resolvedBaseDir));
 }
 
 enum AdSinkDnsTab {
@@ -88,9 +94,11 @@ class AdSinkDnsApp extends StatefulWidget {
   const AdSinkDnsApp({
     super.key,
     this.engine,
+    this.filesDir,
   });
 
   final AdSinkDnsEngine? engine;
+  final String? filesDir;
 
   @override
   State<AdSinkDnsApp> createState() => _AdSinkDnsAppState();
@@ -129,6 +137,7 @@ class _AdSinkDnsAppState extends State<AdSinkDnsApp> {
   bool _isAutoSyncing = false;
   bool _autoDetectLanPeers = true;
   int _pollTickCount = 0;
+  String? _lastVpnSyncedConfigHash;
   bool _killSwitchArmed = true;
   bool _screenOffCutoff = true;
   bool _safeSearchEnabled = true;
@@ -474,6 +483,19 @@ ipconfig /flushdns | Out-Null
           _applyDashboardDto(dash);
         });
       }
+      if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+        if (dash.configHash.isNotEmpty) {
+          if (_lastVpnSyncedConfigHash != null &&
+              _lastVpnSyncedConfigHash != dash.configHash &&
+              _shieldActive) {
+            _vpnChannel.invokeMethod<bool>('reloadVpnConfig').ignore();
+          }
+          _lastVpnSyncedConfigHash = dash.configHash;
+        }
+        if (_shieldActive) {
+          _mergeAndroidVpnLiveMetrics();
+        }
+      }
       _pollTickCount++;
       if (!_isUserRole &&
           _lanSyncEnabled &&
@@ -517,8 +539,63 @@ ipconfig /flushdns | Out-Null
     }
   }
 
+  void _mergeAndroidVpnLiveMetrics() {
+    final baseDir = widget.filesDir;
+    if (baseDir == null || baseDir.isEmpty || !mounted) return;
+    try {
+      final file = File('$baseDir${Platform.pathSeparator}vpn_live_metrics.json');
+      if (!file.existsSync()) return;
+      final raw = file.readAsStringSync();
+      if (raw.length < 4) return;
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map<String, dynamic>) return;
+
+      final total = (decoded['total_queries'] as num?)?.toInt() ?? _totalQueries;
+      final blocked = (decoded['blocked_queries'] as num?)?.toInt() ?? _blockedQueries;
+      final avgLatency = (decoded['avg_latency_ms'] as num?)?.toDouble() ?? _avgLatencyMs;
+      final uptime = (decoded['uptime_secs'] as num?)?.toInt() ?? _uptimeSecs;
+      final rawLogs = decoded['recent_logs'];
+      final parsedLogs = <RecentDnsQueryDto>[];
+      if (rawLogs is List) {
+        for (final item in rawLogs) {
+          if (item is Map<String, dynamic>) {
+            parsedLogs.add(
+              RecentDnsQueryDto(
+                timestampMs: (item['timestamp_ms'] as num?)?.toInt() ?? 0,
+                timestampHms: (item['timestamp_hms'] as String?) ?? '',
+                qtype: (item['qtype'] as String?) ?? 'A',
+                domain: (item['domain'] as String?) ?? '',
+                latencyMs: (item['latency_ms'] as num?)?.toInt() ?? 0,
+                blocked: (item['blocked'] as bool?) ?? false,
+                ruleTag: (item['rule_tag'] as String?) ?? '',
+                resolvedIp: (item['resolved_ip'] as String?) ?? '',
+              ),
+            );
+          }
+        }
+      }
+
+      final topTs = parsedLogs.isNotEmpty ? parsedLogs.first.timestampMs : 0;
+      final curTs = _recentLogs.isNotEmpty ? _recentLogs.first.timestampMs : 0;
+      if (total != _totalQueries ||
+          blocked != _blockedQueries ||
+          parsedLogs.length != _recentLogs.length ||
+          topTs != curTs ||
+          uptime != _uptimeSecs) {
+        setState(() {
+          _totalQueries = total;
+          _blockedQueries = blocked;
+          _avgLatencyMs = avgLatency;
+          if (uptime > 0) _uptimeSecs = uptime;
+          _recentLogs = parsedLogs;
+        });
+      }
+    } catch (_) {}
+  }
+
   void _applyDashboardDto(DashboardStateDto dash) {
-    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+    final isAndroid = !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+    if (isAndroid) {
       // On Android, _shieldActive reflects the VPN tunnel state toggled by the user
     } else {
       _shieldActive =
@@ -533,12 +610,14 @@ ipconfig /flushdns | Out-Null
         _deviceNameController.text = _deviceName;
       }
     }
-    _dnsListenAddr = dash.dnsListenAddr;
-    _totalQueries = dash.totalQueries;
-    _blockedQueries = dash.blockedQueries;
-    _avgLatencyMs = dash.avgLatencyMs;
-    if (dash.uptimeSecs > 0) {
-      _uptimeSecs = dash.uptimeSecs;
+    _dnsListenAddr = isAndroid ? '127.0.0.1:15353' : dash.dnsListenAddr;
+    if (!isAndroid) {
+      _totalQueries = dash.totalQueries;
+      _blockedQueries = dash.blockedQueries;
+      _avgLatencyMs = dash.avgLatencyMs;
+      if (dash.uptimeSecs > 0) {
+        _uptimeSecs = dash.uptimeSecs;
+      }
     }
     _lanSyncEnabled = dash.lanSyncEnabled;
     _autoSyncEnabled = dash.autoSyncEnabled;
@@ -575,7 +654,9 @@ ipconfig /flushdns | Out-Null
     }
     _customFilterUrls = List<CustomFilterUrlDto>.from(dash.customFilterUrls);
     _customDomains = List<CustomDomainRuleDto>.from(dash.customDomains);
-    _recentLogs = List<RecentDnsQueryDto>.from(dash.recentLogs);
+    if (!isAndroid) {
+      _recentLogs = List<RecentDnsQueryDto>.from(dash.recentLogs);
+    }
   }
 
   void _applyExportDto(ConfigSyncExportDto exported) {
@@ -791,7 +872,7 @@ ipconfig /flushdns | Out-Null
         if (nextState) {
           final granted = await _vpnChannel.invokeMethod<bool>(
                 'startVpn',
-                <String, Object?>{'dns_port': 15353},
+                <String, Object?>{'dnsPort': 15353},
               ) ??
               false;
           if (!granted && mounted) {
