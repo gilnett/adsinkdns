@@ -75,9 +75,13 @@ class AdSinkDnsVpnService : VpnService() {
             message: String,
             dnsPort: Int = DnsVpnPacketCodec.DEFAULT_LOCAL_DNS_PORT,
             notificationsEnabled: Boolean = true,
+            title: String = "AdSinkDNS - Protection Interrupted",
         ) {
             try {
                 val manager = context.getSystemService(NotificationManager::class.java) ?: return
+                // Always clear any stale ongoing 41001 ("Active") notification first so it never
+                // contradicts the Protection Interrupted security alert.
+                manager.cancel(NOTIFICATION_ID)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     val alertChannel = NotificationChannel(
                         ALERT_CHANNEL_ID,
@@ -130,7 +134,7 @@ class AdSinkDnsVpnService : VpnService() {
                 }
 
                 builder
-                    .setContentTitle("AdSinkDNS — Protection Interrupted")
+                    .setContentTitle(title)
                     .setContentText(message)
                     .setStyle(Notification.BigTextStyle().bigText(message))
                     .setSmallIcon(R.drawable.ic_stat_shield)
@@ -276,7 +280,11 @@ class AdSinkDnsVpnService : VpnService() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        // Keep the isolated :vpn service alive when the UI task is swiped away or autocleaned.
+        // Schedule a fast 3-5s out-of-process watchdog check in case the OEM task cleaner
+        // (e.g. HyperOS OneKeyClean) SIGKILLs :vpn right after removing the UI task.
+        if (!stoppedExplicitlyByUser && isRunning.get()) {
+            VpnWatchdogJobService.scheduleFastCheck(this)
+        }
     }
 
     override fun onRevoke() {
@@ -357,11 +365,15 @@ class AdSinkDnsVpnService : VpnService() {
 
         val blocked = blockedQueriesCount.get()
         val total = totalQueriesCount.get()
-        val statusText = if (notificationsEnabled) {
-            "Blocked: $blocked · Queries: $total"
-        } else {
-            "VPN & DNS Blocker: Silent"
-        }
+        val spec = VpnNotificationPolicy.buildOngoingNotificationSpec(
+            tunnelRunning = isRunning.get(),
+            rustEngineRunning = VpnRustBridge.isEngineRunning(),
+            primaryInCooldown = DnsForwarder.isPrimaryInCooldown(),
+            notificationsEnabled = notificationsEnabled,
+            blockedCount = blocked,
+            totalCount = total,
+        )
+        val statusText = spec.contentText
 
         val stopIntent = Intent(this, AdSinkDnsVpnService::class.java).apply {
             action = ACTION_STOP
@@ -376,10 +388,7 @@ class AdSinkDnsVpnService : VpnService() {
         val metricViews = RemoteViews(packageName, R.layout.notification_metric_vpn).apply {
             setTextViewText(R.id.metric_blocked_value, blocked.toString())
             setTextViewText(R.id.metric_queries_value, total.toString())
-            setTextViewText(
-                R.id.metric_status_value,
-                if (notificationsEnabled) "Active" else "Silent",
-            )
+            setTextViewText(R.id.metric_status_value, spec.statusLabel)
         }
 
         builder
@@ -476,6 +485,10 @@ class AdSinkDnsVpnService : VpnService() {
                 VpnRustBridge.start(dir, localDnsPort)
                 DnsForwarder.resetCircuitBreaker()
                 writeLiveMetricsSnapshot()
+                if (isRunning.get()) {
+                    val manager = getSystemService(NotificationManager::class.java)
+                    manager?.notify(NOTIFICATION_ID, buildNotification())
+                }
             },
             "AdSinkDNSRustEngineInit",
         ).start()

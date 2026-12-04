@@ -22,7 +22,7 @@ object DnsForwarder {
         primaryDownUntilMs.set(0L)
     }
 
-    private fun isPrimaryInCooldown(): Boolean {
+    fun isPrimaryInCooldown(): Boolean {
         return System.currentTimeMillis() < primaryDownUntilMs.get()
     }
 

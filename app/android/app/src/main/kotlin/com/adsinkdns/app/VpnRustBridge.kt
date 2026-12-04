@@ -11,6 +11,8 @@ object VpnRustBridge {
     @Volatile
     private var engineHandle: Long = 0L
 
+    fun isEngineRunning(): Boolean = engineHandle > 0L && libraryLoaded
+
     private val lock = Any()
 
     private fun ensureLoaded(): Boolean {
