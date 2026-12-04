@@ -121,7 +121,8 @@ class AdSinkDnsApp extends StatefulWidget {
   State<AdSinkDnsApp> createState() => _AdSinkDnsAppState();
 }
 
-class _AdSinkDnsAppState extends State<AdSinkDnsApp> {
+class _AdSinkDnsAppState extends State<AdSinkDnsApp>
+    with WidgetsBindingObserver {
   static const MethodChannel _vpnChannel =
       MethodChannel('com.adsinkdns.app/vpn');
   static const MethodChannel _qrCameraChannel =
@@ -142,6 +143,8 @@ class _AdSinkDnsAppState extends State<AdSinkDnsApp> {
   bool _autoSyncEnabled = false;
   bool _openInBackground = false;
   bool _launchAtStartup = false;
+  bool _alwaysOnVpnEnabled = false;
+  bool _batteryUnrestricted = false;
   bool _androidNotificationsEnabled = true;
   String _deviceRole = 'admin';
   bool _onboardingCompleted = true;
@@ -228,9 +231,18 @@ class _AdSinkDnsAppState extends State<AdSinkDnsApp> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _initDefaultCatalogAndLogs();
     _syncCodeController.text = _syncCodePs1;
     _bindEngine(widget.engine);
+    unawaited(_refreshAndroidKeepAliveStatus());
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_refreshAndroidKeepAliveStatus());
+    }
   }
 
   void _initDefaultCatalogAndLogs() {
@@ -773,6 +785,7 @@ ipconfig /flushdns | Out-Null
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _liveDashboardTimer?.cancel();
     _customFilterInputController.dispose();
     _pcCustomRuleController.dispose();
@@ -1811,6 +1824,24 @@ ipconfig /flushdns | Out-Null
     );
   }
 
+  Future<void> _refreshAndroidKeepAliveStatus() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    try {
+      final raw = await _vpnChannel
+          .invokeMapMethod<String, dynamic>('getKeepAliveStatus');
+      if (raw == null || !mounted) return;
+      final alwaysOn = raw['alwaysOnVpn'] == true;
+      final batteryOk = raw['batteryUnrestricted'] == true;
+      if (alwaysOn != _alwaysOnVpnEnabled ||
+          batteryOk != _batteryUnrestricted) {
+        setState(() {
+          _alwaysOnVpnEnabled = alwaysOn;
+          _batteryUnrestricted = batteryOk;
+        });
+      }
+    } catch (_) {}
+  }
+
   Future<void> _openAndroidVpnSettings() async {
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
     try {
@@ -1827,6 +1858,68 @@ ipconfig /flushdns | Out-Null
     } catch (_) {
       _showStatusBanner('Could not open Android App settings.', isError: true);
     }
+  }
+
+  Widget _buildKeepAliveSettingButton({
+    required Key buttonKey,
+    required String label,
+    required bool configured,
+    required VoidCallback onTap,
+  }) {
+    final bgColor = configured
+        ? _bgInput.withValues(alpha: 0.55)
+        : _greenMain.withValues(alpha: 0.14);
+    final borderColor = configured
+        ? _borderSubtle
+        : _greenMain.withValues(alpha: 0.45);
+    final textColor = configured ? _textSub : _textMain;
+
+    return Expanded(
+      child: SizedBox(
+        height: 42,
+        child: Material(
+          color: bgColor,
+          borderRadius: BorderRadius.circular(10),
+          child: InkWell(
+            key: buttonKey,
+            borderRadius: BorderRadius.circular(10),
+            onTap: configured ? null : onTap,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: borderColor),
+              ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: <Widget>[
+                  if (configured) ...<Widget>[
+                    const Icon(
+                      Icons.check_circle_outline,
+                      size: 16,
+                      color: _greenMain,
+                    ),
+                    const SizedBox(width: 6),
+                  ],
+                  Flexible(
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: textColor,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   Widget _buildAndroidKeepAliveCard() {
@@ -1859,24 +1952,23 @@ ipconfig /flushdns | Out-Null
           ),
           const SizedBox(height: 6),
           Text(
-            'To prevent system cleaners (such as Clear All on HyperOS/MIUI) from stopping the DNS shield, enable Always-on VPN for AdSinkDNS or lock the app in Recents.',
+            'To prevent system cleaners (such as Clear All on HyperOS/MIUI) from stopping the DNS shield, enable Always-on VPN for AdSinkDNS or disable battery restrictions.',
             style: TextStyle(fontSize: 11.5, color: _textSub, height: 1.35),
           ),
           const SizedBox(height: 10),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
+          Row(
             children: <Widget>[
-              _buildActionButton(
-                key: const Key('open_vpn_settings_btn'),
-                label: 'Open VPN Settings',
-                primary: true,
+              _buildKeepAliveSettingButton(
+                buttonKey: const Key('open_vpn_settings_btn'),
+                label: 'Always-on VPN',
+                configured: _alwaysOnVpnEnabled,
                 onTap: _openAndroidVpnSettings,
               ),
-              _buildActionButton(
-                key: const Key('open_battery_settings_btn'),
-                label: 'App Battery & Autostart',
-                primary: false,
+              const SizedBox(width: 8),
+              _buildKeepAliveSettingButton(
+                buttonKey: const Key('open_battery_settings_btn'),
+                label: 'Battery Settings',
+                configured: _batteryUnrestricted,
                 onTap: _openAndroidBatterySettings,
               ),
             ],

@@ -12,6 +12,7 @@ import android.net.NetworkCapabilities
 import android.net.Uri
 import android.net.VpnService
 import android.os.Build
+import android.os.PowerManager
 import android.provider.Settings
 import com.adsinkdns.app.AdSinkDnsVpnService
 import com.adsinkdns.app.BootAutoStartHelper
@@ -255,6 +256,27 @@ class MainActivity : FlutterActivity() {
                 } catch (e: Exception) {
                     result.error("OPEN_BATTERY_SETTINGS_FAILED", e.message ?: "Failed to open app settings", null)
                 }
+            }
+
+            ChannelContract.METHOD_GET_KEEP_ALIVE_STATUS -> {
+                val alwaysOnBySetting = try {
+                    Settings.Secure.getString(contentResolver, "always_on_vpn_app") == packageName
+                } catch (_: Exception) {
+                    false
+                }
+                val alwaysOnByService = BootAutoStartHelper.readState(filesDir).alwaysOnVpnEnabled
+                val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+                val batteryUnrestricted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    pm?.isIgnoringBatteryOptimizations(packageName) == true
+                } else {
+                    true
+                }
+                result.success(
+                    mapOf(
+                        "alwaysOnVpn" to (alwaysOnBySetting || alwaysOnByService),
+                        "batteryUnrestricted" to batteryUnrestricted,
+                    ),
+                )
             }
 
             else -> result.notImplemented()

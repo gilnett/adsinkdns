@@ -18,6 +18,7 @@ object ChannelContract {
     const val METHOD_OPEN_EXTERNAL_URL = "openExternalUrl"
     const val METHOD_OPEN_VPN_SETTINGS = "openVpnSettings"
     const val METHOD_OPEN_BATTERY_SETTINGS = "openBatterySettings"
+    const val METHOD_GET_KEEP_ALIVE_STATUS = "getKeepAliveStatus"
     const val METHOD_GET_DATA_DIR = "getDataDir"
     const val ARG_ENABLED = "enabled"
     const val ARG_URL = "url"

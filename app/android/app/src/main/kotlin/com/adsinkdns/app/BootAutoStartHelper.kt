@@ -21,12 +21,14 @@ object BootAutoStartHelper {
     private const val KEY_DESIRED_SHIELD_ACTIVE = "desired_shield_active"
     private const val KEY_NOTIFICATIONS_ENABLED = "notifications_enabled"
     private const val KEY_DNS_PORT = "dns_port"
+    private const val KEY_ALWAYS_ON_VPN = "always_on_vpn"
 
     data class BootState(
         val launchAtStartup: Boolean = false,
         val desiredShieldActive: Boolean = false,
         val notificationsEnabled: Boolean = true,
         val dnsPort: Int = DnsVpnPacketCodec.DEFAULT_LOCAL_DNS_PORT,
+        val alwaysOnVpnEnabled: Boolean = false,
     )
 
     fun readState(filesDir: File): BootState {
@@ -52,11 +54,13 @@ object BootAutoStartHelper {
         } else {
             DnsVpnPacketCodec.DEFAULT_LOCAL_DNS_PORT
         }
+        val alwaysOn = props.getProperty(KEY_ALWAYS_ON_VPN)?.toBooleanStrictOrNull() ?: false
         return BootState(
             launchAtStartup = launch,
             desiredShieldActive = desired,
             notificationsEnabled = notif,
             dnsPort = validPort,
+            alwaysOnVpnEnabled = alwaysOn,
         )
     }
 
@@ -66,6 +70,7 @@ object BootAutoStartHelper {
             setProperty(KEY_DESIRED_SHIELD_ACTIVE, state.desiredShieldActive.toString())
             setProperty(KEY_NOTIFICATIONS_ENABLED, state.notificationsEnabled.toString())
             setProperty(KEY_DNS_PORT, state.dnsPort.toString())
+            setProperty(KEY_ALWAYS_ON_VPN, state.alwaysOnVpnEnabled.toString())
         }
         try {
             if (!filesDir.exists()) filesDir.mkdirs()

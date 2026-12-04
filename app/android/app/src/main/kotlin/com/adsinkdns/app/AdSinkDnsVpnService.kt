@@ -455,11 +455,17 @@ class AdSinkDnsVpnService : VpnService() {
         cancelProtectionInterruptedAlert(this)
         VpnWatchdogJobService.schedule(this)
         writeVpnActiveMarker()
+        val alwaysOn = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            isAlwaysOn
+        } else {
+            false
+        }
         BootAutoStartHelper.updateState(filesDir) {
             it.copy(
                 desiredShieldActive = true,
                 notificationsEnabled = notificationsEnabled,
                 dnsPort = localDnsPort,
+                alwaysOnVpnEnabled = alwaysOn,
             )
         }
         DnsForwarder.resetCircuitBreaker()
