@@ -4,6 +4,7 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
@@ -60,6 +61,98 @@ class AdSinkDnsVpnService : VpnService() {
         private const val MAX_TCP_SEGMENT_PAYLOAD = 1400
 
         val isRunning = AtomicBoolean(false)
+
+        fun cancelProtectionInterruptedAlert(context: Context) {
+            try {
+                val manager = context.getSystemService(NotificationManager::class.java)
+                manager?.cancel(ALERT_NOTIFICATION_ID)
+            } catch (_: Exception) {
+            }
+        }
+
+        fun showProtectionInterruptedAlert(
+            context: Context,
+            message: String,
+            dnsPort: Int = DnsVpnPacketCodec.DEFAULT_LOCAL_DNS_PORT,
+            notificationsEnabled: Boolean = true,
+        ) {
+            try {
+                val manager = context.getSystemService(NotificationManager::class.java) ?: return
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    val alertChannel = NotificationChannel(
+                        ALERT_CHANNEL_ID,
+                        "AdSinkDNS Protection Alerts",
+                        NotificationManager.IMPORTANCE_HIGH,
+                    ).apply {
+                        description = "Security alert when the DNS VPN shield stops unexpectedly"
+                    }
+                    manager.createNotificationChannel(alertChannel)
+                }
+
+                val openIntent = Intent(context, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP
+                }
+                val openPendingIntent = PendingIntent.getActivity(
+                    context,
+                    2,
+                    openIntent,
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                )
+
+                val restartIntent = Intent(context, AdSinkDnsVpnService::class.java).apply {
+                    action = ACTION_START
+                    putExtra(EXTRA_DNS_PORT, dnsPort)
+                    putExtra(EXTRA_NOTIFICATIONS_ENABLED, notificationsEnabled)
+                }
+                val restartPendingIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    PendingIntent.getForegroundService(
+                        context,
+                        3,
+                        restartIntent,
+                        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                    )
+                } else {
+                    PendingIntent.getService(
+                        context,
+                        3,
+                        restartIntent,
+                        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                    )
+                }
+
+                val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    Notification.Builder(context, ALERT_CHANNEL_ID)
+                } else {
+                    @Suppress("DEPRECATION")
+                    Notification.Builder(context)
+                }
+
+                builder
+                    .setContentTitle("AdSinkDNS — Protection Interrupted")
+                    .setContentText(message)
+                    .setStyle(Notification.BigTextStyle().bigText(message))
+                    .setSmallIcon(R.drawable.ic_stat_shield)
+                    .setContentIntent(openPendingIntent)
+                    .setAutoCancel(true)
+                    .setCategory(Notification.CATEGORY_ERROR)
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    @Suppress("DEPRECATION")
+                    builder.addAction(
+                        Notification.Action.Builder(
+                            null,
+                            "Restart Shield",
+                            restartPendingIntent,
+                        ).build(),
+                    )
+                }
+
+                manager.notify(ALERT_NOTIFICATION_ID, builder.build())
+            } catch (_: Exception) {
+            }
+        }
     }
 
     private data class TcpFlowKey(
@@ -122,7 +215,8 @@ class AdSinkDnsVpnService : VpnService() {
         val action = intent?.action
         if (action == ACTION_STOP) {
             stoppedExplicitlyByUser = true
-            cancelProtectionInterruptedAlert()
+            cancelProtectionInterruptedAlert(this)
+            VpnWatchdogJobService.cancel(this)
             BootAutoStartHelper.updateState(filesDir) { it.copy(desiredShieldActive = false) }
             clearVpnActiveMarker()
             stopVpn()
@@ -154,16 +248,19 @@ class AdSinkDnsVpnService : VpnService() {
             return START_STICKY
         }
 
+        val persistedState = BootAutoStartHelper.readState(filesDir)
         if (intent != null && intent.hasExtra(EXTRA_NOTIFICATIONS_ENABLED)) {
             notificationsEnabled = intent.getBooleanExtra(EXTRA_NOTIFICATIONS_ENABLED, true)
+        } else {
+            notificationsEnabled = persistedState.notificationsEnabled
         }
 
         startForegroundWithNotification()
 
         val requestedPort = intent?.getIntExtra(
             EXTRA_DNS_PORT,
-            DnsVpnPacketCodec.DEFAULT_LOCAL_DNS_PORT,
-        ) ?: DnsVpnPacketCodec.DEFAULT_LOCAL_DNS_PORT
+            persistedState.dnsPort,
+        ) ?: persistedState.dnsPort
         val validPort = if (requestedPort in 1..65535) {
             requestedPort
         } else {
@@ -186,7 +283,10 @@ class AdSinkDnsVpnService : VpnService() {
         val wasDesired = BootAutoStartHelper.readState(filesDir).desiredShieldActive
         if (!stoppedExplicitlyByUser && wasDesired) {
             showProtectionInterruptedAlert(
-                "VPN DNS shield was revoked by the system or another VPN. Tap to re-enable protection.",
+                context = this,
+                message = "VPN DNS shield was revoked by the system or another VPN. Tap to re-enable protection.",
+                dnsPort = activeDnsPort,
+                notificationsEnabled = notificationsEnabled,
             )
         }
         BootAutoStartHelper.updateState(filesDir) { it.copy(desiredShieldActive = false) }
@@ -199,98 +299,14 @@ class AdSinkDnsVpnService : VpnService() {
         val wasDesired = BootAutoStartHelper.readState(filesDir).desiredShieldActive
         if (!stoppedExplicitlyByUser && wasDesired) {
             showProtectionInterruptedAlert(
-                "VPN DNS shield was stopped unexpectedly (app closed or system kill). Tap to restart protection.",
+                context = this,
+                message = "VPN DNS shield was stopped unexpectedly (app closed or system kill). Tap to restart protection.",
+                dnsPort = activeDnsPort,
+                notificationsEnabled = notificationsEnabled,
             )
         }
         stopVpn()
         super.onDestroy()
-    }
-
-    private fun cancelProtectionInterruptedAlert() {
-        try {
-            val manager = getSystemService(NotificationManager::class.java)
-            manager?.cancel(ALERT_NOTIFICATION_ID)
-        } catch (_: Exception) {
-        }
-    }
-
-    private fun showProtectionInterruptedAlert(message: String) {
-        try {
-            val manager = getSystemService(NotificationManager::class.java) ?: return
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val alertChannel = NotificationChannel(
-                    ALERT_CHANNEL_ID,
-                    "AdSinkDNS Protection Alerts",
-                    NotificationManager.IMPORTANCE_HIGH,
-                ).apply {
-                    description = "Security alert when the DNS VPN shield stops unexpectedly"
-                }
-                manager.createNotificationChannel(alertChannel)
-            }
-
-            val openIntent = Intent(this, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or
-                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
-                    Intent.FLAG_ACTIVITY_CLEAR_TOP
-            }
-            val openPendingIntent = PendingIntent.getActivity(
-                this,
-                2,
-                openIntent,
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-            )
-
-            val restartIntent = Intent(this, AdSinkDnsVpnService::class.java).apply {
-                action = ACTION_START
-                putExtra(EXTRA_DNS_PORT, activeDnsPort)
-                putExtra(EXTRA_NOTIFICATIONS_ENABLED, notificationsEnabled)
-            }
-            val restartPendingIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                PendingIntent.getForegroundService(
-                    this,
-                    3,
-                    restartIntent,
-                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-                )
-            } else {
-                PendingIntent.getService(
-                    this,
-                    3,
-                    restartIntent,
-                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-                )
-            }
-
-            val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                Notification.Builder(this, ALERT_CHANNEL_ID)
-            } else {
-                @Suppress("DEPRECATION")
-                Notification.Builder(this)
-            }
-
-            builder
-                .setContentTitle("AdSinkDNS — Protection Interrupted")
-                .setContentText(message)
-                .setStyle(Notification.BigTextStyle().bigText(message))
-                .setSmallIcon(R.drawable.ic_stat_shield)
-                .setContentIntent(openPendingIntent)
-                .setAutoCancel(true)
-                .setCategory(Notification.CATEGORY_ERROR)
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                @Suppress("DEPRECATION")
-                builder.addAction(
-                    Notification.Action.Builder(
-                        null,
-                        "Restart Shield",
-                        restartPendingIntent,
-                    ).build(),
-                )
-            }
-
-            manager.notify(ALERT_NOTIFICATION_ID, builder.build())
-        } catch (_: Exception) {
-        }
     }
 
     private fun startForegroundWithNotification() {
@@ -436,7 +452,8 @@ class AdSinkDnsVpnService : VpnService() {
         activeDnsPort = localDnsPort
         stoppedExplicitlyByUser = false
         isRunning.set(true)
-        cancelProtectionInterruptedAlert()
+        cancelProtectionInterruptedAlert(this)
+        VpnWatchdogJobService.schedule(this)
         writeVpnActiveMarker()
         BootAutoStartHelper.updateState(filesDir) {
             it.copy(
