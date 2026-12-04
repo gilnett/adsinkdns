@@ -542,6 +542,8 @@ class DashboardStateDto {
     required this.lanSyncEnabled,
     this.autoSyncEnabled = false,
     this.openInBackground = false,
+    this.launchAtStartup = false,
+    this.desiredShieldActive = false,
     this.androidNotificationsEnabled = true,
     this.deviceRole = 'admin',
     this.onboardingCompleted = false,
@@ -582,6 +584,11 @@ class DashboardStateDto {
       lanSyncEnabled: _parseBool(json['lan_sync_enabled'] ?? json['lanSyncEnabled'], false),
       autoSyncEnabled: _parseBool(json['auto_sync_enabled'] ?? json['autoSyncEnabled'], false),
       openInBackground: _parseBool(json['open_in_background'] ?? json['openInBackground'], false),
+      launchAtStartup: _parseBool(json['launch_at_startup'] ?? json['launchAtStartup'], false),
+      desiredShieldActive: _parseBool(
+        json['desired_shield_active'] ?? json['desiredShieldActive'],
+        false,
+      ),
       androidNotificationsEnabled: _parseBool(
         json['android_notifications_enabled'] ?? json['androidNotificationsEnabled'],
         true,
@@ -632,6 +639,8 @@ class DashboardStateDto {
   final bool lanSyncEnabled;
   final bool autoSyncEnabled;
   final bool openInBackground;
+  final bool launchAtStartup;
+  final bool desiredShieldActive;
   final bool androidNotificationsEnabled;
   final String deviceRole;
   final bool onboardingCompleted;

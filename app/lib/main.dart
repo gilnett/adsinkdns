@@ -10,8 +10,9 @@ import 'src/rust/api/dto.dart';
 import 'src/rust/api/engine.dart';
 import 'src/rust/frb_generated.dart';
 
-Future<void> main() async {
+Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
+  final startedAtBoot = args.contains('--startup');
   AdSinkDnsEngine? engine;
   String? resolvedBaseDir;
   try {
@@ -30,6 +31,15 @@ Future<void> main() async {
       if (localAppData != null && localAppData.trim().isNotEmpty) {
         baseDir = '${localAppData.trim()}${Platform.pathSeparator}AdSinkDNS';
       }
+    } else if (!kIsWeb && defaultTargetPlatform == TargetPlatform.macOS) {
+      try {
+        final supportPath =
+            await const MethodChannel('com.adsinkdns.app/startup')
+                .invokeMethod<String>('getDataDir');
+        if (supportPath != null && supportPath.trim().isNotEmpty) {
+          baseDir = supportPath.trim();
+        }
+      } catch (_) {}
     }
     resolvedBaseDir = baseDir;
     final dataDir = '$baseDir${Platform.pathSeparator}adsinkdns_runtime';
@@ -64,11 +74,16 @@ Future<void> main() async {
       deviceName: 'AdSinkDNS-Local',
       dnsPort: isAndroid ? 0 : 15353,
     );
-    await engine.startProtection();
   } catch (_) {
     engine = null;
   }
-  runApp(AdSinkDnsApp(engine: engine, filesDir: resolvedBaseDir));
+  runApp(
+    AdSinkDnsApp(
+      engine: engine,
+      filesDir: resolvedBaseDir,
+      startedAtBoot: startedAtBoot,
+    ),
+  );
 }
 
 enum AdSinkDnsTab {
@@ -95,10 +110,12 @@ class AdSinkDnsApp extends StatefulWidget {
     super.key,
     this.engine,
     this.filesDir,
+    this.startedAtBoot = false,
   });
 
   final AdSinkDnsEngine? engine;
   final String? filesDir;
+  final bool startedAtBoot;
 
   @override
   State<AdSinkDnsApp> createState() => _AdSinkDnsAppState();
@@ -111,6 +128,8 @@ class _AdSinkDnsAppState extends State<AdSinkDnsApp> {
       MethodChannel('com.adsinkdns.app/qr_camera');
   static const MethodChannel _trayChannel =
       MethodChannel('com.adsinkdns.app/tray');
+  static const MethodChannel _startupChannel =
+      MethodChannel('com.adsinkdns.app/startup');
 
   final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
   AdSinkDnsTab _currentTab = AdSinkDnsTab.home;
@@ -122,6 +141,7 @@ class _AdSinkDnsAppState extends State<AdSinkDnsApp> {
   bool _lanSyncEnabled = false;
   bool _autoSyncEnabled = false;
   bool _openInBackground = false;
+  bool _launchAtStartup = false;
   bool _androidNotificationsEnabled = true;
   String _deviceRole = 'admin';
   bool _onboardingCompleted = true;
@@ -331,23 +351,7 @@ class _AdSinkDnsAppState extends State<AdSinkDnsApp> {
       _recentLogs = <RecentDnsQueryDto>[];
     });
 
-    try {
-      await eng.startProtection();
-    } catch (_) {}
-
-    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
-      try {
-        final vpnActive =
-            await _vpnChannel.invokeMethod<bool>('isVpnActive') ?? false;
-        if (mounted) {
-          setState(() {
-            _shieldActive = vpnActive;
-          });
-        }
-      } catch (_) {}
-    } else if (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows) {
-      unawaited(_checkWindowsSystemDnsState());
-    }
+    await _reconcilePersistedRuntimeState(eng);
 
     await _pollLiveDashboard();
 
@@ -355,6 +359,104 @@ class _AdSinkDnsAppState extends State<AdSinkDnsApp> {
       const Duration(milliseconds: 600),
       (_) => _pollLiveDashboard(),
     );
+  }
+
+  /// Restores the exact persisted enabled/disabled state across normal close,
+  /// OS boot/reboot, and abrupt crash/kill recovery.
+  Future<void> _reconcilePersistedRuntimeState(AdSinkDnsEngine eng) async {
+    DashboardStateDto? dash;
+    try {
+      dash = await eng.getDashboardState();
+    } catch (_) {
+      return;
+    }
+    if (!mounted) return;
+
+    setState(() {
+      _applyDashboardDto(dash!);
+    });
+
+    final isAndroid = !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+    final isWindows = !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
+    final isMacOS = !kIsWeb && defaultTargetPlatform == TargetPlatform.macOS;
+
+    bool desiredActive = dash.desiredShieldActive;
+
+    if (isAndroid) {
+      try {
+        final vpnActive =
+            await _vpnChannel.invokeMethod<bool>('isVpnActive') ?? false;
+        final nativeDesired = await _vpnChannel
+                .invokeMethod<bool>('getNativeDesiredShieldState') ??
+            desiredActive;
+
+        // If user explicitly tapped Stop in the notification while UI was closed,
+        // honor that explicit stop and keep Rust desired state in sync.
+        if (!nativeDesired && desiredActive) {
+          desiredActive = false;
+          await eng.stopProtection();
+        }
+
+        await _vpnChannel.invokeMethod<bool>(
+          'setLaunchAtStartup',
+          <String, Object?>{'enabled': dash.launchAtStartup},
+        );
+        await _vpnChannel.invokeMethod<bool>(
+          'setNotificationsEnabled',
+          <String, Object?>{'enabled': dash.androidNotificationsEnabled},
+        );
+
+        if (desiredActive) {
+          await eng.startProtection();
+          if (!vpnActive) {
+            final started = await _vpnChannel.invokeMethod<bool>(
+                  'startVpn',
+                  <String, Object?>{'dnsPort': 15353},
+                ) ??
+                false;
+            if (mounted) {
+              setState(() => _shieldActive = started);
+            }
+          } else if (mounted) {
+            setState(() => _shieldActive = true);
+          }
+        } else {
+          await eng.stopProtection();
+          if (vpnActive) {
+            await _vpnChannel.invokeMethod<bool>('stopVpn');
+          }
+          if (mounted) {
+            setState(() => _shieldActive = false);
+          }
+        }
+      } catch (_) {}
+    } else if (isWindows || isMacOS) {
+      try {
+        if (desiredActive) {
+          await eng.startProtection();
+        } else {
+          await eng.stopProtection();
+        }
+        if (mounted) {
+          setState(() => _shieldActive = desiredActive);
+        }
+        await _trayChannel.invokeMethod<void>(
+          'setOpenInBackground',
+          <String, Object?>{'enabled': dash.openInBackground},
+        );
+        final startupChan = isMacOS ? _startupChannel : _trayChannel;
+        await startupChan.invokeMethod<void>(
+          'setLaunchAtStartup',
+          <String, Object?>{'enabled': dash.launchAtStartup},
+        );
+        if (widget.startedAtBoot && !dash.openInBackground) {
+          await _trayChannel.invokeMethod<void>('restoreFromTray');
+        }
+        if (isWindows) {
+          unawaited(_checkWindowsSystemDnsState());
+        }
+      } catch (_) {}
+    }
   }
 
   Future<void> _checkWindowsSystemDnsState() async {
@@ -622,6 +724,7 @@ ipconfig /flushdns | Out-Null
     _lanSyncEnabled = dash.lanSyncEnabled;
     _autoSyncEnabled = dash.autoSyncEnabled;
     _openInBackground = dash.openInBackground;
+    _launchAtStartup = dash.launchAtStartup;
     _androidNotificationsEnabled = dash.androidNotificationsEnabled;
     _deviceRole = dash.deviceRole;
     _onboardingCompleted = dash.onboardingCompleted;
@@ -640,7 +743,7 @@ ipconfig /flushdns | Out-Null
     }
     _needsSync = dash.needsSync;
     _safeSearchEnabled = dash.safesearchEnabled;
-    if (Platform.isWindows) {
+    if (Platform.isWindows || Platform.isMacOS) {
       _trayChannel.invokeMethod<void>(
         'setOpenInBackground',
         <String, Object?>{'enabled': _openInBackground},
@@ -1256,7 +1359,7 @@ ipconfig /flushdns | Out-Null
   Future<void> _toggleOpenInBackground() async {
     final next = !_openInBackground;
     setState(() => _openInBackground = next);
-    if (Platform.isWindows) {
+    if (Platform.isWindows || Platform.isMacOS) {
       try {
         await _trayChannel.invokeMethod<void>(
           'setOpenInBackground',
@@ -1268,6 +1371,39 @@ ipconfig /flushdns | Out-Null
     if (eng != null) {
       try {
         final dash = await eng.setOpenInBackground(enabled: next);
+        if (!mounted) return;
+        setState(() => _applyDashboardDto(dash));
+      } catch (_) {}
+    }
+  }
+
+  Future<void> _toggleLaunchAtStartup() async {
+    final next = !_launchAtStartup;
+    setState(() => _launchAtStartup = next);
+    if (!kIsWeb) {
+      try {
+        if (defaultTargetPlatform == TargetPlatform.windows) {
+          await _trayChannel.invokeMethod<bool>(
+            'setLaunchAtStartup',
+            <String, Object?>{'enabled': next},
+          );
+        } else if (defaultTargetPlatform == TargetPlatform.android) {
+          await _vpnChannel.invokeMethod<bool>(
+            'setLaunchAtStartup',
+            <String, Object?>{'enabled': next},
+          );
+        } else if (defaultTargetPlatform == TargetPlatform.macOS) {
+          await _startupChannel.invokeMethod<bool>(
+            'setLaunchAtStartup',
+            <String, Object?>{'enabled': next},
+          );
+        }
+      } catch (_) {}
+    }
+    final eng = widget.engine;
+    if (eng != null) {
+      try {
+        final dash = await eng.setLaunchAtStartup(enabled: next);
         if (!mounted) return;
         setState(() => _applyDashboardDto(dash));
       } catch (_) {}
@@ -1592,7 +1728,7 @@ ipconfig /flushdns | Out-Null
                     style: TextStyle(fontSize: 13, color: _textMain),
                   ),
                   const SizedBox(height: 10),
-                  if (Platform.isAndroid)
+                  if (Platform.isAndroid) ...<Widget>[
                     _buildSettingToggleCard(
                       toggleKey: const Key('onboarding_notif_toggle'),
                       title: 'Enable Silent Status Notification',
@@ -1600,8 +1736,16 @@ ipconfig /flushdns | Out-Null
                           'Shows live blocked queries and keeps protection visible',
                       value: _androidNotificationsEnabled,
                       onChanged: (_) => _toggleAndroidNotifications(),
-                    )
-                  else
+                    ),
+                    _buildSettingToggleCard(
+                      toggleKey: const Key('onboarding_startup_toggle'),
+                      title: 'Start on Boot',
+                      subtitle:
+                          'Resume VPN DNS protection automatically after device reboot',
+                      value: _launchAtStartup,
+                      onChanged: (_) => _toggleLaunchAtStartup(),
+                    ),
+                  ] else ...<Widget>[
                     _buildSettingToggleCard(
                       toggleKey: const Key('onboarding_tray_toggle'),
                       title: 'Open in Background (System Tray)',
@@ -1610,6 +1754,15 @@ ipconfig /flushdns | Out-Null
                       value: _openInBackground,
                       onChanged: (_) => _toggleOpenInBackground(),
                     ),
+                    _buildSettingToggleCard(
+                      toggleKey: const Key('onboarding_startup_toggle'),
+                      title: 'Launch at Startup',
+                      subtitle:
+                          'Start AdSinkDNS automatically on login with saved settings',
+                      value: _launchAtStartup,
+                      onChanged: (_) => _toggleLaunchAtStartup(),
+                    ),
+                  ],
                 ] else ...<Widget>[
                   Text(
                     'AdSinkDNS is 100% free, open-source, and zero-telemetry. If it helps you, consider supporting development or reporting bugs:',
@@ -3774,14 +3927,23 @@ ipconfig /flushdns | Out-Null
             value: _androidNotificationsEnabled,
             onChanged: (_) => _toggleAndroidNotifications(),
           ),
-        if (Platform.isWindows)
+        if (Platform.isWindows || Platform.isMacOS)
           _buildSettingToggleCard(
             toggleKey: const Key('setting_open_in_background_toggle'),
             title: 'Open in Background (System Tray)',
-            subtitle: 'Keep DNS server alive in Windows tray when closing window',
+            subtitle: 'Keep DNS server alive in tray when closing window',
             value: _openInBackground,
             onChanged: (_) => _toggleOpenInBackground(),
           ),
+        _buildSettingToggleCard(
+          toggleKey: const Key('setting_launch_at_startup_toggle'),
+          title: Platform.isAndroid ? 'Start on Boot' : 'Launch at Startup',
+          subtitle: Platform.isAndroid
+              ? 'Start DNS VPN shield automatically on reboot without opening UI'
+              : 'Launch automatically on login and restore active/inactive settings',
+          value: _launchAtStartup,
+          onChanged: (_) => _toggleLaunchAtStartup(),
+        ),
         _buildDeviceNameCard(),
         _buildRoleSelectorCard(),
         Padding(
@@ -5317,16 +5479,28 @@ ipconfig /flushdns | Out-Null
                         value: _safeSearchEnabled,
                         onChanged: (_) => _toggleSafeSearch(),
                       ),
-                      if (Platform.isWindows)
+                      if (Platform.isWindows || Platform.isMacOS)
                         _buildSettingToggleCard(
                           toggleKey:
                               const Key('setting_open_in_background_toggle'),
                           title: 'Open in Background (System Tray)',
                           subtitle:
-                              'Keep DNS server alive in Windows tray when closing window',
+                              'Keep DNS server alive in tray when closing window',
                           value: _openInBackground,
                           onChanged: (_) => _toggleOpenInBackground(),
                         ),
+                      _buildSettingToggleCard(
+                        toggleKey:
+                            const Key('setting_launch_at_startup_toggle'),
+                        title: Platform.isAndroid
+                            ? 'Start on Boot'
+                            : 'Launch at Startup',
+                        subtitle: Platform.isAndroid
+                            ? 'Start DNS VPN shield automatically on reboot without opening UI'
+                            : 'Launch automatically on login and restore active/inactive settings',
+                        value: _launchAtStartup,
+                        onChanged: (_) => _toggleLaunchAtStartup(),
+                      ),
                       if (Platform.isAndroid)
                         _buildSettingToggleCard(
                           toggleKey:

@@ -230,6 +230,8 @@ pub struct DashboardStateDto {
     pub lan_sync_enabled: bool,
     pub auto_sync_enabled: bool,
     pub open_in_background: bool,
+    pub launch_at_startup: bool,
+    pub desired_shield_active: bool,
     pub android_notifications_enabled: bool,
     pub device_role: String,
     pub onboarding_completed: bool,

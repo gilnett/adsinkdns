@@ -12,9 +12,10 @@ import android.net.NetworkCapabilities
 import android.net.Uri
 import android.net.VpnService
 import android.os.Build
+import com.adsinkdns.app.AdSinkDnsVpnService
+import com.adsinkdns.app.BootAutoStartHelper
 import com.adsinkdns.app.ChannelContract
 import com.adsinkdns.app.DnsVpnPacketCodec
-import com.adsinkdns.app.AdSinkDnsVpnService
 import com.adsinkdns.app.QrCameraSessionBridge
 import com.adsinkdns.app.QrCaptureActivity
 import io.flutter.embedding.android.FlutterActivity
@@ -151,6 +152,22 @@ class MainActivity : FlutterActivity() {
                     }
                 }
                 result.success(true)
+            }
+
+            ChannelContract.METHOD_SET_LAUNCH_AT_STARTUP -> {
+                val enabled = call.argument<Boolean>(ChannelContract.ARG_ENABLED) ?: false
+                BootAutoStartHelper.updateState(filesDir) {
+                    it.copy(launchAtStartup = enabled)
+                }
+                result.success(true)
+            }
+
+            ChannelContract.METHOD_IS_LAUNCH_AT_STARTUP_ENABLED -> {
+                result.success(BootAutoStartHelper.readState(filesDir).launchAtStartup)
+            }
+
+            ChannelContract.METHOD_GET_NATIVE_DESIRED_SHIELD_STATE -> {
+                result.success(BootAutoStartHelper.readState(filesDir).desiredShieldActive)
             }
 
             ChannelContract.METHOD_GET_DATA_DIR -> {

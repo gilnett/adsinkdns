@@ -77,7 +77,7 @@ pub extern "system" fn Java_com_adsinkdns_app_VpnRustBridge_nativeStopDnsEngine(
     };
     if let Some(engine) = removed {
         let rt = global_runtime();
-        let _ = rt.block_on(engine.stop_protection());
+        // Shutdown stops DNS listeners cleanly without clearing persisted desired_shield_active.
         let _ = rt.block_on(engine.shutdown());
     }
 }

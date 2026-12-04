@@ -7,6 +7,7 @@ analyzer:
     - build/**
     - android/**
     - windows/**
+    - macos/**
 
 linter:
   rules:

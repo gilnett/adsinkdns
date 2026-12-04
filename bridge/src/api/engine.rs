@@ -24,7 +24,8 @@ use crate::internal_helpers::{
     revoke_temp_allow_inner, send_config_to_lan_peer_inner, send_ephemeral_message_inner,
     send_file_inner, set_android_notifications_enabled_inner, set_auto_sync_enabled_inner,
     set_device_name_inner, set_device_role_inner, set_kill_switch_inner,
-    set_lan_sync_enabled_inner, set_network_type_inner, set_onboarding_completed_inner, set_open_in_background_inner,
+    set_lan_sync_enabled_inner, set_launch_at_startup_inner, set_network_type_inner,
+    set_onboarding_completed_inner, set_open_in_background_inner,
     set_safesearch_enabled_inner, set_screen_off_cutoff_inner,
     set_screen_state_inner, set_theme_preference_inner, set_wifi_only_inner, shutdown_inner,
     start_protection_inner, stop_protection_inner, submit_manual_sas_inner,
@@ -452,6 +453,13 @@ impl AdSinkDnsEngine {
         enabled: bool,
     ) -> Result<DashboardStateDto, BridgeError> {
         set_open_in_background_inner(&self.inner, enabled)
+    }
+
+    pub async fn set_launch_at_startup(
+        &self,
+        enabled: bool,
+    ) -> Result<DashboardStateDto, BridgeError> {
+        set_launch_at_startup_inner(&self.inner, enabled)
     }
 
     pub async fn set_android_notifications_enabled(

@@ -10,10 +10,14 @@ constexpr UINT kTrayCallbackMsg = WM_APP + 1;
 constexpr UINT kTrayIconId = 1;
 constexpr UINT_PTR kTrayCmdOpen = 1001;
 constexpr UINT_PTR kTrayCmdExit = 1002;
+constexpr wchar_t kRunRegistrySubkey[] =
+    L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+constexpr wchar_t kRunRegistryValueName[] = L"AdSinkDNS";
 }  // namespace
 
-FlutterWindow::FlutterWindow(const flutter::DartProject& project)
-    : project_(project) {}
+FlutterWindow::FlutterWindow(const flutter::DartProject& project,
+                             bool started_at_boot)
+    : project_(project), started_at_boot_(started_at_boot) {}
 
 FlutterWindow::~FlutterWindow() {}
 
@@ -37,7 +41,11 @@ bool FlutterWindow::OnCreate() {
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
-    this->Show();
+    if (started_at_boot_) {
+      EnsureTrayIcon();
+    } else {
+      this->Show();
+    }
   });
 
   // Flutter can complete the first frame before the "show window" callback is
@@ -82,6 +90,20 @@ void FlutterWindow::SetupTrayChannel() {
         } else if (method == "restoreFromTray") {
           RestoreFromTray();
           result->Success(flutter::EncodableValue(true));
+        } else if (method == "setLaunchAtStartup") {
+          bool enabled = false;
+          if (const auto* args = std::get_if<flutter::EncodableMap>(call.arguments())) {
+            auto it = args->find(flutter::EncodableValue("enabled"));
+            if (it != args->end()) {
+              if (const auto* val = std::get_if<bool>(&it->second)) {
+                enabled = *val;
+              }
+            }
+          }
+          bool ok = SetLaunchAtStartup(enabled);
+          result->Success(flutter::EncodableValue(ok));
+        } else if (method == "isLaunchAtStartupEnabled") {
+          result->Success(flutter::EncodableValue(IsLaunchAtStartupEnabled()));
         } else if (method == "openExternalUrl") {
           std::string url;
           if (const auto* args = std::get_if<flutter::EncodableMap>(call.arguments())) {
@@ -159,6 +181,51 @@ void FlutterWindow::ShowTrayMenu(HWND hwnd) {
   DestroyMenu(menu);
 }
 
+bool FlutterWindow::SetLaunchAtStartup(bool enabled) {
+  HKEY key = nullptr;
+  LONG open_res = RegCreateKeyExW(
+      HKEY_CURRENT_USER, kRunRegistrySubkey, 0, nullptr, 0,
+      KEY_SET_VALUE | KEY_QUERY_VALUE, nullptr, &key, nullptr);
+  if (open_res != ERROR_SUCCESS || !key) {
+    return false;
+  }
+
+  bool ok = false;
+  if (enabled) {
+    wchar_t exe_path[MAX_PATH]{};
+    DWORD len = GetModuleFileNameW(nullptr, exe_path, MAX_PATH);
+    if (len > 0 && len < MAX_PATH) {
+      std::wstring value = L"\"";
+      value.append(exe_path, len);
+      value.append(L"\" --startup");
+      DWORD byte_len = static_cast<DWORD>((value.size() + 1) * sizeof(wchar_t));
+      ok = (RegSetValueExW(key, kRunRegistryValueName, 0, REG_SZ,
+                           reinterpret_cast<const BYTE*>(value.c_str()),
+                           byte_len) == ERROR_SUCCESS);
+    }
+  } else {
+    LONG del_res = RegDeleteValueW(key, kRunRegistryValueName);
+    ok = (del_res == ERROR_SUCCESS || del_res == ERROR_FILE_NOT_FOUND);
+  }
+  RegCloseKey(key);
+  return ok;
+}
+
+bool FlutterWindow::IsLaunchAtStartupEnabled() const {
+  HKEY key = nullptr;
+  LONG open_res = RegOpenKeyExW(HKEY_CURRENT_USER, kRunRegistrySubkey, 0,
+                                KEY_QUERY_VALUE, &key);
+  if (open_res != ERROR_SUCCESS || !key) {
+    return false;
+  }
+  DWORD type = 0;
+  DWORD size = 0;
+  LONG query_res =
+      RegQueryValueExW(key, kRunRegistryValueName, nullptr, &type, nullptr, &size);
+  RegCloseKey(key);
+  return (query_res == ERROR_SUCCESS && type == REG_SZ && size > sizeof(wchar_t));
+}
+
 void FlutterWindow::OnDestroy() {
   RemoveTrayIcon();
   if (flutter_controller_) {
@@ -186,6 +253,14 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     case WM_FONTCHANGE:
       flutter_controller_->engine()->ReloadSystemFonts();
       break;
+    case WM_QUERYENDSESSION:
+      return TRUE;
+    case WM_ENDSESSION:
+      if (wparam) {
+        force_quit_ = true;
+        RemoveTrayIcon();
+      }
+      return 0;
     case WM_CLOSE:
       if (open_in_background_ && !force_quit_) {
         EnsureTrayIcon();

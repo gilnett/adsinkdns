@@ -785,6 +785,12 @@ fn dispatch_ffi_action(action: &str, args: Value) -> Result<Value, BridgeError> 
             let state = rt.block_on(engine.set_open_in_background(enabled))?;
             ok_json(state)
         }
+        "set_launch_at_startup" => {
+            let engine = get_engine(req_u64(&args, "engine_id")?)?;
+            let enabled = req_bool(&args, "enabled")?;
+            let state = rt.block_on(engine.set_launch_at_startup(enabled))?;
+            ok_json(state)
+        }
         "set_android_notifications_enabled" => {
             let engine = get_engine(req_u64(&args, "engine_id")?)?;
             let enabled = req_bool(&args, "enabled")?;

@@ -116,12 +116,16 @@ class AdSinkDnsVpnService : VpnService() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action
         if (action == ACTION_STOP) {
+            BootAutoStartHelper.updateState(filesDir) { it.copy(desiredShieldActive = false) }
             clearVpnActiveMarker()
             stopVpn()
             return START_NOT_STICKY
         }
         if (action == ACTION_SET_NOTIFICATIONS) {
             notificationsEnabled = intent.getBooleanExtra(EXTRA_NOTIFICATIONS_ENABLED, true)
+            BootAutoStartHelper.updateState(filesDir) {
+                it.copy(notificationsEnabled = notificationsEnabled)
+            }
             if (isRunning.get()) {
                 startForegroundWithNotification()
             }
@@ -172,6 +176,7 @@ class AdSinkDnsVpnService : VpnService() {
     }
 
     override fun onRevoke() {
+        BootAutoStartHelper.updateState(filesDir) { it.copy(desiredShieldActive = false) }
         clearVpnActiveMarker()
         stopVpn()
         super.onRevoke()
@@ -324,6 +329,13 @@ class AdSinkDnsVpnService : VpnService() {
         activeDnsPort = localDnsPort
         isRunning.set(true)
         writeVpnActiveMarker()
+        BootAutoStartHelper.updateState(filesDir) {
+            it.copy(
+                desiredShieldActive = true,
+                notificationsEnabled = notificationsEnabled,
+                dnsPort = localDnsPort,
+            )
+        }
         DnsForwarder.resetCircuitBreaker()
 
         val dir = runtimeDataDir()

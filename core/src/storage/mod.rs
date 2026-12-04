@@ -250,6 +250,10 @@ pub struct PersistedV02Config {
     pub auto_sync_enabled: bool,
     #[serde(default)]
     pub open_in_background: bool,
+    #[serde(default)]
+    pub launch_at_startup: bool,
+    #[serde(default)]
+    pub desired_shield_active: Option<bool>,
     #[serde(default = "default_true")]
     pub android_notifications_enabled: bool,
     #[serde(default = "default_admin_role")]
@@ -277,6 +281,8 @@ impl Default for PersistedV02Config {
             allowlist: Vec::new(),
             auto_sync_enabled: false,
             open_in_background: false,
+            launch_at_startup: false,
+            desired_shield_active: None,
             android_notifications_enabled: true,
             device_role: default_admin_role(),
             onboarding_completed: false,
@@ -1020,6 +1026,8 @@ mod tests {
             allowlist: vec!["safe.example.com".into()],
             auto_sync_enabled: true,
             open_in_background: true,
+            launch_at_startup: true,
+            desired_shield_active: Some(true),
             android_notifications_enabled: false,
             device_role: "user".into(),
             onboarding_completed: true,

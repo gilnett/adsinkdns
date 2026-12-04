@@ -174,6 +174,8 @@ pub struct EngineInner {
     pub lan_sync_enabled: AtomicBool,
     pub auto_sync_enabled: AtomicBool,
     pub open_in_background: AtomicBool,
+    pub launch_at_startup: AtomicBool,
+    pub desired_shield_active: AtomicBool,
     pub android_notifications_enabled: AtomicBool,
     pub device_role: RwLock<String>,
     pub onboarding_completed: AtomicBool,
@@ -422,6 +424,8 @@ impl EngineInner {
             allowlist: guard.allowlist_rules(),
             auto_sync_enabled: self.auto_sync_enabled.load(Ordering::Relaxed),
             open_in_background: self.open_in_background.load(Ordering::Relaxed),
+            launch_at_startup: self.launch_at_startup.load(Ordering::Relaxed),
+            desired_shield_active: Some(self.desired_shield_active.load(Ordering::Relaxed)),
             android_notifications_enabled: self
                 .android_notifications_enabled
                 .load(Ordering::Relaxed),
@@ -717,6 +721,12 @@ pub async fn init_engine_inner(
         lan_sync_enabled: AtomicBool::new(v02_cfg.lan_sync_enabled),
         auto_sync_enabled: AtomicBool::new(v02_cfg.auto_sync_enabled),
         open_in_background: AtomicBool::new(v02_cfg.open_in_background),
+        launch_at_startup: AtomicBool::new(v02_cfg.launch_at_startup),
+        desired_shield_active: AtomicBool::new(
+            v02_cfg
+                .desired_shield_active
+                .unwrap_or(settings.protection_enabled),
+        ),
         android_notifications_enabled: AtomicBool::new(v02_cfg.android_notifications_enabled),
         device_role: RwLock::new(v02_cfg.device_role.clone()),
         onboarding_completed: AtomicBool::new(v02_cfg.onboarding_completed),
@@ -1110,7 +1120,9 @@ pub async fn start_protection_inner(inner: &Arc<EngineInner>) -> Result<EngineSt
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         *st = ProtectionStatus::Active;
     }
+    inner.desired_shield_active.store(true, Ordering::Relaxed);
     let _ = inner.persist_settings();
+    let _ = inner.persist_dns_rules();
     inner.broadcast_state();
     Ok(inner.snapshot_state())
 }
@@ -1174,7 +1186,9 @@ pub async fn stop_protection_inner(inner: &Arc<EngineInner>) -> Result<EngineSta
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         *st = ProtectionStatus::Idle;
     }
+    inner.desired_shield_active.store(false, Ordering::Relaxed);
     let _ = inner.persist_settings();
+    let _ = inner.persist_dns_rules();
     inner.broadcast_state();
     Ok(inner.snapshot_state())
 }
@@ -2901,6 +2915,8 @@ pub fn get_dashboard_state_inner(
         lan_sync_enabled: v02_snapshot.lan_sync_enabled,
         auto_sync_enabled: v02_snapshot.auto_sync_enabled,
         open_in_background: v02_snapshot.open_in_background,
+        launch_at_startup: v02_snapshot.launch_at_startup,
+        desired_shield_active: inner.desired_shield_active.load(Ordering::Relaxed),
         android_notifications_enabled: v02_snapshot.android_notifications_enabled,
         device_role: v02_snapshot.device_role,
         onboarding_completed: v02_snapshot.onboarding_completed,
@@ -3721,6 +3737,16 @@ pub fn set_open_in_background_inner(
 ) -> Result<DashboardStateDto, BridgeError> {
     inner.ensure_not_shutdown()?;
     inner.open_in_background.store(enabled, Ordering::Relaxed);
+    inner.persist_dns_rules()?;
+    get_dashboard_state_inner(inner)
+}
+
+pub fn set_launch_at_startup_inner(
+    inner: &Arc<EngineInner>,
+    enabled: bool,
+) -> Result<DashboardStateDto, BridgeError> {
+    inner.ensure_not_shutdown()?;
+    inner.launch_at_startup.store(enabled, Ordering::Relaxed);
     inner.persist_dns_rules()?;
     get_dashboard_state_inner(inner)
 }

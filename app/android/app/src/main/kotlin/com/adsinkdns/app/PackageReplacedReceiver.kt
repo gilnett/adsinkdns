@@ -5,7 +5,6 @@ import android.content.Context
 import android.content.Intent
 import android.net.VpnService
 import android.os.Build
-import java.io.File
 
 /**
  * Automatically resumes the isolated :vpn DNS shield after an in-place APK update
@@ -13,14 +12,24 @@ import java.io.File
  */
 class PackageReplacedReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
-        if (intent?.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
-        val marker = File(context.filesDir, "vpn_active.flag")
-        if (!marker.exists()) return
-        if (VpnService.prepare(context) != null) return
+        val action = intent?.action ?: return
+        val state = BootAutoStartHelper.readState(context.filesDir)
+        val hasVpnConsent = try {
+            VpnService.prepare(context) == null
+        } catch (_: Exception) {
+            false
+        }
+        if (!BootAutoStartHelper.shouldAutoStartVpn(action, state, hasVpnConsent)) {
+            return
+        }
 
         val startIntent = Intent(context, AdSinkDnsVpnService::class.java).apply {
-            action = AdSinkDnsVpnService.ACTION_START
-            putExtra(AdSinkDnsVpnService.EXTRA_DNS_PORT, DnsVpnPacketCodec.DEFAULT_LOCAL_DNS_PORT)
+            this.action = AdSinkDnsVpnService.ACTION_START
+            putExtra(AdSinkDnsVpnService.EXTRA_DNS_PORT, state.dnsPort)
+            putExtra(
+                AdSinkDnsVpnService.EXTRA_NOTIFICATIONS_ENABLED,
+                state.notificationsEnabled,
+            )
         }
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

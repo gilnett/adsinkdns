@@ -905,6 +905,17 @@ class AdSinkDnsEngine {
     return DashboardStateDto.fromJson(res);
   }
 
+  Future<DashboardStateDto> setLaunchAtStartup({required bool enabled}) async {
+    final res = RustLib.instance.callJson(
+      'set_launch_at_startup',
+      <String, Object?>{
+        'engine_id': _engineId,
+        'enabled': enabled,
+      },
+    ) as Map<String, dynamic>;
+    return DashboardStateDto.fromJson(res);
+  }
+
   Future<DashboardStateDto> setAndroidNotificationsEnabled({
     required bool enabled,
   }) async {
