@@ -12,6 +12,7 @@ import android.net.NetworkCapabilities
 import android.net.Uri
 import android.net.VpnService
 import android.os.Build
+import android.provider.Settings
 import com.adsinkdns.app.AdSinkDnsVpnService
 import com.adsinkdns.app.BootAutoStartHelper
 import com.adsinkdns.app.ChannelContract
@@ -218,6 +219,41 @@ class MainActivity : FlutterActivity() {
                     result.success(true)
                 } catch (e: Exception) {
                     result.error("OPEN_URL_FAILED", e.message ?: "Failed to open URL", null)
+                }
+            }
+
+            ChannelContract.METHOD_OPEN_VPN_SETTINGS -> {
+                val vpnIntent = Intent(Settings.ACTION_VPN_SETTINGS).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                try {
+                    startActivity(vpnIntent)
+                    result.success(true)
+                } catch (_: Exception) {
+                    try {
+                        val fallback = Intent(Settings.ACTION_WIRELESS_SETTINGS).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        startActivity(fallback)
+                        result.success(true)
+                    } catch (e: Exception) {
+                        result.error("OPEN_VPN_SETTINGS_FAILED", e.message ?: "Failed to open VPN settings", null)
+                    }
+                }
+            }
+
+            ChannelContract.METHOD_OPEN_BATTERY_SETTINGS -> {
+                val detailsIntent = Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:$packageName"),
+                ).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                try {
+                    startActivity(detailsIntent)
+                    result.success(true)
+                } catch (e: Exception) {
+                    result.error("OPEN_BATTERY_SETTINGS_FAILED", e.message ?: "Failed to open app settings", null)
                 }
             }
 

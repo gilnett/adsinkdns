@@ -1745,6 +1745,7 @@ ipconfig /flushdns | Out-Null
                       value: _launchAtStartup,
                       onChanged: (_) => _toggleLaunchAtStartup(),
                     ),
+                    _buildAndroidKeepAliveCard(),
                   ] else ...<Widget>[
                     _buildSettingToggleCard(
                       toggleKey: const Key('onboarding_tray_toggle'),
@@ -1806,6 +1807,81 @@ ipconfig /flushdns | Out-Null
             ),
           ),
         ),
+      ),
+    );
+  }
+
+  Future<void> _openAndroidVpnSettings() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    try {
+      await _vpnChannel.invokeMethod<bool>('openVpnSettings');
+    } catch (_) {
+      _showStatusBanner('Could not open Android VPN settings.', isError: true);
+    }
+  }
+
+  Future<void> _openAndroidBatterySettings() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    try {
+      await _vpnChannel.invokeMethod<bool>('openBatterySettings');
+    } catch (_) {
+      _showStatusBanner('Could not open Android App settings.', isError: true);
+    }
+  }
+
+  Widget _buildAndroidKeepAliveCard() {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 9),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: _bgCard,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: _borderSubtle),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              const Icon(Icons.verified_user_outlined, size: 17, color: _greenMain),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Keep Protection Alive (Always-on VPN)',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: _textMain,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            'To prevent system cleaners (such as Clear All on HyperOS/MIUI) from stopping the DNS shield, enable Always-on VPN for AdSinkDNS or lock the app in Recents.',
+            style: TextStyle(fontSize: 11.5, color: _textSub, height: 1.35),
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: <Widget>[
+              _buildActionButton(
+                key: const Key('open_vpn_settings_btn'),
+                label: 'Open VPN Settings',
+                primary: true,
+                onTap: _openAndroidVpnSettings,
+              ),
+              _buildActionButton(
+                key: const Key('open_battery_settings_btn'),
+                label: 'App Battery & Autostart',
+                primary: false,
+                onTap: _openAndroidBatterySettings,
+              ),
+            ],
+          ),
+        ],
       ),
     );
   }
@@ -3944,6 +4020,7 @@ ipconfig /flushdns | Out-Null
           value: _launchAtStartup,
           onChanged: (_) => _toggleLaunchAtStartup(),
         ),
+        if (Platform.isAndroid) _buildAndroidKeepAliveCard(),
         _buildDeviceNameCard(),
         _buildRoleSelectorCard(),
         Padding(

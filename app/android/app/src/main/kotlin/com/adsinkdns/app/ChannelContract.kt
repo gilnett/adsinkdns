@@ -16,6 +16,8 @@ object ChannelContract {
     const val METHOD_REQUEST_NOTIFICATION_PERMISSION = "requestNotificationPermission"
     const val METHOD_SET_NOTIFICATIONS_ENABLED = "setNotificationsEnabled"
     const val METHOD_OPEN_EXTERNAL_URL = "openExternalUrl"
+    const val METHOD_OPEN_VPN_SETTINGS = "openVpnSettings"
+    const val METHOD_OPEN_BATTERY_SETTINGS = "openBatterySettings"
     const val METHOD_GET_DATA_DIR = "getDataDir"
     const val ARG_ENABLED = "enabled"
     const val ARG_URL = "url"
