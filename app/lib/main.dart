@@ -154,7 +154,8 @@ class _AdSinkDnsAppState extends State<AdSinkDnsApp>
   bool _isAdminLocked = false;
   bool _onboardingCompleted = true;
   int _onboardingStep = 0;
-  String _onboardingMode = 'new_admin';
+  String _onboardingRole = 'user';
+  String _onboardingAdminSubMode = 'create';
   bool _onboardingRememberUnlock = false;
   bool _extendedSafeSearchEnabled = false;
   bool _showManualSyncCode = false;
@@ -213,8 +214,6 @@ class _AdSinkDnsAppState extends State<AdSinkDnsApp>
   final TextEditingController _adminPasswordController =
       TextEditingController();
   final TextEditingController _adminPasswordConfirmController =
-      TextEditingController();
-  final TextEditingController _managedAdminPubkeyController =
       TextEditingController();
   final TextEditingController _unlockPasswordController =
       TextEditingController();
@@ -876,7 +875,6 @@ ipconfig /flushdns | Out-Null
     _adminEmailController.dispose();
     _adminPasswordController.dispose();
     _adminPasswordConfirmController.dispose();
-    _managedAdminPubkeyController.dispose();
     _unlockPasswordController.dispose();
     _elevEmailController.dispose();
     _elevPasswordController.dispose();
@@ -1890,14 +1888,13 @@ ipconfig /flushdns | Out-Null
   }
 
   Widget _buildOnboardingWizard(bool isDesktop) {
-    final steps = <String>[
-      'Identity & Role',
-      'Admin Security',
-      'OS Experience',
-      'Ready & Support',
-    ];
-    final isAdminMode =
-        _onboardingMode == 'new_admin' || _onboardingMode == 'join_admin_2fa';
+    final isAdminRole = _onboardingRole == 'admin';
+    final stepTitles = isAdminRole
+        ? <String>['Identity & Role', 'Admin Entity', 'OS Experience', 'Ready & Support']
+        : <String>['Identity & Role', 'OS Experience', 'Ready & Support'];
+    final totalSteps = stepTitles.length;
+    final currentTitle = stepTitles[_onboardingStep.clamp(0, totalSteps - 1)];
+
     return Center(
       child: ConstrainedBox(
         constraints: BoxConstraints(maxWidth: isDesktop ? 560 : 440),
@@ -1926,7 +1923,7 @@ ipconfig /flushdns | Out-Null
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      'Step ${_onboardingStep + 1} of 4: ${steps[_onboardingStep]}',
+                      'Step ${_onboardingStep + 1} of $totalSteps: $currentTitle',
                       style: const TextStyle(fontSize: 12.5, color: _greenMain),
                     ),
                     if (_deviceId.isNotEmpty) ...<Widget>[
@@ -1973,56 +1970,42 @@ ipconfig /flushdns | Out-Null
                     ),
                   ),
                   const SizedBox(height: 12),
-                  _buildOnboardingModeOption(
-                    modeKey: const Key('onboarding_mode_new_admin'),
-                    mode: 'new_admin',
-                    title: 'Create New Admin Space',
-                    subtitle: 'Requires unique pseudo, email, and encrypted password',
+                  _buildOnboardingOptionCard(
+                    optionKey: const Key('onboarding_role_user_btn'),
+                    selected: _onboardingRole == 'user',
+                    title: 'User',
+                    subtitle:
+                        'Standard local DNS protection. You can optionally join an organization later in Sync.',
+                    onTap: () => setState(() => _onboardingRole = 'user'),
                   ),
-                  _buildOnboardingModeOption(
-                    modeKey: const Key('onboarding_mode_join_admin_2fa'),
-                    mode: 'join_admin_2fa',
-                    title: 'Join Existing Admin (2FA)',
-                    subtitle: 'Requires email, password, and 2FA approval from a current Admin',
+                  _buildOnboardingOptionCard(
+                    optionKey: const Key('onboarding_role_admin_btn'),
+                    selected: _onboardingRole == 'admin',
+                    title: 'Admin',
+                    subtitle:
+                        'Create or join an Admin entity with encrypted credentials and 2FA.',
+                    onTap: () => setState(() => _onboardingRole = 'admin'),
                   ),
-                  _buildOnboardingModeOption(
-                    modeKey: const Key('onboarding_mode_standalone_user'),
-                    mode: 'standalone_user',
-                    title: 'Standalone User',
-                    subtitle: 'Independent local protection (not linked to any Admin)',
+                ] else if (isAdminRole && _onboardingStep == 1) ...<Widget>[
+                  _buildOnboardingOptionCard(
+                    optionKey: const Key('onboarding_admin_create_entity_btn'),
+                    selected: _onboardingAdminSubMode == 'create',
+                    title: 'Create an Entity',
+                    subtitle:
+                        'Set up a new encrypted Admin space (Email + Password)',
+                    onTap: () =>
+                        setState(() => _onboardingAdminSubMode = 'create'),
                   ),
-                  _buildOnboardingModeOption(
-                    modeKey: const Key('onboarding_mode_managed_user'),
-                    mode: 'managed_user',
-                    title: 'Managed User (Link to Admin)',
-                    subtitle: 'Controlled by an Admin; Admin elevation locked behind 2FA',
+                  _buildOnboardingOptionCard(
+                    optionKey: const Key('onboarding_admin_join_entity_btn'),
+                    selected: _onboardingAdminSubMode == 'join',
+                    title: 'Join an Existing Entity',
+                    subtitle:
+                        'You must be connected to the same Wi-Fi network as a current Admin',
+                    onTap: () =>
+                        setState(() => _onboardingAdminSubMode = 'join'),
                   ),
-                  if (_onboardingMode == 'managed_user') ...<Widget>[
-                    const SizedBox(height: 8),
-                    TextField(
-                      key: const Key('onboarding_managed_pubkey_input'),
-                      controller: _managedAdminPubkeyController,
-                      style: TextStyle(fontSize: 12, color: _textMain),
-                      decoration: InputDecoration(
-                        hintText: 'Admin Public Key (64 hex chars)',
-                        hintStyle: TextStyle(fontSize: 11.5, color: _textSub),
-                        filled: true,
-                        fillColor: _bgInput,
-                      ),
-                    ),
-                  ],
-                ] else if (_onboardingStep == 1) ...<Widget>[
-                  Text(
-                    _onboardingMode == 'new_admin'
-                        ? 'Encrypted Admin Credentials (Argon2id + ChaCha20-Poly1305)'
-                        : 'Verify Existing Admin + Encrypted 2FA',
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                      color: _textMain,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
+                  const SizedBox(height: 10),
                   TextField(
                     key: const Key('onboarding_admin_email_input'),
                     controller: _adminEmailController,
@@ -2048,7 +2031,7 @@ ipconfig /flushdns | Out-Null
                     ),
                   ),
                   const SizedBox(height: 8),
-                  if (_onboardingMode == 'new_admin') ...<Widget>[
+                  if (_onboardingAdminSubMode == 'create') ...<Widget>[
                     TextField(
                       key: const Key('onboarding_admin_confirm_input'),
                       controller: _adminPasswordConfirmController,
@@ -2096,13 +2079,22 @@ ipconfig /flushdns | Out-Null
                       ),
                     ),
                   ],
-                ] else if (_onboardingStep == 2) ...<Widget>[
+                ] else if ((isAdminRole && _onboardingStep == 2) ||
+                    (!isAdminRole && _onboardingStep == 1)) ...<Widget>[
                   Text(
-                    'Recommended setup for this device:',
+                    'Recommended OS setup for this device:',
                     style: TextStyle(fontSize: 13, color: _textMain),
                   ),
                   const SizedBox(height: 10),
                   if (_isAndroid) ...<Widget>[
+                    _buildSettingToggleCard(
+                      toggleKey: const Key('onboarding_startup_toggle'),
+                      title: 'Launch at Startup (Start on Boot)',
+                      subtitle:
+                          'Resume VPN DNS protection automatically after device reboot',
+                      value: _launchAtStartup,
+                      onChanged: (_) => _toggleLaunchAtStartup(),
+                    ),
                     _buildSettingToggleCard(
                       toggleKey: const Key('onboarding_notif_toggle'),
                       title: 'Notifications',
@@ -2111,16 +2103,16 @@ ipconfig /flushdns | Out-Null
                       value: _androidNotificationsEnabled,
                       onChanged: (_) => _toggleAndroidNotifications(),
                     ),
+                    _buildAndroidKeepAliveCard(),
+                  ] else if (_isIOS) ...<Widget>[
                     _buildSettingToggleCard(
                       toggleKey: const Key('onboarding_startup_toggle'),
-                      title: 'Start on Boot',
+                      title: 'Launch at Startup (Auto-Reconnect)',
                       subtitle:
-                          'Resume VPN DNS protection automatically after device reboot',
+                          'Keep DNS protection active automatically on device start',
                       value: _launchAtStartup,
                       onChanged: (_) => _toggleLaunchAtStartup(),
                     ),
-                    _buildAndroidKeepAliveCard(),
-                  ] else if (_isIOS) ...<Widget>[
                     _buildSettingToggleCard(
                       toggleKey: const Key('onboarding_notif_toggle'),
                       title: 'iOS Notifications',
@@ -2135,14 +2127,6 @@ ipconfig /flushdns | Out-Null
                     ),
                   ] else ...<Widget>[
                     _buildSettingToggleCard(
-                      toggleKey: const Key('onboarding_tray_toggle'),
-                      title: 'Open in Background (System Tray)',
-                      subtitle:
-                          'Keep DNS filtering running in tray when closing window',
-                      value: _openInBackground,
-                      onChanged: (_) => _toggleOpenInBackground(),
-                    ),
-                    _buildSettingToggleCard(
                       toggleKey: const Key('onboarding_startup_toggle'),
                       title: 'Launch at Startup',
                       subtitle:
@@ -2150,10 +2134,20 @@ ipconfig /flushdns | Out-Null
                       value: _launchAtStartup,
                       onChanged: (_) => _toggleLaunchAtStartup(),
                     ),
+                    _buildSettingToggleCard(
+                      toggleKey: const Key('onboarding_tray_toggle'),
+                      title: 'Open in Background (System Tray)',
+                      subtitle:
+                          'Keep DNS filtering running in tray when closing window',
+                      value: _openInBackground,
+                      onChanged: (_) => _toggleOpenInBackground(),
+                    ),
                   ],
                 ] else ...<Widget>[
                   Text(
-                    'AdSinkDNS is 100% free, open-source, and zero-telemetry. Role: $_onboardingMode.',
+                    isAdminRole
+                        ? 'AdSinkDNS is ready in Admin mode.'
+                        : 'AdSinkDNS is ready in User mode. You can join an organization anytime from the Sync tab.',
                     style: TextStyle(fontSize: 12.5, color: _textSub, height: 1.4),
                   ),
                   const SizedBox(height: 12),
@@ -2168,37 +2162,36 @@ ipconfig /flushdns | Out-Null
                         key: const Key('onboarding_back_btn'),
                         label: 'Back',
                         primary: false,
-                        onTap: () {
-                          final prev = (_onboardingStep == 2 && !isAdminMode)
-                              ? 0
-                              : _onboardingStep - 1;
-                          setState(() => _onboardingStep = prev);
-                        },
+                        onTap: () => setState(() => _onboardingStep -= 1),
                       )
                     else
                       const SizedBox.shrink(),
                     _buildActionButton(
                       key: const Key('onboarding_next_btn'),
-                      label: _onboardingStep == 3 ? 'Finish Setup' : 'Next',
+                      label: _onboardingStep == totalSteps - 1
+                          ? 'Finish Setup'
+                          : 'Next',
                       primary: true,
                       onTap: () async {
                         if (_onboardingStep == 0) {
                           final pseudo = _deviceNameController.text.trim();
                           if (pseudo.isEmpty) {
-                            _showStatusBanner('Enter a unique pseudo first.', isError: true);
+                            _showStatusBanner('Enter a unique pseudo first.',
+                                isError: true);
                             return;
                           }
                           await _saveDeviceName(pseudo);
                           if (!mounted) return;
-                          setState(() => _onboardingStep = isAdminMode ? 1 : 2);
+                          setState(() => _onboardingStep = 1);
                           return;
                         }
-                        if (_onboardingStep == 1) {
+                        if (isAdminRole && _onboardingStep == 1) {
                           final eng = widget.engine;
-                          if (_onboardingMode == 'new_admin') {
+                          if (_onboardingAdminSubMode == 'create') {
                             if (_adminPasswordController.text !=
                                 _adminPasswordConfirmController.text) {
-                              _showStatusBanner('Passwords do not match.', isError: true);
+                              _showStatusBanner('Passwords do not match.',
+                                  isError: true);
                               return;
                             }
                             if (eng != null) {
@@ -2213,7 +2206,8 @@ ipconfig /flushdns | Out-Null
                                 setState(() => _applyDashboardDto(dash));
                               } catch (e) {
                                 if (mounted) {
-                                  _showStatusBanner('Admin setup error: $e', isError: true);
+                                  _showStatusBanner('Admin setup error: $e',
+                                      isError: true);
                                 }
                                 return;
                               }
@@ -2223,20 +2217,12 @@ ipconfig /flushdns | Out-Null
                           setState(() => _onboardingStep = 2);
                           return;
                         }
-                        if (_onboardingStep == 2) {
-                          setState(() => _onboardingStep = 3);
+                        if (_onboardingStep < totalSteps - 1) {
+                          setState(() => _onboardingStep += 1);
                           return;
                         }
-                        if (_onboardingMode == 'standalone_user') {
+                        if (!isAdminRole) {
                           await _setDeviceRole('user');
-                        } else if (_onboardingMode == 'managed_user' &&
-                            widget.engine != null) {
-                          try {
-                            await widget.engine!.joinAsManagedUser(
-                              adminPubkeyHex:
-                                  _managedAdminPubkeyController.text.trim(),
-                            );
-                          } catch (_) {}
                         }
                         await _completeOnboarding();
                       },
@@ -2251,16 +2237,16 @@ ipconfig /flushdns | Out-Null
     );
   }
 
-  Widget _buildOnboardingModeOption({
-    required Key modeKey,
-    required String mode,
+  Widget _buildOnboardingOptionCard({
+    required Key optionKey,
+    required bool selected,
     required String title,
     required String subtitle,
+    required VoidCallback onTap,
   }) {
-    final selected = _onboardingMode == mode;
     return GestureDetector(
-      key: modeKey,
-      onTap: () => setState(() => _onboardingMode = mode),
+      key: optionKey,
+      onTap: onTap,
       child: Container(
         margin: const EdgeInsets.only(bottom: 7),
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),

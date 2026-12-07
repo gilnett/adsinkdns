@@ -841,7 +841,7 @@ pub async fn init_engine_inner(
     if dns_port > 0 {
         spawn_background_filter_hydration(&inner);
     }
-    if v02_cfg.lan_sync_enabled {
+    if v02_cfg.lan_sync_enabled && v02_cfg.onboarding_completed {
         let _ = start_lan_sync_services(&inner, 15354);
     }
 
@@ -3505,12 +3505,14 @@ pub fn start_lan_sync_services(inner: &Arc<EngineInner>, tcp_port: u16) -> Resul
             Err(_) => return,
         };
         if let Some(eng) = eng_weak.upgrade() {
-            let disc_cfg = DiscoveryConfig::lan(dev_id, device_name, actual_port, &identity);
-            tokio::spawn(async move {
-                if let Ok(disc) = LanDiscoveryService::bind(disc_cfg).await {
-                    *eng.lan_discovery.lock().unwrap_or_else(|p| p.into_inner()) = Some(disc);
-                }
-            });
+            if eng.onboarding_completed.load(Ordering::Relaxed) {
+                let disc_cfg = DiscoveryConfig::lan(dev_id, device_name, actual_port, &identity);
+                tokio::spawn(async move {
+                    if let Ok(disc) = LanDiscoveryService::bind(disc_cfg).await {
+                        *eng.lan_discovery.lock().unwrap_or_else(|p| p.into_inner()) = Some(disc);
+                    }
+                });
+            }
         }
 
         loop {
@@ -3648,6 +3650,10 @@ pub fn list_lan_peers_inner(inner: &Arc<EngineInner>) -> Result<Vec<LanPeerDto>,
         // Privacy & isolation: User devices do not see other devices managed by the Admin.
         return Ok(Vec::new());
     }
+    let onboarding_completed = inner.onboarding_completed.load(Ordering::Relaxed);
+    if !onboarding_completed {
+        return Ok(Vec::new());
+    }
     let _ = start_lan_sync_services(inner, 15354);
     let peers = {
         let guard = inner
@@ -3659,19 +3665,15 @@ pub fn list_lan_peers_inner(inner: &Arc<EngineInner>) -> Result<Vec<LanPeerDto>,
             None => Vec::new(),
         }
     };
+    let trusted_peers = inner.store.load_trusted_peers().unwrap_or_default();
     let now = now_unix_secs();
-    let mut out: Vec<LanPeerDto> = peers
-        .into_iter()
-        .filter(|p| p.dev_id != inner.dev_id)
-        .map(|p| LanPeerDto {
-            dev_id: p.dev_id,
-            dev_name: p.dev_name,
-            role: "user".to_string(),
-            ip: p.ip.to_string(),
-            port: p.port,
-            last_seen_secs_ago: now.saturating_sub(p.last_seen_unix),
-        })
-        .collect();
+    let mut out = filter_trusted_lan_peers(
+        peers,
+        &trusted_peers,
+        &inner.dev_id,
+        onboarding_completed,
+        now,
+    );
     out.sort_by_key(|p| p.last_seen_secs_ago);
     Ok(out)
 }
@@ -4126,6 +4128,10 @@ pub fn set_onboarding_completed_inner(
         .onboarding_completed
         .store(completed, Ordering::Relaxed);
     inner.persist_dns_rules()?;
+    if completed && inner.lan_sync_enabled.load(Ordering::Relaxed) {
+        stop_lan_sync_services(inner);
+        let _ = start_lan_sync_services(inner, 15354);
+    }
     get_dashboard_state_inner(inner)
 }
 
@@ -4154,14 +4160,17 @@ pub fn set_device_name_inner(
 
 pub(crate) fn filter_trusted_lan_peers(
     peers: Vec<adsinkdns_core::net::DiscoveredPeer>,
-    _trusted_peers: &[TrustedPeer],
+    trusted_peers: &[TrustedPeer],
     own_dev_id: &str,
-    _onboarding_completed: bool,
+    onboarding_completed: bool,
     now: u64,
 ) -> Vec<LanPeerDto> {
+    if !onboarding_completed {
+        return Vec::new();
+    }
     peers
         .into_iter()
-        .filter(|p| p.dev_id != own_dev_id)
+        .filter(|p| p.dev_id != own_dev_id && trusted_peers.iter().any(|tp| tp.dev_id == p.dev_id))
         .map(|p| LanPeerDto {
             dev_id: p.dev_id,
             dev_name: p.dev_name,
