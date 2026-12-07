@@ -256,4 +256,46 @@ class VpnDnsFallbackTest {
             DnsForwarder.onPrimaryCooldownChanged = null
         }
     }
+
+    @Test
+    fun isolated_weak_wifi_udp_timeout_does_not_mark_primary_down_or_alert() {
+        val silentPrimary = DatagramSocket(0, InetAddress.getByName("127.0.0.1"))
+        val silentPort = silentPrimary.localPort
+
+        val fallbackSocket = DatagramSocket(0, InetAddress.getByName("127.0.0.1"))
+        val fallbackPort = fallbackSocket.localPort
+        val ready = CountDownLatch(1)
+        val worker = thread(start = true) {
+            ready.countDown()
+            val buf = ByteArray(512)
+            val pkt = DatagramPacket(buf, buf.size)
+            fallbackSocket.receive(pkt)
+            val reply = DatagramPacket(sampleDnsResponse, sampleDnsResponse.size, pkt.address, pkt.port)
+            fallbackSocket.send(reply)
+            fallbackSocket.close()
+        }
+        assertTrue(ready.await(2, TimeUnit.SECONDS))
+
+        val transitions = mutableListOf<Boolean>()
+        DnsForwarder.onPrimaryCooldownChanged = { transitions.add(it) }
+        try {
+            val resp = DnsForwarder.forwardUdpWithFallback(
+                dnsPayload = sampleDnsQuery,
+                primaryHost = "127.0.0.1",
+                primaryPort = silentPort,
+                primaryTimeoutMs = 120,
+                fallbackHost = "127.0.0.1",
+                fallbackPort = fallbackPort,
+                fallbackTimeoutMs = 1000,
+            )
+            silentPrimary.close()
+            worker.join(2000)
+
+            assertNotNull(resp)
+            assertEquals(false, DnsForwarder.isPrimaryInCooldown())
+            assertTrue("Isolated weak-WiFi timeout must not emit cooldown alert", transitions.isEmpty())
+        } finally {
+            DnsForwarder.onPrimaryCooldownChanged = null
+        }
+    }
 }
