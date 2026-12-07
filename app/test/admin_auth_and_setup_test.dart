@@ -57,4 +57,14 @@ void main() {
     final mainDart = File('lib/main.dart').readAsStringSync();
     expect(mainDart.contains('onboarding_skip_btn'), isFalse);
   });
+
+  test('Onboarding Step 1 offers only Admin or User without Managed User cards', () {
+    final mainDart = File('lib/main.dart').readAsStringSync();
+    expect(mainDart.contains('onboarding_mode_standalone_user'), isFalse);
+    expect(mainDart.contains('onboarding_mode_managed_user'), isFalse);
+    expect(mainDart.contains('onboarding_role_admin_btn'), isTrue);
+    expect(mainDart.contains('onboarding_role_user_btn'), isTrue);
+    expect(mainDart.contains('onboarding_admin_create_entity_btn'), isTrue);
+    expect(mainDart.contains('onboarding_admin_join_entity_btn'), isTrue);
+  });
 }

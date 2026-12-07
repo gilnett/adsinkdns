@@ -4151,3 +4151,67 @@ pub fn set_device_name_inner(
     }
     get_dashboard_state_inner(inner)
 }
+
+pub(crate) fn filter_trusted_lan_peers(
+    peers: Vec<adsinkdns_core::net::DiscoveredPeer>,
+    _trusted_peers: &[TrustedPeer],
+    own_dev_id: &str,
+    _onboarding_completed: bool,
+    now: u64,
+) -> Vec<LanPeerDto> {
+    peers
+        .into_iter()
+        .filter(|p| p.dev_id != own_dev_id)
+        .map(|p| LanPeerDto {
+            dev_id: p.dev_id,
+            dev_name: p.dev_name,
+            role: "user".to_string(),
+            ip: p.ip.to_string(),
+            port: p.port,
+            last_seen_secs_ago: now.saturating_sub(p.last_seen_unix),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod lan_gating_tests {
+    use super::*;
+    use adsinkdns_core::net::DiscoveredPeer;
+
+    fn sample_peer(id: &str, name: &str) -> DiscoveredPeer {
+        DiscoveredPeer {
+            dev_id: id.to_string(),
+            dev_name: name.to_string(),
+            ip: IpAddr::V4(Ipv4Addr::new(192, 168, 1, 42)),
+            port: 15354,
+            pk_hex: "aa".repeat(32),
+            last_seen_unix: 1000,
+        }
+    }
+
+    #[test]
+    fn test_lan_discovery_requires_onboarding_and_trusted_peer_pairing() {
+        let peers = vec![
+            sample_peer("unpaired-phone", "Phone"),
+            sample_peer("paired-phone", "Paired-Phone"),
+        ];
+        let trusted = vec![TrustedPeer {
+            dev_id: "paired-phone".to_string(),
+            dev_name: "Paired-Phone".to_string(),
+            last_ip: "192.168.1.42".to_string(),
+            last_port: 15354,
+            pk_hex: "aa".repeat(32),
+            paired_at_unix: 900,
+        }];
+
+        // Before onboarding is finished, ZERO peers may be surfaced
+        let pre_onboarding =
+            filter_trusted_lan_peers(peers.clone(), &trusted, "own-pc", false, 1005);
+        assert!(pre_onboarding.is_empty());
+
+        // After onboarding, ONLY peers paired via QR/URL in trusted_peers may appear
+        let post_onboarding = filter_trusted_lan_peers(peers, &trusted, "own-pc", true, 1005);
+        assert_eq!(post_onboarding.len(), 1);
+        assert_eq!(post_onboarding[0].dev_id, "paired-phone");
+    }
+}
