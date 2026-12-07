@@ -25,15 +25,6 @@ impl SafeSearchEngine {
             return Some(("safe.duckduckgo.com", Ipv4Addr::new(52, 142, 124, 215)));
         }
 
-        // YouTube Restricted Mode VIP
-        if domain_lower == "youtube.com"
-            || domain_lower == "www.youtube.com"
-            || domain_lower == "m.youtube.com"
-            || domain_lower == "youtubei.googleapis.com"
-        {
-            return Some(("restrict.youtube.com", Ipv4Addr::new(216, 239, 38, 119)));
-        }
-
         None
     }
 }
@@ -70,7 +61,6 @@ mod tests {
         assert!(SafeSearchEngine::rewrite_domain("www.google.com.au").is_some());
         assert!(SafeSearchEngine::rewrite_domain("www.bing.com").is_some());
         assert!(SafeSearchEngine::rewrite_domain("duckduckgo.com").is_some());
-        assert!(SafeSearchEngine::rewrite_domain("m.youtube.com").is_some());
         assert!(SafeSearchEngine::rewrite_domain("github.com").is_none());
         assert_eq!(
             SafeSearchEngine::rewrite_domain("google.evil-phish.com"),
