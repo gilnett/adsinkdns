@@ -1,13 +1,30 @@
-use crate::crypto::IdentityKeyPair;
+use argon2::{Algorithm, Argon2, Params, Version};
+use chacha20poly1305::aead::{Aead, KeyInit, Payload};
+use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
+use rand::rngs::OsRng;
+use rand::RngCore;
+use serde::{Deserialize, Serialize};
+use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret};
+use zeroize::Zeroize;
+
+use crate::crypto::{constant_time_eq, encode_hex, IdentityKeyPair};
 use crate::error::{Error, Result};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+const ADMIN_VAULT_AAD_PREFIX: &[u8] = b"adsinkdns-admin-vault-v1:";
+const ADMIN_SESSION_AAD_PREFIX: &[u8] = b"adsinkdns-admin-session-v1:";
+const ADMIN_2FA_AAD_PREFIX: &[u8] = b"adsinkdns-admin-2fa-v1:";
+const DEVICE_ID_DOMAIN: &[u8] = b"adsinkdns-device-id-v1";
+const ADMIN_2FA_TTL_SECS: u64 = 180;
+const MAX_UNLOCK_FAILURES: u32 = 3;
+const MIN_ADMIN_PASSWORD_LEN: usize = 8;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AdminRoleLinkMode {
     Standalone,
     Managed,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdminVault {
     pub pseudo: String,
     pub email: String,
@@ -18,7 +35,7 @@ pub struct AdminVault {
     pub created_at_unix: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EncryptedAdminVault {
     pub salt: [u8; 16],
     pub nonce: [u8; 12],
@@ -37,14 +54,14 @@ impl EncryptedAdminVault {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdminSessionToken {
     pub device_id: String,
     pub nonce: [u8; 12],
     pub ciphertext: Vec<u8>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdminElevationRequest {
     pub requester_device_id: String,
     pub requester_pubkey: [u8; 32],
@@ -52,10 +69,10 @@ pub struct AdminElevationRequest {
     pub email: String,
     pub password_commitment: [u8; 32],
     pub nonce: [u8; 16],
-    pub signature: [u8; 64],
+    pub signature: Vec<u8>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdminElevationApproval2FA {
     pub approver_device_id: String,
     pub approver_pubkey: [u8; 32],
@@ -65,7 +82,16 @@ pub struct AdminElevationApproval2FA {
     pub nonce: [u8; 16],
     pub ephemeral_nonce: [u8; 12],
     pub encrypted_bundle: Vec<u8>,
-    pub signature: [u8; 64],
+    pub signature: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ApprovalBundlePlaintext {
+    admin_root_secret: [u8; 32],
+    admin_group_pubkeys: Vec<String>,
+    email_hash: [u8; 32],
+    password_commitment: [u8; 32],
+    code_2fa: String,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -109,109 +135,642 @@ impl AdminAuthManager {
 
     pub fn setup_admin(
         &mut self,
-        _pseudo: &str,
-        _email: &str,
-        _password: &str,
-        _identity: &IdentityKeyPair,
-        _remember_unlock: bool,
-        _now_unix: u64,
+        pseudo: &str,
+        email: &str,
+        password: &str,
+        identity: &IdentityKeyPair,
+        remember_unlock: bool,
+        now_unix: u64,
     ) -> Result<EncryptedAdminVault> {
-        Err(Error::Crypto("admin_auth not implemented".to_string()))
+        if self.link_mode == AdminRoleLinkMode::Managed && !self.is_admin {
+            return Err(Error::Crypto(
+                "Managed user cannot create a standalone Admin without 2FA approval".to_string(),
+            ));
+        }
+
+        let clean_pseudo = pseudo.trim();
+        if clean_pseudo.is_empty() || clean_pseudo.len() > 64 {
+            return Err(Error::MalformedPayload(
+                "Admin pseudo must be between 1 and 64 characters".to_string(),
+            ));
+        }
+        let clean_email = normalize_and_validate_email(email)?;
+        validate_admin_password(password)?;
+
+        let mut root_secret = [0u8; 32];
+        OsRng.fill_bytes(&mut root_secret);
+        let pubkey_bytes = identity.public_key_bytes();
+        let device_id = derive_strict_device_id(&pubkey_bytes);
+        let pubkey_hex = identity.public_key_hex();
+
+        let vault = AdminVault {
+            pseudo: clean_pseudo.to_string(),
+            email: clean_email,
+            admin_root_secret: root_secret,
+            admin_pubkey_hex: pubkey_hex.clone(),
+            device_id: device_id.clone(),
+            remember_unlock,
+            created_at_unix: now_unix,
+        };
+        root_secret.zeroize();
+
+        let encrypted = encrypt_admin_vault(&vault, password)?;
+        self.is_admin = true;
+        self.is_locked = false;
+        self.failed_attempts = 0;
+        if !self.admin_group_pubkeys.contains(&pubkey_hex) {
+            self.admin_group_pubkeys.push(pubkey_hex);
+        }
+        if !self.registered_device_ids.contains(&device_id) {
+            self.registered_device_ids.push(device_id);
+        }
+        Ok(encrypted)
     }
 
     pub fn join_as_managed_user(
         &mut self,
-        _admin_pubkey_hex: &str,
-        _own_device_id: &str,
+        admin_pubkey_hex: &str,
+        own_device_id: &str,
     ) -> Result<()> {
-        Err(Error::Crypto("admin_auth not implemented".to_string()))
+        let trimmed_pk = admin_pubkey_hex.trim().to_ascii_lowercase();
+        if trimmed_pk.len() != 64 || !trimmed_pk.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(Error::MalformedPayload(
+                "Invalid admin public key hex".to_string(),
+            ));
+        }
+        if own_device_id.trim().is_empty() {
+            return Err(Error::MalformedPayload(
+                "Device ID cannot be empty".to_string(),
+            ));
+        }
+        self.link_mode = AdminRoleLinkMode::Managed;
+        self.is_admin = false;
+        self.is_locked = false;
+        if !self.admin_group_pubkeys.contains(&trimmed_pk) {
+            self.admin_group_pubkeys.push(trimmed_pk);
+        }
+        if !self.registered_device_ids.contains(&own_device_id.to_string()) {
+            self.registered_device_ids.push(own_device_id.to_string());
+        }
+        Ok(())
     }
 
-    pub fn set_device_role_direct(&mut self, _role: &str) -> Result<()> {
-        Err(Error::Crypto("admin_auth not implemented".to_string()))
+    pub fn set_device_role_direct(&mut self, role: &str) -> Result<()> {
+        let normalized = role.trim().to_ascii_lowercase();
+        if normalized == "user" {
+            self.is_admin = false;
+            self.is_locked = false;
+            return Ok(());
+        }
+        Err(Error::Crypto(
+            "Direct elevation to Admin is forbidden; use Admin setup or encrypted 2FA".to_string(),
+        ))
     }
 
     pub fn unlock_with_password(
         &mut self,
-        _vault: &EncryptedAdminVault,
-        _password: &str,
-        _own_device_id: &str,
+        vault: &EncryptedAdminVault,
+        password: &str,
+        own_device_id: &str,
     ) -> Result<AdminVault> {
-        Err(Error::Crypto("admin_auth not implemented".to_string()))
+        if self.failed_attempts >= MAX_UNLOCK_FAILURES {
+            return Err(Error::Crypto(
+                "Admin unlock temporarily locked after repeated failures".to_string(),
+            ));
+        }
+        match decrypt_admin_vault(vault, password, own_device_id) {
+            Ok(decrypted) => {
+                self.failed_attempts = 0;
+                self.is_locked = false;
+                Ok(decrypted)
+            }
+            Err(err) => {
+                self.failed_attempts = self.failed_attempts.saturating_add(1);
+                Err(err)
+            }
+        }
     }
 
     pub fn seal_session_token(
         &self,
-        _vault: &AdminVault,
-        _identity: &IdentityKeyPair,
+        vault: &AdminVault,
+        identity: &IdentityKeyPair,
     ) -> Result<AdminSessionToken> {
-        Err(Error::Crypto("admin_auth not implemented".to_string()))
+        if !vault.remember_unlock {
+            return Err(Error::Crypto(
+                "Session token cannot be sealed when remember_unlock is disabled".to_string(),
+            ));
+        }
+        let own_device_id = derive_strict_device_id(&identity.public_key_bytes());
+        if own_device_id != vault.device_id {
+            return Err(Error::Crypto("Device ID mismatch for session sealing".to_string()));
+        }
+
+        let mut sealing_key = derive_session_sealing_key(identity, &own_device_id);
+        let cipher = ChaCha20Poly1305::new(Key::from_slice(&sealing_key));
+        sealing_key.zeroize();
+
+        let mut nonce = [0u8; 12];
+        OsRng.fill_bytes(&mut nonce);
+
+        let aad = build_aad(ADMIN_SESSION_AAD_PREFIX, &own_device_id);
+        let plaintext = vault.admin_pubkey_hex.as_bytes();
+        let ciphertext = cipher
+            .encrypt(
+                Nonce::from_slice(&nonce),
+                Payload {
+                    msg: plaintext,
+                    aad: &aad,
+                },
+            )
+            .map_err(|e| Error::Crypto(format!("Session seal failed: {e}")))?;
+
+        Ok(AdminSessionToken {
+            device_id: own_device_id,
+            nonce,
+            ciphertext,
+        })
     }
 
     pub fn unseal_session_token(
         &mut self,
-        _token: &AdminSessionToken,
-        _identity: &IdentityKeyPair,
-        _expected_device_id: &str,
+        token: &AdminSessionToken,
+        identity: &IdentityKeyPair,
+        expected_device_id: &str,
     ) -> Result<String> {
-        Err(Error::Crypto("admin_auth not implemented".to_string()))
+        let own_device_id = derive_strict_device_id(&identity.public_key_bytes());
+        if own_device_id != expected_device_id || token.device_id != expected_device_id {
+            return Err(Error::Crypto(
+                "Session token does not belong to this device ID".to_string(),
+            ));
+        }
+
+        let mut sealing_key = derive_session_sealing_key(identity, expected_device_id);
+        let cipher = ChaCha20Poly1305::new(Key::from_slice(&sealing_key));
+        sealing_key.zeroize();
+
+        let aad = build_aad(ADMIN_SESSION_AAD_PREFIX, expected_device_id);
+        let plaintext = cipher
+            .decrypt(
+                Nonce::from_slice(&token.nonce),
+                Payload {
+                    msg: &token.ciphertext,
+                    aad: &aad,
+                },
+            )
+            .map_err(|_| Error::Crypto("Session token decryption failed".to_string()))?;
+
+        let pubkey_hex = String::from_utf8(plaintext)
+            .map_err(|_| Error::Crypto("Invalid session token payload".to_string()))?;
+        self.is_locked = false;
+        self.failed_attempts = 0;
+        Ok(pubkey_hex)
     }
 
     pub fn register_device_id(
         &mut self,
-        _device_id: &str,
-        _pubkey: &[u8; 32],
+        device_id: &str,
+        pubkey: &[u8; 32],
     ) -> Result<()> {
-        Err(Error::Crypto("admin_auth not implemented".to_string()))
+        if !verify_device_id_matches_pubkey(device_id, pubkey) {
+            return Err(Error::Crypto(
+                "Device ID does not match Ed25519 public key".to_string(),
+            ));
+        }
+        if self.registered_device_ids.iter().any(|id| id == device_id) {
+            return Err(Error::Crypto(
+                "Duplicate device ID registration rejected".to_string(),
+            ));
+        }
+        self.registered_device_ids.push(device_id.to_string());
+        Ok(())
     }
 
     pub fn create_elevation_request(
         &self,
-        _identity: &IdentityKeyPair,
-        _email: &str,
-        _password: &str,
+        identity: &IdentityKeyPair,
+        email: &str,
+        password: &str,
     ) -> Result<(AdminElevationRequest, [u8; 32])> {
-        Err(Error::Crypto("admin_auth not implemented".to_string()))
+        let clean_email = normalize_and_validate_email(email)?;
+        validate_admin_password(password)?;
+
+        let requester_pubkey = identity.public_key_bytes();
+        let requester_device_id = derive_strict_device_id(&requester_pubkey);
+
+        let mut eph_sk_bytes = [0u8; 32];
+        OsRng.fill_bytes(&mut eph_sk_bytes);
+        let eph_secret = StaticSecret::from(eph_sk_bytes);
+        let eph_public = X25519PublicKey::from(&eph_secret);
+        let requester_ephemeral_pk = eph_public.to_bytes();
+
+        let mut nonce = [0u8; 16];
+        OsRng.fill_bytes(&mut nonce);
+
+        let password_commitment = compute_password_commitment(&clean_email, password);
+        let mut req = AdminElevationRequest {
+            requester_device_id,
+            requester_pubkey,
+            requester_ephemeral_pk,
+            email: clean_email,
+            password_commitment,
+            nonce,
+            signature: Vec::new(),
+        };
+        let msg = elevation_request_signing_bytes(&req);
+        req.signature = identity.sign(&msg).to_vec();
+        Ok((req, eph_sk_bytes))
     }
 
     pub fn approve_elevation_2fa(
         &self,
-        _approver_identity: &IdentityKeyPair,
-        _request: &AdminElevationRequest,
-        _vault: &AdminVault,
-        _now_unix: u64,
+        approver_identity: &IdentityKeyPair,
+        request: &AdminElevationRequest,
+        vault: &AdminVault,
+        now_unix: u64,
     ) -> Result<(AdminElevationApproval2FA, String)> {
-        Err(Error::Crypto("admin_auth not implemented".to_string()))
+        if !self.is_admin || self.is_locked {
+            return Err(Error::Crypto(
+                "Only an unlocked Admin can approve a 2FA elevation request".to_string(),
+            ));
+        }
+        if !verify_device_id_matches_pubkey(&request.requester_device_id, &request.requester_pubkey) {
+            return Err(Error::Crypto(
+                "Requester device ID does not match Ed25519 public key".to_string(),
+            ));
+        }
+        let req_sig: [u8; 64] = request
+            .signature
+            .as_slice()
+            .try_into()
+            .map_err(|_| Error::Crypto("Malformed request signature".to_string()))?;
+        let req_msg = elevation_request_signing_bytes(request);
+        IdentityKeyPair::verify(&request.requester_pubkey, &req_msg, &req_sig)?;
+
+        let clean_email = normalize_and_validate_email(&request.email)?;
+        if !constant_time_eq(clean_email.as_bytes(), vault.email.as_bytes()) {
+            return Err(Error::Crypto("Admin email mismatch in 2FA request".to_string()));
+        }
+
+        let mut rand_bytes = [0u8; 4];
+        OsRng.fill_bytes(&mut rand_bytes);
+        let code_num = u32::from_le_bytes(rand_bytes) % 1_000_000;
+        let code_2fa = format!("{code_num:06}");
+
+        let mut eph_sk_bytes = [0u8; 32];
+        OsRng.fill_bytes(&mut eph_sk_bytes);
+        let approver_eph_secret = StaticSecret::from(eph_sk_bytes);
+        let approver_eph_pk = X25519PublicKey::from(&approver_eph_secret);
+        eph_sk_bytes.zeroize();
+
+        let req_eph_pk = X25519PublicKey::from(request.requester_ephemeral_pk);
+        let shared = approver_eph_secret.diffie_hellman(&req_eph_pk);
+        let mut sym_key = derive_2fa_transport_key(
+            shared.as_bytes(),
+            &request.requester_ephemeral_pk,
+            approver_eph_pk.as_bytes(),
+            &request.nonce,
+        );
+
+        let mut ephemeral_nonce = [0u8; 12];
+        OsRng.fill_bytes(&mut ephemeral_nonce);
+        let bundle = ApprovalBundlePlaintext {
+            admin_root_secret: vault.admin_root_secret,
+            admin_group_pubkeys: self.admin_group_pubkeys.clone(),
+            email_hash: *blake3::hash(vault.email.as_bytes()).as_bytes(),
+            password_commitment: request.password_commitment,
+            code_2fa: code_2fa.clone(),
+        };
+        let bundle_json = serde_json::to_vec(&bundle)
+            .map_err(|e| Error::Crypto(format!("Serialize 2FA bundle failed: {e}")))?;
+
+        let cipher = ChaCha20Poly1305::new(Key::from_slice(&sym_key));
+        sym_key.zeroize();
+        let aad = build_aad(ADMIN_2FA_AAD_PREFIX, &request.requester_device_id);
+        let ciphertext = cipher
+            .encrypt(
+                Nonce::from_slice(&ephemeral_nonce),
+                Payload {
+                    msg: &bundle_json,
+                    aad: &aad,
+                },
+            )
+            .map_err(|e| Error::Crypto(format!("2FA bundle encryption failed: {e}")))?;
+
+        // Prepend the approver's 32-byte ephemeral X25519 public key to encrypted_bundle
+        let mut encrypted_bundle = Vec::with_capacity(32 + ciphertext.len());
+        encrypted_bundle.extend_from_slice(approver_eph_pk.as_bytes());
+        encrypted_bundle.extend_from_slice(&ciphertext);
+
+        let approver_pubkey = approver_identity.public_key_bytes();
+        let approver_device_id = derive_strict_device_id(&approver_pubkey);
+        let mut approval = AdminElevationApproval2FA {
+            approver_device_id,
+            approver_pubkey,
+            target_device_id: request.requester_device_id.clone(),
+            code_2fa: String::new(), // Never send plaintext 2FA code inside the signed envelope!
+            expires_at_unix: now_unix.saturating_add(ADMIN_2FA_TTL_SECS),
+            nonce: request.nonce,
+            ephemeral_nonce,
+            encrypted_bundle,
+            signature: Vec::new(),
+        };
+        let app_msg = elevation_approval_signing_bytes(&approval);
+        approval.signature = approver_identity.sign(&app_msg).to_vec();
+        Ok((approval, code_2fa))
     }
 
     pub fn complete_elevation_2fa(
         &mut self,
-        _approval: &AdminElevationApproval2FA,
-        _params: ElevationCompletionParams<'_>,
-        _now_unix: u64,
+        approval: &AdminElevationApproval2FA,
+        params: ElevationCompletionParams<'_>,
+        now_unix: u64,
     ) -> Result<EncryptedAdminVault> {
-        Err(Error::Crypto("admin_auth not implemented".to_string()))
+        if now_unix > approval.expires_at_unix {
+            return Err(Error::TokenExpired("2FA approval expired".to_string()));
+        }
+        if self.consumed_2fa_nonces.contains(&approval.nonce) {
+            return Err(Error::Crypto("2FA approval nonce already consumed".to_string()));
+        }
+
+        let own_pubkey = params.requester_identity.public_key_bytes();
+        let own_device_id = derive_strict_device_id(&own_pubkey);
+        if own_device_id != approval.target_device_id {
+            return Err(Error::Crypto(
+                "2FA approval target device ID mismatch".to_string(),
+            ));
+        }
+        if !verify_device_id_matches_pubkey(&approval.approver_device_id, &approval.approver_pubkey) {
+            return Err(Error::Crypto(
+                "Approver device ID does not match Ed25519 public key".to_string(),
+            ));
+        }
+
+        let approver_pk_hex = encode_hex(&approval.approver_pubkey);
+        if !self.admin_group_pubkeys.is_empty()
+            && !self.admin_group_pubkeys.contains(&approver_pk_hex)
+        {
+            return Err(Error::Crypto(
+                "Approver is not an authorized Admin of this group".to_string(),
+            ));
+        }
+
+        let app_sig: [u8; 64] = approval
+            .signature
+            .as_slice()
+            .try_into()
+            .map_err(|_| Error::Crypto("Malformed approval signature".to_string()))?;
+        let app_msg = elevation_approval_signing_bytes(approval);
+        IdentityKeyPair::verify(&approval.approver_pubkey, &app_msg, &app_sig)?;
+
+        if approval.encrypted_bundle.len() <= 32 {
+            return Err(Error::MalformedPayload("Truncated 2FA bundle".to_string()));
+        }
+        let mut approver_eph_pk_bytes = [0u8; 32];
+        approver_eph_pk_bytes.copy_from_slice(&approval.encrypted_bundle[..32]);
+        let ciphertext = &approval.encrypted_bundle[32..];
+
+        let req_eph_secret = StaticSecret::from(*params.requester_ephemeral_sk);
+        let req_eph_pk = X25519PublicKey::from(&req_eph_secret);
+        let approver_eph_pk = X25519PublicKey::from(approver_eph_pk_bytes);
+        let shared = req_eph_secret.diffie_hellman(&approver_eph_pk);
+        let mut sym_key = derive_2fa_transport_key(
+            shared.as_bytes(),
+            req_eph_pk.as_bytes(),
+            &approver_eph_pk_bytes,
+            &approval.nonce,
+        );
+
+        let cipher = ChaCha20Poly1305::new(Key::from_slice(&sym_key));
+        sym_key.zeroize();
+        let aad = build_aad(ADMIN_2FA_AAD_PREFIX, &own_device_id);
+        let plaintext = cipher
+            .decrypt(
+                Nonce::from_slice(&approval.ephemeral_nonce),
+                Payload {
+                    msg: ciphertext,
+                    aad: &aad,
+                },
+            )
+            .map_err(|_| Error::Crypto("2FA bundle decryption failed".to_string()))?;
+
+        let bundle: ApprovalBundlePlaintext = serde_json::from_slice(&plaintext)
+            .map_err(|e| Error::Crypto(format!("Malformed 2FA bundle JSON: {e}")))?;
+
+        let clean_email = normalize_and_validate_email(params.email)?;
+        let email_hash = *blake3::hash(clean_email.as_bytes()).as_bytes();
+        if !constant_time_eq(&email_hash, &bundle.email_hash) {
+            return Err(Error::Crypto("Email mismatch in 2FA completion".to_string()));
+        }
+        let pw_commit = compute_password_commitment(&clean_email, params.password);
+        if !constant_time_eq(&pw_commit, &bundle.password_commitment) {
+            return Err(Error::Crypto("Password mismatch in 2FA completion".to_string()));
+        }
+        if !constant_time_eq(params.code_2fa.trim().as_bytes(), bundle.code_2fa.as_bytes()) {
+            return Err(Error::Crypto("Invalid 2FA verification code".to_string()));
+        }
+
+        self.consumed_2fa_nonces.push(approval.nonce);
+        self.is_admin = true;
+        self.is_locked = false;
+        self.failed_attempts = 0;
+
+        let own_pk_hex = params.requester_identity.public_key_hex();
+        self.admin_group_pubkeys = bundle.admin_group_pubkeys;
+        if !self.admin_group_pubkeys.contains(&own_pk_hex) {
+            self.admin_group_pubkeys.push(own_pk_hex.clone());
+        }
+
+        let vault = AdminVault {
+            pseudo: format!("admin-{}", &own_device_id[..8.min(own_device_id.len())]),
+            email: clean_email,
+            admin_root_secret: bundle.admin_root_secret,
+            admin_pubkey_hex: own_pk_hex,
+            device_id: own_device_id,
+            remember_unlock: false,
+            created_at_unix: now_unix,
+        };
+        encrypt_admin_vault(&vault, params.password)
     }
 }
 
-pub fn derive_strict_device_id(_pubkey: &[u8; 32]) -> String {
-    String::new()
+pub fn derive_strict_device_id(pubkey: &[u8; 32]) -> String {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(DEVICE_ID_DOMAIN);
+    hasher.update(pubkey);
+    let digest = hasher.finalize();
+    encode_hex(&digest.as_bytes()[..16])
 }
 
-pub fn verify_device_id_matches_pubkey(_device_id: &str, _pubkey: &[u8; 32]) -> bool {
-    false
+pub fn verify_device_id_matches_pubkey(device_id: &str, pubkey: &[u8; 32]) -> bool {
+    let expected = derive_strict_device_id(pubkey);
+    constant_time_eq(device_id.as_bytes(), expected.as_bytes())
 }
 
-pub fn encrypt_admin_vault(_vault: &AdminVault, _password: &str) -> Result<EncryptedAdminVault> {
-    Err(Error::Crypto("admin_auth not implemented".to_string()))
+pub fn encrypt_admin_vault(vault: &AdminVault, password: &str) -> Result<EncryptedAdminVault> {
+    validate_admin_password(password)?;
+    let mut salt = [0u8; 16];
+    OsRng.fill_bytes(&mut salt);
+    let mut nonce = [0u8; 12];
+    OsRng.fill_bytes(&mut nonce);
+
+    let mut key = derive_argon2_key(password, &salt)?;
+    let cipher = ChaCha20Poly1305::new(Key::from_slice(&key));
+    key.zeroize();
+
+    let mut plaintext = serde_json::to_vec(vault)
+        .map_err(|e| Error::Crypto(format!("Serialize vault failed: {e}")))?;
+    let aad = build_aad(ADMIN_VAULT_AAD_PREFIX, &vault.device_id);
+    let ciphertext = cipher
+        .encrypt(
+            Nonce::from_slice(&nonce),
+            Payload {
+                msg: &plaintext,
+                aad: &aad,
+            },
+        )
+        .map_err(|e| Error::Crypto(format!("Vault encryption failed: {e}")))?;
+    plaintext.zeroize();
+
+    Ok(EncryptedAdminVault {
+        salt,
+        nonce,
+        ciphertext,
+        device_id: vault.device_id.clone(),
+    })
 }
 
 pub fn decrypt_admin_vault(
-    _encrypted: &EncryptedAdminVault,
-    _password: &str,
-    _expected_device_id: &str,
+    encrypted: &EncryptedAdminVault,
+    password: &str,
+    expected_device_id: &str,
 ) -> Result<AdminVault> {
-    Err(Error::Crypto("admin_auth not implemented".to_string()))
+    if encrypted.device_id != expected_device_id {
+        return Err(Error::Crypto("Vault device ID mismatch".to_string()));
+    }
+    let mut key = derive_argon2_key(password, &encrypted.salt)?;
+    let cipher = ChaCha20Poly1305::new(Key::from_slice(&key));
+    key.zeroize();
+
+    let aad = build_aad(ADMIN_VAULT_AAD_PREFIX, expected_device_id);
+    let mut plaintext = cipher
+        .decrypt(
+            Nonce::from_slice(&encrypted.nonce),
+            Payload {
+                msg: &encrypted.ciphertext,
+                aad: &aad,
+            },
+        )
+        .map_err(|_| Error::Crypto("Invalid Admin password or tampered vault".to_string()))?;
+
+    let vault: AdminVault = serde_json::from_slice(&plaintext)
+        .map_err(|e| Error::Crypto(format!("Malformed decrypted vault: {e}")))?;
+    plaintext.zeroize();
+    if vault.device_id != expected_device_id {
+        return Err(Error::Crypto("Decrypted vault device ID mismatch".to_string()));
+    }
+    Ok(vault)
+}
+
+fn derive_argon2_key(password: &str, salt: &[u8; 16]) -> Result<[u8; 32]> {
+    let params = Params::new(19_456, 2, 1, Some(32))
+        .map_err(|e| Error::Crypto(format!("Argon2 params error: {e}")))?;
+    let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
+    let mut out = [0u8; 32];
+    argon2
+        .hash_password_into(password.as_bytes(), salt, &mut out)
+        .map_err(|e| Error::Crypto(format!("Argon2id KDF failed: {e}")))?;
+    Ok(out)
+}
+
+fn derive_session_sealing_key(identity: &IdentityKeyPair, device_id: &str) -> [u8; 32] {
+    let mut secret_bytes = identity.to_bytes();
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(ADMIN_SESSION_AAD_PREFIX);
+    hasher.update(&secret_bytes);
+    hasher.update(device_id.as_bytes());
+    secret_bytes.zeroize();
+    *hasher.finalize().as_bytes()
+}
+
+fn derive_2fa_transport_key(
+    shared_secret: &[u8; 32],
+    req_eph_pk: &[u8; 32],
+    approver_eph_pk: &[u8; 32],
+    nonce: &[u8; 16],
+) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(ADMIN_2FA_AAD_PREFIX);
+    hasher.update(shared_secret);
+    hasher.update(req_eph_pk);
+    hasher.update(approver_eph_pk);
+    hasher.update(nonce);
+    *hasher.finalize().as_bytes()
+}
+
+fn compute_password_commitment(clean_email: &str, password: &str) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"adsinkdns-pw-commit-v1");
+    hasher.update(clean_email.as_bytes());
+    hasher.update(b":");
+    hasher.update(password.as_bytes());
+    *hasher.finalize().as_bytes()
+}
+
+fn build_aad(prefix: &[u8], device_id: &str) -> Vec<u8> {
+    let mut aad = Vec::with_capacity(prefix.len() + device_id.len());
+    aad.extend_from_slice(prefix);
+    aad.extend_from_slice(device_id.as_bytes());
+    aad
+}
+
+fn normalize_and_validate_email(raw: &str) -> Result<String> {
+    let clean = raw.trim().to_ascii_lowercase();
+    let Some((local, domain)) = clean.split_once('@') else {
+        return Err(Error::MalformedPayload("Invalid Admin email address".to_string()));
+    };
+    if local.is_empty()
+        || domain.is_empty()
+        || !domain.contains('.')
+        || clean.contains(char::is_whitespace)
+    {
+        return Err(Error::MalformedPayload("Invalid Admin email address".to_string()));
+    }
+    Ok(clean)
+}
+
+fn validate_admin_password(password: &str) -> Result<()> {
+    if password.chars().count() < MIN_ADMIN_PASSWORD_LEN {
+        return Err(Error::MalformedPayload(format!(
+            "Admin password must be at least {MIN_ADMIN_PASSWORD_LEN} characters"
+        )));
+    }
+    Ok(())
+}
+
+fn elevation_request_signing_bytes(req: &AdminElevationRequest) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(b"adsinkdns-elev-req-v1");
+    out.extend_from_slice(req.requester_device_id.as_bytes());
+    out.extend_from_slice(&req.requester_pubkey);
+    out.extend_from_slice(&req.requester_ephemeral_pk);
+    out.extend_from_slice(req.email.as_bytes());
+    out.extend_from_slice(&req.password_commitment);
+    out.extend_from_slice(&req.nonce);
+    out
+}
+
+fn elevation_approval_signing_bytes(app: &AdminElevationApproval2FA) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(b"adsinkdns-elev-app-v1");
+    out.extend_from_slice(app.approver_device_id.as_bytes());
+    out.extend_from_slice(&app.approver_pubkey);
+    out.extend_from_slice(app.target_device_id.as_bytes());
+    out.extend_from_slice(&app.expires_at_unix.to_le_bytes());
+    out.extend_from_slice(&app.nonce);
+    out.extend_from_slice(&app.ephemeral_nonce);
+    out.extend_from_slice(&app.encrypted_bundle);
+    out
 }
 
 #[cfg(test)]
