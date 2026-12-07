@@ -149,8 +149,14 @@ class _AdSinkDnsAppState extends State<AdSinkDnsApp>
   bool _batteryUnrestricted = false;
   bool _androidNotificationsEnabled = true;
   String _deviceRole = 'admin';
+  String _deviceId = '';
+  String _userLinkMode = 'standalone';
+  bool _isAdminLocked = false;
   bool _onboardingCompleted = true;
   int _onboardingStep = 0;
+  String _onboardingMode = 'new_admin';
+  bool _onboardingRememberUnlock = false;
+  bool _extendedSafeSearchEnabled = false;
   bool _showManualSyncCode = false;
   final List<String> _syncActivityLog = <String>[];
   int? _lastSyncAtUnix;
@@ -203,6 +209,24 @@ class _AdSinkDnsAppState extends State<AdSinkDnsApp>
   final TextEditingController _pasteSyncCodeController =
       TextEditingController();
   final TextEditingController _deviceNameController = TextEditingController();
+  final TextEditingController _adminEmailController = TextEditingController();
+  final TextEditingController _adminPasswordController =
+      TextEditingController();
+  final TextEditingController _adminPasswordConfirmController =
+      TextEditingController();
+  final TextEditingController _managedAdminPubkeyController =
+      TextEditingController();
+  final TextEditingController _unlockPasswordController =
+      TextEditingController();
+  final TextEditingController _elevEmailController = TextEditingController();
+  final TextEditingController _elevPasswordController = TextEditingController();
+  final TextEditingController _elevCode2faController = TextEditingController();
+  final TextEditingController _elevApprovalJsonController =
+      TextEditingController();
+  final TextEditingController _elevRequestJsonController =
+      TextEditingController();
+  String _pendingElevEphemeralSk = '';
+  String _pendingElevRequestJson = '';
 
   int _sampleBlockedIdx = 0;
   static const List<String> _sampleBlockedDomains = <String>[
@@ -649,6 +673,9 @@ ipconfig /flushdns | Out-Null
           dash.needsSync != _needsSync ||
           dash.onboardingCompleted != _onboardingCompleted ||
           dash.deviceRole != _deviceRole ||
+          dash.isAdminLocked != _isAdminLocked ||
+          dash.userLinkMode != _userLinkMode ||
+          dash.extendedSafesearchEnabled != _extendedSafeSearchEnabled ||
           dash.deviceName != _deviceName ||
           dash.customFilterUrls.length != _customFilterUrls.length ||
           dash.customDomains.length != _customDomains.length ||
@@ -788,6 +815,9 @@ ipconfig /flushdns | Out-Null
     _launchAtStartup = dash.launchAtStartup;
     _androidNotificationsEnabled = dash.androidNotificationsEnabled;
     _deviceRole = dash.deviceRole;
+    _deviceId = dash.deviceId;
+    _userLinkMode = dash.userLinkMode;
+    _isAdminLocked = dash.isAdminLocked;
     _onboardingCompleted = dash.onboardingCompleted;
     final prevSyncAt = _lastSyncAtUnix;
     _lastSyncAtUnix = dash.lastSyncAtUnix;
@@ -804,6 +834,7 @@ ipconfig /flushdns | Out-Null
     }
     _needsSync = dash.needsSync;
     _safeSearchEnabled = dash.safesearchEnabled;
+    _extendedSafeSearchEnabled = dash.extendedSafesearchEnabled;
     if (Platform.isWindows || Platform.isMacOS) {
       _trayChannel.invokeMethod<void>(
         'setOpenInBackground',
@@ -842,12 +873,23 @@ ipconfig /flushdns | Out-Null
     _syncCodeController.dispose();
     _pasteSyncCodeController.dispose();
     _deviceNameController.dispose();
+    _adminEmailController.dispose();
+    _adminPasswordController.dispose();
+    _adminPasswordConfirmController.dispose();
+    _managedAdminPubkeyController.dispose();
+    _unlockPasswordController.dispose();
+    _elevEmailController.dispose();
+    _elevPasswordController.dispose();
+    _elevCode2faController.dispose();
+    _elevApprovalJsonController.dispose();
+    _elevRequestJsonController.dispose();
     super.dispose();
   }
 
   bool get _isDark => _theme == ThemeModePreference.dark;
   bool get _isUserRole => _deviceRole == 'user';
   bool get _isAndroid => !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+  bool get _isIOS => !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
 
   String _formatTimeHHMM(int unixSecs) {
     final dt = DateTime.fromMillisecondsSinceEpoch(unixSecs * 1000).toLocal();
@@ -872,6 +914,14 @@ ipconfig /flushdns | Out-Null
 
   Future<void> _setDeviceRole(String role) async {
     final normalized = role.toLowerCase() == 'user' ? 'user' : 'admin';
+    if (normalized == 'admin' && _isUserRole) {
+      await _openAdmin2faElevationDialog();
+      return;
+    }
+    if (_isAdminLocked && normalized == 'user') {
+      _showStatusBanner('Unlock Admin before changing device role.', isError: true);
+      return;
+    }
     setState(() {
       _deviceRole = normalized;
       if (normalized == 'user') {
@@ -884,8 +934,146 @@ ipconfig /flushdns | Out-Null
         final dash = await eng.setDeviceRole(role: normalized);
         if (!mounted) return;
         setState(() => _applyDashboardDto(dash));
-      } catch (_) {}
+      } catch (e) {
+        if (!mounted) return;
+        _showStatusBanner('Role change failed: $e', isError: true);
+      }
     }
+  }
+
+  Future<void> _openAdmin2faElevationDialog() async {
+    final ctx = _navigatorKey.currentContext;
+    if (ctx == null) return;
+    await showDialog<void>(
+      context: ctx,
+      builder: (BuildContext dialogCtx) {
+        return AlertDialog(
+          key: const Key('admin_2fa_elevation_dialog'),
+          backgroundColor: _bgCard,
+          title: Text(
+            'Admin 2FA Verification Required',
+            style: TextStyle(color: _textMain, fontSize: 16, fontWeight: FontWeight.w700),
+          ),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                Text(
+                  'A User device cannot become Admin without Email + Password + encrypted 2FA approval from a current Admin.',
+                  style: TextStyle(color: _textSub, fontSize: 12),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  key: const Key('elev_email_input'),
+                  controller: _elevEmailController,
+                  style: TextStyle(color: _textMain, fontSize: 12.5),
+                  decoration: InputDecoration(
+                    labelText: 'Admin Email',
+                    labelStyle: TextStyle(color: _textSub, fontSize: 12),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  key: const Key('elev_password_input'),
+                  controller: _elevPasswordController,
+                  obscureText: true,
+                  style: TextStyle(color: _textMain, fontSize: 12.5),
+                  decoration: InputDecoration(
+                    labelText: 'Admin Password',
+                    labelStyle: TextStyle(color: _textSub, fontSize: 12),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  key: const Key('elev_approval_input'),
+                  controller: _elevApprovalJsonController,
+                  style: TextStyle(color: _textMain, fontSize: 11.5),
+                  decoration: InputDecoration(
+                    labelText: 'Encrypted 2FA Approval Payload',
+                    labelStyle: TextStyle(color: _textSub, fontSize: 12),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  key: const Key('elev_code_2fa_input'),
+                  controller: _elevCode2faController,
+                  style: TextStyle(color: _textMain, fontSize: 12.5),
+                  decoration: InputDecoration(
+                    labelText: '6-digit 2FA Code',
+                    labelStyle: TextStyle(color: _textSub, fontSize: 12),
+                  ),
+                ),
+                if (_pendingElevRequestJson.isNotEmpty) ...<Widget>[
+                  const SizedBox(height: 8),
+                  SelectableText(
+                    'Request: $_pendingElevRequestJson',
+                    style: const TextStyle(color: _greenMain, fontSize: 10.5),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          actions: <Widget>[
+            TextButton(
+              onPressed: () => Navigator.of(dialogCtx).pop(),
+              child: const Text('Cancel'),
+            ),
+            TextButton(
+              onPressed: () async {
+                final eng = widget.engine;
+                if (eng == null) return;
+                try {
+                  final raw = await eng.createAdminElevationRequest(
+                    email: _elevEmailController.text.trim(),
+                    password: _elevPasswordController.text,
+                  );
+                  if (!mounted) return;
+                  final decoded = jsonDecode(raw) as Map<String, dynamic>;
+                  setState(() {
+                    _pendingElevRequestJson = jsonEncode(decoded['request']);
+                    _pendingElevEphemeralSk =
+                        (decoded['ephemeral_sk'] ?? '').toString();
+                  });
+                } catch (e) {
+                  if (mounted) {
+                    _showStatusBanner('2FA request failed: $e', isError: true);
+                  }
+                }
+              },
+              child: const Text('Generate Request'),
+            ),
+            ElevatedButton(
+              onPressed: () async {
+                final eng = widget.engine;
+                if (eng == null) {
+                  Navigator.of(dialogCtx).pop();
+                  return;
+                }
+                try {
+                  final dash = await eng.completeAdminElevation2fa(
+                    approvalJson: _elevApprovalJsonController.text.trim(),
+                    ephemeralSkHex: _pendingElevEphemeralSk,
+                    email: _elevEmailController.text.trim(),
+                    password: _elevPasswordController.text,
+                    code2fa: _elevCode2faController.text.trim(),
+                  );
+                  if (!mounted) return;
+                  setState(() => _applyDashboardDto(dash));
+                  if (dialogCtx.mounted) Navigator.of(dialogCtx).pop();
+                  _showStatusBanner('Device elevated to Admin via 2FA');
+                } catch (e) {
+                  if (mounted) {
+                    _showStatusBanner('2FA verification failed: $e', isError: true);
+                  }
+                }
+              },
+              child: const Text('Verify 2FA'),
+            ),
+          ],
+        );
+      },
+    );
   }
 
   Future<void> _saveDeviceName(String rawName) async {
@@ -1702,7 +1890,14 @@ ipconfig /flushdns | Out-Null
   }
 
   Widget _buildOnboardingWizard(bool isDesktop) {
-    final steps = <String>['Your Name & Role', 'OS Experience', 'Support & Ready'];
+    final steps = <String>[
+      'Identity & Role',
+      'Admin Security',
+      'OS Experience',
+      'Ready & Support',
+    ];
+    final isAdminMode =
+        _onboardingMode == 'new_admin' || _onboardingMode == 'join_admin_2fa';
     return Center(
       child: ConstrainedBox(
         constraints: BoxConstraints(maxWidth: isDesktop ? 560 : 440),
@@ -1718,41 +1913,35 @@ ipconfig /flushdns | Out-Null
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: <Widget>[
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: <Widget>[
-                          Text(
-                            'Welcome to AdSinkDNS',
-                            style: TextStyle(
-                              fontSize: 20,
-                              fontWeight: FontWeight.w700,
-                              color: _textMain,
-                            ),
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            'Step ${_onboardingStep + 1} of 3: ${steps[_onboardingStep]}',
-                            style: const TextStyle(fontSize: 12.5, color: _greenMain),
-                          ),
-                        ],
+                    Text(
+                      'Welcome to AdSinkDNS',
+                      style: TextStyle(
+                        fontSize: 20,
+                        fontWeight: FontWeight.w700,
+                        color: _textMain,
                       ),
                     ),
-                    _buildActionButton(
-                      key: const Key('onboarding_skip_btn'),
-                      label: 'Skip',
-                      primary: false,
-                      onTap: _completeOnboarding,
+                    const SizedBox(height: 4),
+                    Text(
+                      'Step ${_onboardingStep + 1} of 4: ${steps[_onboardingStep]}',
+                      style: const TextStyle(fontSize: 12.5, color: _greenMain),
                     ),
+                    if (_deviceId.isNotEmpty) ...<Widget>[
+                      const SizedBox(height: 4),
+                      Text(
+                        'Device ID: $_deviceId',
+                        style: TextStyle(fontSize: 11, color: _textSub),
+                      ),
+                    ],
                   ],
                 ),
                 const SizedBox(height: 16),
                 if (_onboardingStep == 0) ...<Widget>[
                   Text(
-                    'Your Name / Device Name',
+                    'Unique Pseudo / Device Name',
                     style: TextStyle(
                       fontSize: 13,
                       fontWeight: FontWeight.w600,
@@ -1765,7 +1954,7 @@ ipconfig /flushdns | Out-Null
                     controller: _deviceNameController,
                     style: TextStyle(fontSize: 13, color: _textMain),
                     decoration: InputDecoration(
-                      hintText: 'Enter name',
+                      hintText: 'Enter unique pseudo',
                       hintStyle: TextStyle(fontSize: 12, color: _textSub),
                       filled: true,
                       fillColor: _bgInput,
@@ -1784,8 +1973,130 @@ ipconfig /flushdns | Out-Null
                     ),
                   ),
                   const SizedBox(height: 12),
-                  _buildRoleSelectorCard(),
+                  _buildOnboardingModeOption(
+                    modeKey: const Key('onboarding_mode_new_admin'),
+                    mode: 'new_admin',
+                    title: 'Create New Admin Space',
+                    subtitle: 'Requires unique pseudo, email, and encrypted password',
+                  ),
+                  _buildOnboardingModeOption(
+                    modeKey: const Key('onboarding_mode_join_admin_2fa'),
+                    mode: 'join_admin_2fa',
+                    title: 'Join Existing Admin (2FA)',
+                    subtitle: 'Requires email, password, and 2FA approval from a current Admin',
+                  ),
+                  _buildOnboardingModeOption(
+                    modeKey: const Key('onboarding_mode_standalone_user'),
+                    mode: 'standalone_user',
+                    title: 'Standalone User',
+                    subtitle: 'Independent local protection (not linked to any Admin)',
+                  ),
+                  _buildOnboardingModeOption(
+                    modeKey: const Key('onboarding_mode_managed_user'),
+                    mode: 'managed_user',
+                    title: 'Managed User (Link to Admin)',
+                    subtitle: 'Controlled by an Admin; Admin elevation locked behind 2FA',
+                  ),
+                  if (_onboardingMode == 'managed_user') ...<Widget>[
+                    const SizedBox(height: 8),
+                    TextField(
+                      key: const Key('onboarding_managed_pubkey_input'),
+                      controller: _managedAdminPubkeyController,
+                      style: TextStyle(fontSize: 12, color: _textMain),
+                      decoration: InputDecoration(
+                        hintText: 'Admin Public Key (64 hex chars)',
+                        hintStyle: TextStyle(fontSize: 11.5, color: _textSub),
+                        filled: true,
+                        fillColor: _bgInput,
+                      ),
+                    ),
+                  ],
                 ] else if (_onboardingStep == 1) ...<Widget>[
+                  Text(
+                    _onboardingMode == 'new_admin'
+                        ? 'Encrypted Admin Credentials (Argon2id + ChaCha20-Poly1305)'
+                        : 'Verify Existing Admin + Encrypted 2FA',
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      color: _textMain,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    key: const Key('onboarding_admin_email_input'),
+                    controller: _adminEmailController,
+                    style: TextStyle(fontSize: 13, color: _textMain),
+                    decoration: InputDecoration(
+                      labelText: 'Admin Email (required)',
+                      labelStyle: TextStyle(fontSize: 12, color: _textSub),
+                      filled: true,
+                      fillColor: _bgInput,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    key: const Key('onboarding_admin_password_input'),
+                    controller: _adminPasswordController,
+                    obscureText: true,
+                    style: TextStyle(fontSize: 13, color: _textMain),
+                    decoration: InputDecoration(
+                      labelText: 'Password (min 8 chars)',
+                      labelStyle: TextStyle(fontSize: 12, color: _textSub),
+                      filled: true,
+                      fillColor: _bgInput,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  if (_onboardingMode == 'new_admin') ...<Widget>[
+                    TextField(
+                      key: const Key('onboarding_admin_confirm_input'),
+                      controller: _adminPasswordConfirmController,
+                      obscureText: true,
+                      style: TextStyle(fontSize: 13, color: _textMain),
+                      decoration: InputDecoration(
+                        labelText: 'Confirm Password',
+                        labelStyle: TextStyle(fontSize: 12, color: _textSub),
+                        filled: true,
+                        fillColor: _bgInput,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    _buildSettingToggleCard(
+                      toggleKey: const Key('onboarding_remember_unlock_toggle'),
+                      title: 'Do not ask for password at startup',
+                      subtitle:
+                          'Seals a local unlock token to this device ID (unchecked by default)',
+                      value: _onboardingRememberUnlock,
+                      onChanged: (v) =>
+                          setState(() => _onboardingRememberUnlock = v),
+                    ),
+                  ] else ...<Widget>[
+                    TextField(
+                      key: const Key('onboarding_2fa_approval_input'),
+                      controller: _elevApprovalJsonController,
+                      style: TextStyle(fontSize: 12, color: _textMain),
+                      decoration: InputDecoration(
+                        labelText: 'Encrypted 2FA Approval Payload',
+                        labelStyle: TextStyle(fontSize: 12, color: _textSub),
+                        filled: true,
+                        fillColor: _bgInput,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    TextField(
+                      key: const Key('onboarding_2fa_code_input'),
+                      controller: _elevCode2faController,
+                      style: TextStyle(fontSize: 13, color: _textMain),
+                      decoration: InputDecoration(
+                        labelText: '6-digit 2FA Code from Current Admin',
+                        labelStyle: TextStyle(fontSize: 12, color: _textSub),
+                        filled: true,
+                        fillColor: _bgInput,
+                      ),
+                    ),
+                  ],
+                ] else if (_onboardingStep == 2) ...<Widget>[
                   Text(
                     'Recommended setup for this device:',
                     style: TextStyle(fontSize: 13, color: _textMain),
@@ -1809,6 +2120,19 @@ ipconfig /flushdns | Out-Null
                       onChanged: (_) => _toggleLaunchAtStartup(),
                     ),
                     _buildAndroidKeepAliveCard(),
+                  ] else if (_isIOS) ...<Widget>[
+                    _buildSettingToggleCard(
+                      toggleKey: const Key('onboarding_notif_toggle'),
+                      title: 'iOS Notifications',
+                      subtitle:
+                          'Show DNS shield alerts and VPN status notifications',
+                      value: _androidNotificationsEnabled,
+                      onChanged: (_) => _toggleAndroidNotifications(),
+                    ),
+                    Text(
+                      'iOS VPN Profile: allow local DNS NetworkExtension when prompted.',
+                      style: TextStyle(fontSize: 12, color: _textSub),
+                    ),
                   ] else ...<Widget>[
                     _buildSettingToggleCard(
                       toggleKey: const Key('onboarding_tray_toggle'),
@@ -1829,7 +2153,7 @@ ipconfig /flushdns | Out-Null
                   ],
                 ] else ...<Widget>[
                   Text(
-                    'AdSinkDNS is 100% free, open-source, and zero-telemetry. If it helps you, consider supporting development or reporting bugs:',
+                    'AdSinkDNS is 100% free, open-source, and zero-telemetry. Role: $_onboardingMode.',
                     style: TextStyle(fontSize: 12.5, color: _textSub, height: 1.4),
                   ),
                   const SizedBox(height: 12),
@@ -1844,30 +2168,198 @@ ipconfig /flushdns | Out-Null
                         key: const Key('onboarding_back_btn'),
                         label: 'Back',
                         primary: false,
-                        onTap: () => setState(() => _onboardingStep -= 1),
+                        onTap: () {
+                          final prev = (_onboardingStep == 2 && !isAdminMode)
+                              ? 0
+                              : _onboardingStep - 1;
+                          setState(() => _onboardingStep = prev);
+                        },
                       )
                     else
                       const SizedBox.shrink(),
                     _buildActionButton(
                       key: const Key('onboarding_next_btn'),
-                      label: _onboardingStep == 2 ? 'Finish Setup' : 'Next',
+                      label: _onboardingStep == 3 ? 'Finish Setup' : 'Next',
                       primary: true,
                       onTap: () async {
                         if (_onboardingStep == 0) {
-                          await _saveDeviceName(_deviceNameController.text);
+                          final pseudo = _deviceNameController.text.trim();
+                          if (pseudo.isEmpty) {
+                            _showStatusBanner('Enter a unique pseudo first.', isError: true);
+                            return;
+                          }
+                          await _saveDeviceName(pseudo);
+                          if (!mounted) return;
+                          setState(() => _onboardingStep = isAdminMode ? 1 : 2);
+                          return;
                         }
-                        if (!mounted) return;
-                        if (_onboardingStep < 2) {
-                          setState(() => _onboardingStep += 1);
-                        } else {
-                          await _completeOnboarding();
+                        if (_onboardingStep == 1) {
+                          final eng = widget.engine;
+                          if (_onboardingMode == 'new_admin') {
+                            if (_adminPasswordController.text !=
+                                _adminPasswordConfirmController.text) {
+                              _showStatusBanner('Passwords do not match.', isError: true);
+                              return;
+                            }
+                            if (eng != null) {
+                              try {
+                                final dash = await eng.setupAdminAccount(
+                                  pseudo: _deviceNameController.text.trim(),
+                                  email: _adminEmailController.text.trim(),
+                                  password: _adminPasswordController.text,
+                                  rememberUnlock: _onboardingRememberUnlock,
+                                );
+                                if (!mounted) return;
+                                setState(() => _applyDashboardDto(dash));
+                              } catch (e) {
+                                if (mounted) {
+                                  _showStatusBanner('Admin setup error: $e', isError: true);
+                                }
+                                return;
+                              }
+                            }
+                          }
+                          if (!mounted) return;
+                          setState(() => _onboardingStep = 2);
+                          return;
                         }
+                        if (_onboardingStep == 2) {
+                          setState(() => _onboardingStep = 3);
+                          return;
+                        }
+                        if (_onboardingMode == 'standalone_user') {
+                          await _setDeviceRole('user');
+                        } else if (_onboardingMode == 'managed_user' &&
+                            widget.engine != null) {
+                          try {
+                            await widget.engine!.joinAsManagedUser(
+                              adminPubkeyHex:
+                                  _managedAdminPubkeyController.text.trim(),
+                            );
+                          } catch (_) {}
+                        }
+                        await _completeOnboarding();
                       },
                     ),
                   ],
                 ),
               ],
             ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildOnboardingModeOption({
+    required Key modeKey,
+    required String mode,
+    required String title,
+    required String subtitle,
+  }) {
+    final selected = _onboardingMode == mode;
+    return GestureDetector(
+      key: modeKey,
+      onTap: () => setState(() => _onboardingMode = mode),
+      child: Container(
+        margin: const EdgeInsets.only(bottom: 7),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+        decoration: BoxDecoration(
+          color: selected ? _greenMain.withValues(alpha: 0.14) : _bgInput,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(
+            color: selected ? _greenMain : _borderSubtle,
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Text(
+              title,
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+                color: _textMain,
+              ),
+            ),
+            Text(
+              subtitle,
+              style: TextStyle(fontSize: 11, color: _textSub),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildAdminLockScreen(bool isDesktop) {
+    return Center(
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: isDesktop ? 440 : 380),
+        child: Container(
+          margin: const EdgeInsets.all(20),
+          padding: const EdgeInsets.all(20),
+          decoration: BoxDecoration(
+            color: _bgCard,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: _borderSubtle),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Text(
+                'Admin Locked',
+                style: TextStyle(
+                  fontSize: 19,
+                  fontWeight: FontWeight.w700,
+                  color: _textMain,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'DNS protection remains active in the background. Enter your Admin password to unlock.',
+                style: TextStyle(fontSize: 12, color: _textSub),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                key: const Key('admin_unlock_password_input'),
+                controller: _unlockPasswordController,
+                obscureText: true,
+                style: TextStyle(fontSize: 13, color: _textMain),
+                decoration: InputDecoration(
+                  labelText: 'Admin Password',
+                  labelStyle: TextStyle(fontSize: 12, color: _textSub),
+                  filled: true,
+                  fillColor: _bgInput,
+                ),
+              ),
+              const SizedBox(height: 14),
+              _buildActionButton(
+                key: const Key('admin_unlock_submit_btn'),
+                label: 'Unlock Admin',
+                primary: true,
+                onTap: () async {
+                  final eng = widget.engine;
+                  if (eng == null) {
+                    setState(() => _isAdminLocked = false);
+                    return;
+                  }
+                  try {
+                    final dash = await eng.unlockAdmin(
+                      password: _unlockPasswordController.text,
+                    );
+                    if (!mounted) return;
+                    _unlockPasswordController.clear();
+                    setState(() => _applyDashboardDto(dash));
+                  } catch (e) {
+                    if (mounted) {
+                      _showStatusBanner('Unlock failed: $e', isError: true);
+                    }
+                  }
+                },
+              ),
+            ],
           ),
         ),
       ),
@@ -2606,6 +3098,27 @@ ipconfig /flushdns | Out-Null
     }
   }
 
+  Future<void> _toggleExtendedSafeSearch() async {
+    if (_isUserRole) {
+      _showStatusBanner('Managed by Admin. Switch role in Settings to edit.');
+      return;
+    }
+    if (!_safeSearchEnabled) {
+      _showStatusBanner('Enable Strict SafeSearch DNS first.');
+      return;
+    }
+    final next = !_extendedSafeSearchEnabled;
+    setState(() {
+      _extendedSafeSearchEnabled = next;
+    });
+    final eng = widget.engine;
+    if (eng != null) {
+      try {
+        await eng.setExtendedSafesearchEnabled(enabled: next);
+      } catch (_) {}
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
@@ -2626,9 +3139,11 @@ ipconfig /flushdns | Out-Null
             body: SafeArea(
               child: !_onboardingCompleted
                   ? _buildOnboardingWizard(isDesktop)
-                  : (isDesktop
-                      ? _buildDesktopLayout(context)
-                      : _buildMobileLayout(context)),
+                  : (_deviceRole == 'admin' && _isAdminLocked)
+                      ? _buildAdminLockScreen(isDesktop)
+                      : (isDesktop
+                          ? _buildDesktopLayout(context)
+                          : _buildMobileLayout(context)),
             ),
           );
         },
@@ -4136,6 +4651,14 @@ ipconfig /flushdns | Out-Null
           subtitle: 'Enforce SafeSearch VIPs on search engines',
           value: _safeSearchEnabled,
           onChanged: (_) => _toggleSafeSearch(),
+        ),
+        _buildSettingToggleCard(
+          toggleKey: const Key('setting_extended_safesearch_toggle'),
+          title: 'Extended SafeSearch (Apps & Platforms)',
+          subtitle:
+              'Also enforce restricted mode on apps/platforms (e.g. YouTube)',
+          value: _extendedSafeSearchEnabled,
+          onChanged: (_) => _toggleExtendedSafeSearch(),
         ),
         if (_isAndroid)
           _buildSettingToggleCard(
@@ -5717,6 +6240,15 @@ ipconfig /flushdns | Out-Null
                             'Force SafeSearch VIPs on search engines',
                         value: _safeSearchEnabled,
                         onChanged: (_) => _toggleSafeSearch(),
+                      ),
+                      _buildSettingToggleCard(
+                        toggleKey:
+                            const Key('setting_extended_safesearch_toggle'),
+                        title: 'Extended SafeSearch (Apps & Platforms)',
+                        subtitle:
+                            'Also enforce restricted mode on apps/platforms (e.g. YouTube)',
+                        value: _extendedSafeSearchEnabled,
+                        onChanged: (_) => _toggleExtendedSafeSearch(),
                       ),
                       if (Platform.isWindows || Platform.isMacOS)
                         _buildSettingToggleCard(

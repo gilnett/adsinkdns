@@ -15,7 +15,7 @@ void main() {
     await tester.pumpWidget(const AdSinkDnsApp());
     await tester.pump(const Duration(milliseconds: 200));
 
-    await tester.tap(find.byKey(const Key('nav_desk_settings')));
+    await tester.tap(find.byKey(const Key('nav_pc_settings')));
     await tester.pump();
 
     expect(
@@ -34,8 +34,10 @@ void main() {
     await tester.pumpWidget(const AdSinkDnsApp());
     await tester.pump(const Duration(milliseconds: 200));
 
-    await tester.tap(find.byKey(const Key('nav_desk_settings')));
+    await tester.tap(find.byKey(const Key('nav_pc_settings')));
     await tester.pump();
+    await tester.drag(find.byType(ListView).first, const Offset(0, -600));
+    await tester.pumpAndSettle();
 
     // Switch to User role
     await tester.tap(find.byKey(const Key('role_user_btn')));
