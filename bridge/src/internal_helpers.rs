@@ -13,6 +13,10 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::runtime::{Builder as RuntimeBuilder, Runtime};
 use tokio::sync::{mpsc, watch, Notify};
 
+use adsinkdns_core::crypto::admin_auth::{
+    derive_strict_device_id, AdminAuthManager, AdminElevationApproval2FA, AdminElevationRequest,
+    AdminRoleLinkMode, ElevationCompletionParams,
+};
 use adsinkdns_core::crypto::{hash_blake3, IdentityKeyPair, KEY_SIZE};
 use adsinkdns_core::dns::{
     format_hms_from_unix_ms, DnsFilterEngine, DnsProxyConfig, DnsProxyServer, DnsQueryLog,
@@ -160,6 +164,7 @@ pub struct StagedTransfer {
 
 pub struct EngineInner {
     pub dev_id: String,
+    pub device_id: String,
     pub device_name: RwLock<String>,
     pub data_dir: PathBuf,
     pub dns_port: u16,
@@ -178,6 +183,7 @@ pub struct EngineInner {
     pub desired_shield_active: AtomicBool,
     pub android_notifications_enabled: AtomicBool,
     pub device_role: RwLock<String>,
+    pub admin_auth: RwLock<AdminAuthManager>,
     pub onboarding_completed: AtomicBool,
     pub last_sync_at_unix: Mutex<Option<u64>>,
     pub last_sync_peer_id: Mutex<Option<String>>,
@@ -187,6 +193,7 @@ pub struct EngineInner {
     pub lan_tcp_shutdown_tx: Mutex<Option<watch::Sender<bool>>>,
     pub lan_tcp_port: Mutex<Option<u16>>,
     pub safesearch_enabled: AtomicBool,
+    pub extended_safesearch_enabled: AtomicBool,
     pub pause_until_unix_ms: AtomicU64,
     pub download_mbps_bits: AtomicU64,
     pub upload_mbps_bits: AtomicU64,
@@ -415,9 +422,23 @@ impl EngineInner {
             .filter(|r| r.enabled)
             .map(|r| r.domain.clone())
             .collect();
+        let (user_link_mode, admin_group_pubkeys) = {
+            let auth = self
+                .admin_auth
+                .read()
+                .unwrap_or_else(|p| p.into_inner());
+            let mode = match auth.link_mode {
+                AdminRoleLinkMode::Managed => "managed".to_string(),
+                AdminRoleLinkMode::Standalone => "standalone".to_string(),
+            };
+            (mode, auth.admin_group_pubkeys.clone())
+        };
         PersistedV02Config {
             lan_sync_enabled: self.lan_sync_enabled.load(Ordering::Relaxed),
             safe_search_enabled: safesearch,
+            extended_safesearch_enabled: self
+                .extended_safesearch_enabled
+                .load(Ordering::Relaxed),
             enabled_catalog_ids: guard.enabled_catalog_ids(),
             custom_filter_urls,
             custom_domains,
@@ -434,6 +455,8 @@ impl EngineInner {
                 .read()
                 .unwrap_or_else(|p| p.into_inner())
                 .clone(),
+            user_link_mode,
+            admin_group_pubkeys,
             onboarding_completed: self.onboarding_completed.load(Ordering::Relaxed),
             last_sync_at_unix: *self
                 .last_sync_at_unix
@@ -709,8 +732,33 @@ pub async fn init_engine_inner(
         }
     }
 
+    let strict_device_id = derive_strict_device_id(&identity.public_key_bytes());
+    let mut admin_auth_mgr = AdminAuthManager::new();
+    admin_auth_mgr.link_mode = if v02_cfg.user_link_mode.eq_ignore_ascii_case("managed") {
+        AdminRoleLinkMode::Managed
+    } else {
+        AdminRoleLinkMode::Standalone
+    };
+    admin_auth_mgr.admin_group_pubkeys = v02_cfg.admin_group_pubkeys.clone();
+    admin_auth_mgr.is_admin = v02_cfg.device_role.eq_ignore_ascii_case("admin");
+    if admin_auth_mgr.is_admin {
+        if let Ok(Some(_vault)) = store.load_admin_vault() {
+            let unsealed = store
+                .load_admin_session()
+                .ok()
+                .flatten()
+                .is_some_and(|tok| {
+                    admin_auth_mgr
+                        .unseal_session_token(&tok, &identity, &strict_device_id)
+                        .is_ok()
+                });
+            admin_auth_mgr.is_locked = !unsealed;
+        }
+    }
+
     let inner = Arc::new(EngineInner {
         dev_id: dev_id.clone(),
+        device_id: strict_device_id,
         device_name: RwLock::new(
             if (settings.device_name.trim().is_empty() || settings.device_name == "AdSinkDNS")
                 && !device_name.trim().is_empty()
@@ -741,6 +789,7 @@ pub async fn init_engine_inner(
         ),
         android_notifications_enabled: AtomicBool::new(v02_cfg.android_notifications_enabled),
         device_role: RwLock::new(v02_cfg.device_role.clone()),
+        admin_auth: RwLock::new(admin_auth_mgr),
         onboarding_completed: AtomicBool::new(v02_cfg.onboarding_completed),
         last_sync_at_unix: Mutex::new(v02_cfg.last_sync_at_unix),
         last_sync_peer_id: Mutex::new(v02_cfg.last_sync_peer_id.clone()),
@@ -750,6 +799,7 @@ pub async fn init_engine_inner(
         lan_tcp_shutdown_tx: Mutex::new(None),
         lan_tcp_port: Mutex::new(None),
         safesearch_enabled: AtomicBool::new(v02_cfg.safe_search_enabled),
+        extended_safesearch_enabled: AtomicBool::new(v02_cfg.extended_safesearch_enabled),
         pause_until_unix_ms: AtomicU64::new(0),
         download_mbps_bits: AtomicU64::new(0.0f64.to_bits()),
         upload_mbps_bits: AtomicU64::new(0.0f64.to_bits()),
@@ -974,6 +1024,8 @@ pub async fn start_protection_inner(inner: &Arc<EngineInner>) -> Result<EngineSt
         let (dns_log_tx, mut dns_log_rx) = mpsc::channel::<DnsQueryLog>(LOSSY_LOG_CHANNEL_CAPACITY);
         let mut config = DnsProxyConfig::loopback_with_port(inner.dns_port);
         config.safesearch_enabled = inner.safesearch_enabled.load(Ordering::Relaxed);
+        config.extended_safesearch_enabled =
+            inner.extended_safesearch_enabled.load(Ordering::Relaxed);
         let filter_clone = Arc::clone(&inner.dns_filter);
         let dropped_clone = Arc::clone(&inner.dropped_logs_count);
         let metrics_clone = Arc::clone(&inner.dns_metrics);
@@ -1018,6 +1070,8 @@ pub async fn start_protection_inner(inner: &Arc<EngineInner>) -> Result<EngineSt
                 mpsc::channel::<DnsQueryLog>(LOSSY_LOG_CHANNEL_CAPACITY);
             let mut cfg53 = DnsProxyConfig::loopback_with_port(53);
             cfg53.safesearch_enabled = inner.safesearch_enabled.load(Ordering::Relaxed);
+            cfg53.extended_safesearch_enabled =
+                inner.extended_safesearch_enabled.load(Ordering::Relaxed);
             let filter53 = Arc::clone(&inner.dns_filter);
             let dropped53 = Arc::clone(&inner.dropped_logs_count);
             let metrics53 = Arc::clone(&inner.dns_metrics);
@@ -1059,6 +1113,8 @@ pub async fn start_protection_inner(inner: &Arc<EngineInner>) -> Result<EngineSt
             cfg53_v6.udp_bind = v6_addr;
             cfg53_v6.tcp_bind = v6_addr;
             cfg53_v6.safesearch_enabled = inner.safesearch_enabled.load(Ordering::Relaxed);
+            cfg53_v6.extended_safesearch_enabled =
+                inner.extended_safesearch_enabled.load(Ordering::Relaxed);
             let filter53_v6 = Arc::clone(&inner.dns_filter);
             let dropped53_v6 = Arc::clone(&inner.dropped_logs_count);
             let metrics53_v6 = Arc::clone(&inner.dns_metrics);
@@ -2924,6 +2980,21 @@ pub fn get_dashboard_state_inner(
     let config_hash = compute_v02_config_hash(&v02_snapshot);
     let needs_sync = v02_snapshot.last_synced_config_hash.as_deref() != Some(config_hash.as_str());
 
+    let (is_admin_locked, user_link_mode) = {
+        let auth = inner.admin_auth.read().unwrap_or_else(|p| p.into_inner());
+        let mode = match auth.link_mode {
+            AdminRoleLinkMode::Managed => "managed".to_string(),
+            AdminRoleLinkMode::Standalone => "standalone".to_string(),
+        };
+        (auth.is_locked, mode)
+    };
+    let has_admin_vault = inner
+        .store
+        .load_admin_vault()
+        .ok()
+        .flatten()
+        .is_some();
+
     Ok(DashboardStateDto {
         app_version: env!("CARGO_PKG_VERSION").to_string(),
         device_name: inner.device_name_str(),
@@ -2944,6 +3015,10 @@ pub fn get_dashboard_state_inner(
         desired_shield_active: inner.desired_shield_active.load(Ordering::Relaxed),
         android_notifications_enabled: v02_snapshot.android_notifications_enabled,
         device_role: v02_snapshot.device_role,
+        device_id: inner.device_id.clone(),
+        user_link_mode,
+        is_admin_locked,
+        has_admin_vault,
         onboarding_completed: v02_snapshot.onboarding_completed,
         last_sync_at_unix: v02_snapshot.last_sync_at_unix,
         last_sync_peer_id: v02_snapshot.last_sync_peer_id,
@@ -2951,6 +3026,7 @@ pub fn get_dashboard_state_inner(
         config_hash,
         needs_sync,
         safesearch_enabled: v02_snapshot.safe_search_enabled,
+        extended_safesearch_enabled: v02_snapshot.extended_safesearch_enabled,
         kill_switch_armed: inner.kill_switch_armed.load(Ordering::Relaxed),
         screen_off_cutoff: inner.screen_off_cutoff.load(Ordering::Relaxed),
         theme,
@@ -3799,9 +3875,246 @@ pub fn set_device_role_inner(
             "Invalid device role: {role}"
         )));
     }
+    {
+        let mut auth = inner.admin_auth.write().unwrap_or_else(|p| p.into_inner());
+        auth.set_device_role_direct(&normalized)
+            .map_err(BridgeError::from)?;
+    }
     *inner.device_role.write().unwrap_or_else(|p| p.into_inner()) = normalized;
     inner.persist_dns_rules()?;
     get_dashboard_state_inner(inner)
+}
+
+pub fn set_extended_safesearch_enabled_inner(
+    inner: &Arc<EngineInner>,
+    enabled: bool,
+) -> Result<DashboardStateDto, BridgeError> {
+    inner.ensure_not_shutdown()?;
+    inner
+        .extended_safesearch_enabled
+        .store(enabled, Ordering::Relaxed);
+    inner.persist_dns_rules()?;
+    get_dashboard_state_inner(inner)
+}
+
+pub fn setup_admin_account_inner(
+    inner: &Arc<EngineInner>,
+    pseudo: String,
+    email: String,
+    password: String,
+    remember_unlock: bool,
+) -> Result<DashboardStateDto, BridgeError> {
+    inner.ensure_not_shutdown()?;
+    let now_unix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let encrypted = {
+        let mut auth = inner.admin_auth.write().unwrap_or_else(|p| p.into_inner());
+        let enc = auth.setup_admin(
+            &pseudo,
+            &email,
+            &password,
+            &inner.identity,
+            remember_unlock,
+            now_unix,
+        )?;
+        if remember_unlock {
+            let vault = adsinkdns_core::crypto::admin_auth::decrypt_admin_vault(
+                &enc,
+                &password,
+                &inner.device_id,
+            )?;
+            let tok = auth.seal_session_token(&vault, &inner.identity)?;
+            inner.store.save_admin_session(&tok)?;
+        } else {
+            inner.store.delete_admin_session()?;
+        }
+        enc
+    };
+    inner.store.save_admin_vault(&encrypted)?;
+    *inner.device_name.write().unwrap_or_else(|p| p.into_inner()) = pseudo.trim().to_string();
+    *inner.device_role.write().unwrap_or_else(|p| p.into_inner()) = "admin".to_string();
+    inner.persist_dns_rules()?;
+    get_dashboard_state_inner(inner)
+}
+
+pub fn unlock_admin_inner(
+    inner: &Arc<EngineInner>,
+    password: String,
+) -> Result<DashboardStateDto, BridgeError> {
+    inner.ensure_not_shutdown()?;
+    let vault = inner
+        .store
+        .load_admin_vault()?
+        .ok_or_else(|| BridgeError::Storage("No encrypted Admin vault found".to_string()))?;
+    let mut auth = inner.admin_auth.write().unwrap_or_else(|p| p.into_inner());
+    auth.unlock_with_password(&vault, &password, &inner.device_id)?;
+    drop(auth);
+    get_dashboard_state_inner(inner)
+}
+
+pub fn lock_admin_inner(inner: &Arc<EngineInner>) -> Result<DashboardStateDto, BridgeError> {
+    inner.ensure_not_shutdown()?;
+    {
+        let mut auth = inner.admin_auth.write().unwrap_or_else(|p| p.into_inner());
+        auth.is_locked = true;
+    }
+    inner.store.delete_admin_session()?;
+    get_dashboard_state_inner(inner)
+}
+
+pub fn set_admin_remember_unlock_inner(
+    inner: &Arc<EngineInner>,
+    enabled: bool,
+    password: String,
+) -> Result<DashboardStateDto, BridgeError> {
+    inner.ensure_not_shutdown()?;
+    if !enabled {
+        inner.store.delete_admin_session()?;
+        return get_dashboard_state_inner(inner);
+    }
+    let encrypted = inner
+        .store
+        .load_admin_vault()?
+        .ok_or_else(|| BridgeError::Storage("No encrypted Admin vault found".to_string()))?;
+    let mut decrypted = adsinkdns_core::crypto::admin_auth::decrypt_admin_vault(
+        &encrypted,
+        &password,
+        &inner.device_id,
+    )?;
+    decrypted.remember_unlock = true;
+    let updated = adsinkdns_core::crypto::admin_auth::encrypt_admin_vault(&decrypted, &password)?;
+    inner.store.save_admin_vault(&updated)?;
+    let auth = inner.admin_auth.read().unwrap_or_else(|p| p.into_inner());
+    let tok = auth.seal_session_token(&decrypted, &inner.identity)?;
+    drop(auth);
+    inner.store.save_admin_session(&tok)?;
+    get_dashboard_state_inner(inner)
+}
+
+pub fn join_as_managed_user_inner(
+    inner: &Arc<EngineInner>,
+    admin_pubkey_hex: String,
+) -> Result<DashboardStateDto, BridgeError> {
+    inner.ensure_not_shutdown()?;
+    {
+        let mut auth = inner.admin_auth.write().unwrap_or_else(|p| p.into_inner());
+        auth.join_as_managed_user(&admin_pubkey_hex, &inner.device_id)?;
+    }
+    *inner.device_role.write().unwrap_or_else(|p| p.into_inner()) = "user".to_string();
+    inner.persist_dns_rules()?;
+    get_dashboard_state_inner(inner)
+}
+
+pub fn create_admin_elevation_request_inner(
+    inner: &Arc<EngineInner>,
+    email: String,
+    password: String,
+) -> Result<String, BridgeError> {
+    inner.ensure_not_shutdown()?;
+    let auth = inner.admin_auth.read().unwrap_or_else(|p| p.into_inner());
+    let (req, eph_sk) = auth.create_elevation_request(&inner.identity, &email, &password)?;
+    drop(auth);
+    let payload = serde_json::json!({
+        "request": req,
+        "ephemeral_sk": hex_encode_32(&eph_sk),
+    });
+    serde_json::to_string(&payload).map_err(|e| BridgeError::MalformedPayload(e.to_string()))
+}
+
+pub fn approve_admin_elevation_2fa_inner(
+    inner: &Arc<EngineInner>,
+    request_json: String,
+    password: String,
+) -> Result<String, BridgeError> {
+    inner.ensure_not_shutdown()?;
+    let req: AdminElevationRequest = serde_json::from_str(&request_json)
+        .map_err(|e| BridgeError::MalformedPayload(format!("Invalid elevation request: {e}")))?;
+    let encrypted = inner
+        .store
+        .load_admin_vault()?
+        .ok_or_else(|| BridgeError::Storage("No encrypted Admin vault found".to_string()))?;
+    let vault = adsinkdns_core::crypto::admin_auth::decrypt_admin_vault(
+        &encrypted,
+        &password,
+        &inner.device_id,
+    )?;
+    let now_unix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let auth = inner.admin_auth.read().unwrap_or_else(|p| p.into_inner());
+    let (approval, code_2fa) =
+        auth.approve_elevation_2fa(&inner.identity, &req, &vault, now_unix)?;
+    drop(auth);
+    let payload = serde_json::json!({
+        "approval": approval,
+        "code_2fa": code_2fa,
+    });
+    serde_json::to_string(&payload).map_err(|e| BridgeError::MalformedPayload(e.to_string()))
+}
+
+pub fn complete_admin_elevation_2fa_inner(
+    inner: &Arc<EngineInner>,
+    approval_json: String,
+    ephemeral_sk_hex: String,
+    email: String,
+    password: String,
+    code_2fa: String,
+) -> Result<DashboardStateDto, BridgeError> {
+    inner.ensure_not_shutdown()?;
+    let approval: AdminElevationApproval2FA = serde_json::from_str(&approval_json)
+        .map_err(|e| BridgeError::MalformedPayload(format!("Invalid 2FA approval: {e}")))?;
+    let sk_vec = hex_decode_32(&ephemeral_sk_hex)?;
+    let now_unix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let encrypted = {
+        let mut auth = inner.admin_auth.write().unwrap_or_else(|p| p.into_inner());
+        auth.complete_elevation_2fa(
+            &approval,
+            ElevationCompletionParams {
+                requester_identity: &inner.identity,
+                requester_ephemeral_sk: &sk_vec,
+                email: &email,
+                password: &password,
+                code_2fa: &code_2fa,
+            },
+            now_unix,
+        )?
+    };
+    inner.store.save_admin_vault(&encrypted)?;
+    *inner.device_role.write().unwrap_or_else(|p| p.into_inner()) = "admin".to_string();
+    inner.persist_dns_rules()?;
+    get_dashboard_state_inner(inner)
+}
+
+fn hex_encode_32(bytes: &[u8; 32]) -> String {
+    use std::fmt::Write;
+    let mut s = String::with_capacity(64);
+    for b in bytes {
+        let _ = write!(&mut s, "{b:02x}");
+    }
+    s
+}
+
+fn hex_decode_32(hex: &str) -> Result<[u8; 32], BridgeError> {
+    let clean = hex.trim();
+    if clean.len() != 64 {
+        return Err(BridgeError::MalformedPayload(
+            "Expected 64-char hex ephemeral key".to_string(),
+        ));
+    }
+    let mut out = [0u8; 32];
+    for (idx, chunk) in clean.as_bytes().as_chunks::<2>().0.iter().enumerate() {
+        let s = std::str::from_utf8(chunk)
+            .map_err(|_| BridgeError::MalformedPayload("Invalid hex UTF-8".to_string()))?;
+        out[idx] = u8::from_str_radix(s, 16)
+            .map_err(|_| BridgeError::MalformedPayload("Invalid hex byte".to_string()))?;
+    }
+    Ok(out)
 }
 
 pub fn set_onboarding_completed_inner(

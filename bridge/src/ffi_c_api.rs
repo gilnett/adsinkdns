@@ -815,6 +815,80 @@ fn dispatch_ffi_action(action: &str, args: Value) -> Result<Value, BridgeError> 
             let state = rt.block_on(engine.set_device_name(name))?;
             ok_json(state)
         }
+        "set_extended_safesearch_enabled" => {
+            let engine = get_engine(req_u64(&args, "engine_id")?)?;
+            let enabled = req_bool(&args, "enabled")?;
+            let state = rt.block_on(engine.set_extended_safesearch_enabled(enabled))?;
+            ok_json(state)
+        }
+        "setup_admin_account" => {
+            let engine = get_engine(req_u64(&args, "engine_id")?)?;
+            let pseudo = req_str(&args, "pseudo")?;
+            let email = req_str(&args, "email")?;
+            let password = req_str(&args, "password")?;
+            let remember_unlock = req_bool(&args, "remember_unlock")?;
+            let state = rt.block_on(engine.setup_admin_account(
+                pseudo,
+                email,
+                password,
+                remember_unlock,
+            ))?;
+            ok_json(state)
+        }
+        "unlock_admin" => {
+            let engine = get_engine(req_u64(&args, "engine_id")?)?;
+            let password = req_str(&args, "password")?;
+            let state = rt.block_on(engine.unlock_admin(password))?;
+            ok_json(state)
+        }
+        "lock_admin" => {
+            let engine = get_engine(req_u64(&args, "engine_id")?)?;
+            let state = rt.block_on(engine.lock_admin())?;
+            ok_json(state)
+        }
+        "set_admin_remember_unlock" => {
+            let engine = get_engine(req_u64(&args, "engine_id")?)?;
+            let enabled = req_bool(&args, "enabled")?;
+            let password = req_str(&args, "password")?;
+            let state = rt.block_on(engine.set_admin_remember_unlock(enabled, password))?;
+            ok_json(state)
+        }
+        "join_as_managed_user" => {
+            let engine = get_engine(req_u64(&args, "engine_id")?)?;
+            let admin_pubkey_hex = req_str(&args, "admin_pubkey_hex")?;
+            let state = rt.block_on(engine.join_as_managed_user(admin_pubkey_hex))?;
+            ok_json(state)
+        }
+        "create_admin_elevation_request" => {
+            let engine = get_engine(req_u64(&args, "engine_id")?)?;
+            let email = req_str(&args, "email")?;
+            let password = req_str(&args, "password")?;
+            let json = rt.block_on(engine.create_admin_elevation_request(email, password))?;
+            ok_json(json)
+        }
+        "approve_admin_elevation_2fa" => {
+            let engine = get_engine(req_u64(&args, "engine_id")?)?;
+            let request_json = req_str(&args, "request_json")?;
+            let password = req_str(&args, "password")?;
+            let json = rt.block_on(engine.approve_admin_elevation_2fa(request_json, password))?;
+            ok_json(json)
+        }
+        "complete_admin_elevation_2fa" => {
+            let engine = get_engine(req_u64(&args, "engine_id")?)?;
+            let approval_json = req_str(&args, "approval_json")?;
+            let ephemeral_sk_hex = req_str(&args, "ephemeral_sk_hex")?;
+            let email = req_str(&args, "email")?;
+            let password = req_str(&args, "password")?;
+            let code_2fa = req_str(&args, "code_2fa")?;
+            let state = rt.block_on(engine.complete_admin_elevation_2fa(
+                approval_json,
+                ephemeral_sk_hex,
+                email,
+                password,
+                code_2fa,
+            ))?;
+            ok_json(state)
+        }
         other => Err(BridgeError::MalformedPayload(format!(
             "Unsupported FFI action: {other}"
         ))),

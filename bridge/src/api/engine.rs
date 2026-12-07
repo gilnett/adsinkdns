@@ -32,7 +32,11 @@ use crate::internal_helpers::{
     subscribe_engine_state_inner, subscribe_network_logs_inner, subscribe_peer_messages_inner,
     subscribe_transfer_progress_inner, sync_if_needed_inner, test_dns_and_firewall_inner,
     toggle_custom_filter_or_rule_inner, toggle_filter_list_inner, unisolate_app_inner,
-    unpack_air_gapped_capsule_inner, EngineInner,
+    unpack_air_gapped_capsule_inner, approve_admin_elevation_2fa_inner,
+    complete_admin_elevation_2fa_inner, create_admin_elevation_request_inner,
+    join_as_managed_user_inner, lock_admin_inner, set_admin_remember_unlock_inner,
+    set_extended_safesearch_enabled_inner, setup_admin_account_inner, unlock_admin_inner,
+    EngineInner,
 };
 
 #[derive(Clone)]
@@ -482,5 +486,79 @@ impl AdSinkDnsEngine {
 
     pub async fn set_device_name(&self, name: String) -> Result<DashboardStateDto, BridgeError> {
         set_device_name_inner(&self.inner, name)
+    }
+
+    pub async fn set_extended_safesearch_enabled(
+        &self,
+        enabled: bool,
+    ) -> Result<DashboardStateDto, BridgeError> {
+        set_extended_safesearch_enabled_inner(&self.inner, enabled)
+    }
+
+    pub async fn setup_admin_account(
+        &self,
+        pseudo: String,
+        email: String,
+        password: String,
+        remember_unlock: bool,
+    ) -> Result<DashboardStateDto, BridgeError> {
+        setup_admin_account_inner(&self.inner, pseudo, email, password, remember_unlock)
+    }
+
+    pub async fn unlock_admin(&self, password: String) -> Result<DashboardStateDto, BridgeError> {
+        unlock_admin_inner(&self.inner, password)
+    }
+
+    pub async fn lock_admin(&self) -> Result<DashboardStateDto, BridgeError> {
+        lock_admin_inner(&self.inner)
+    }
+
+    pub async fn set_admin_remember_unlock(
+        &self,
+        enabled: bool,
+        password: String,
+    ) -> Result<DashboardStateDto, BridgeError> {
+        set_admin_remember_unlock_inner(&self.inner, enabled, password)
+    }
+
+    pub async fn join_as_managed_user(
+        &self,
+        admin_pubkey_hex: String,
+    ) -> Result<DashboardStateDto, BridgeError> {
+        join_as_managed_user_inner(&self.inner, admin_pubkey_hex)
+    }
+
+    pub async fn create_admin_elevation_request(
+        &self,
+        email: String,
+        password: String,
+    ) -> Result<String, BridgeError> {
+        create_admin_elevation_request_inner(&self.inner, email, password)
+    }
+
+    pub async fn approve_admin_elevation_2fa(
+        &self,
+        request_json: String,
+        password: String,
+    ) -> Result<String, BridgeError> {
+        approve_admin_elevation_2fa_inner(&self.inner, request_json, password)
+    }
+
+    pub async fn complete_admin_elevation_2fa(
+        &self,
+        approval_json: String,
+        ephemeral_sk_hex: String,
+        email: String,
+        password: String,
+        code_2fa: String,
+    ) -> Result<DashboardStateDto, BridgeError> {
+        complete_admin_elevation_2fa_inner(
+            &self.inner,
+            approval_json,
+            ephemeral_sk_hex,
+            email,
+            password,
+            code_2fa,
+        )
     }
 }

@@ -546,6 +546,10 @@ class DashboardStateDto {
     this.desiredShieldActive = false,
     this.androidNotificationsEnabled = true,
     this.deviceRole = 'admin',
+    this.deviceId = '',
+    this.userLinkMode = 'standalone',
+    this.isAdminLocked = false,
+    this.hasAdminVault = false,
     this.onboardingCompleted = false,
     this.lastSyncAtUnix,
     this.lastSyncPeerId,
@@ -553,6 +557,7 @@ class DashboardStateDto {
     this.configHash = '',
     this.needsSync = false,
     required this.safesearchEnabled,
+    this.extendedSafesearchEnabled = false,
     required this.killSwitchArmed,
     required this.screenOffCutoff,
     required this.theme,
@@ -594,6 +599,16 @@ class DashboardStateDto {
         true,
       ),
       deviceRole: (json['device_role'] ?? json['deviceRole'] ?? 'admin').toString(),
+      deviceId: (json['device_id'] ?? json['deviceId'] ?? '').toString(),
+      userLinkMode: (json['user_link_mode'] ?? json['userLinkMode'] ?? 'standalone').toString(),
+      isAdminLocked: _parseBool(
+        json['is_admin_locked'] ?? json['isAdminLocked'],
+        false,
+      ),
+      hasAdminVault: _parseBool(
+        json['has_admin_vault'] ?? json['hasAdminVault'],
+        false,
+      ),
       onboardingCompleted: _parseBool(
         json['onboarding_completed'] ?? json['onboardingCompleted'],
         false,
@@ -606,6 +621,10 @@ class DashboardStateDto {
       configHash: (json['config_hash'] ?? json['configHash'] ?? '').toString(),
       needsSync: _parseBool(json['needs_sync'] ?? json['needsSync'], false),
       safesearchEnabled: _parseBool(json['safesearch_enabled'] ?? json['safesearchEnabled'], true),
+      extendedSafesearchEnabled: _parseBool(
+        json['extended_safesearch_enabled'] ?? json['extendedSafesearchEnabled'],
+        false,
+      ),
       killSwitchArmed: _parseBool(json['kill_switch_armed'] ?? json['killSwitchArmed'], false),
       screenOffCutoff: _parseBool(json['screen_off_cutoff'] ?? json['screenOffCutoff'], true),
       theme: ThemeModePreference.fromJson(json['theme']),
@@ -643,6 +662,10 @@ class DashboardStateDto {
   final bool desiredShieldActive;
   final bool androidNotificationsEnabled;
   final String deviceRole;
+  final String deviceId;
+  final String userLinkMode;
+  final bool isAdminLocked;
+  final bool hasAdminVault;
   final bool onboardingCompleted;
   final int? lastSyncAtUnix;
   final String? lastSyncPeerId;
@@ -650,6 +673,7 @@ class DashboardStateDto {
   final String configHash;
   final bool needsSync;
   final bool safesearchEnabled;
+  final bool extendedSafesearchEnabled;
   final bool killSwitchArmed;
   final bool screenOffCutoff;
   final ThemeModePreference theme;
