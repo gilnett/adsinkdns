@@ -10,6 +10,7 @@ object VpnNotificationPolicy {
     const val ALERT_NOTIFICATION_ID = 41002
     const val ONGOING_CHANNEL_ID = "adsinkdns_local_dns_vpn"
     const val ALERT_CHANNEL_ID = "adsinkdns_protection_alerts"
+    const val NETWORK_LOST_DEBOUNCE_MS = 12_000L
 
     // Standard Android ApplicationExitInfo reason constants (mirrored here for JVM tests)
     const val EXIT_REASON_LOW_MEMORY = 3
@@ -142,6 +143,16 @@ object VpnNotificationPolicy {
                 shouldNotify = false,
                 shouldCancelOngoingNotification = true,
                 shouldCancelAlertNotification = true,
+                title = "",
+                message = "",
+                showRestartAction = false,
+            )
+        }
+        if (cause == TerminationCause.NETWORK_LOST) {
+            return AlertDecision(
+                shouldNotify = false,
+                shouldCancelOngoingNotification = false,
+                shouldCancelAlertNotification = false,
                 title = "",
                 message = "",
                 showRestartAction = false,

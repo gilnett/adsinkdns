@@ -201,7 +201,6 @@ class VpnNotificationPolicyTest {
             VpnNotificationPolicy.TerminationCause.UNKNOWN_SYSTEM_KILL,
         )
         val liveDegradedCauses = listOf(
-            VpnNotificationPolicy.TerminationCause.NETWORK_LOST,
             VpnNotificationPolicy.TerminationCause.DNS_FILTER_STOPPED,
         )
         val allCauses = tunnelDeadCauses + liveDegradedCauses
