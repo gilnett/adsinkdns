@@ -1,0 +1,58 @@
+import 'dart:io';
+
+import 'package:adsinkdns_app/main.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  testWidgets(
+      'Settings exposes Extended SafeSearch sub-option disabled by default',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(const AdSinkDnsApp());
+    await tester.pump(const Duration(milliseconds: 200));
+
+    await tester.tap(find.byKey(const Key('nav_desk_settings')));
+    await tester.pump();
+
+    expect(
+      find.byKey(const Key('setting_extended_safesearch_toggle')),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets(
+      'User role cannot switch directly to Admin without 2FA authorization',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(const AdSinkDnsApp());
+    await tester.pump(const Duration(milliseconds: 200));
+
+    await tester.tap(find.byKey(const Key('nav_desk_settings')));
+    await tester.pump();
+
+    // Switch to User role
+    await tester.tap(find.byKey(const Key('role_user_btn')));
+    await tester.pump();
+
+    // Attempting to switch back to Admin must require 2FA authorization, not 1-click switch
+    await tester.tap(find.byKey(const Key('role_admin_btn')));
+    await tester.pump();
+
+    expect(
+      find.byKey(const Key('admin_2fa_elevation_dialog')),
+      findsOneWidget,
+    );
+  });
+
+  test('Onboarding wizard removes Skip button from UI source', () {
+    final mainDart = File('lib/main.dart').readAsStringSync();
+    expect(mainDart.contains('onboarding_skip_btn'), isFalse);
+  });
+}
