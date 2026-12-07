@@ -78,14 +78,29 @@ object ChannelContract {
             REJECT_BUSY,
         }
 
+        enum class SettingsAction {
+            OPEN_SETTINGS_IMMEDIATELY,
+            LAUNCH_CONSENT_INTENT,
+            REJECT_BUSY,
+        }
+
         enum class ActivityResultDecision {
             IGNORE_FOREIGN_REQUEST,
             CONSENT_GRANTED_START_SERVICE,
+            CONSENT_GRANTED_OPEN_SETTINGS,
             CONSENT_DENIED,
+        }
+
+        private enum class PendingReason {
+            NONE,
+            START_SERVICE,
+            OPEN_VPN_SETTINGS,
         }
 
         var hasPendingRequest: Boolean = false
             private set
+
+        private var pendingReason: PendingReason = PendingReason.NONE
 
         @Synchronized
         fun onStartRequested(
@@ -100,9 +115,24 @@ object ChannelContract {
             }
             return if (needsConsentDialog) {
                 hasPendingRequest = true
+                pendingReason = PendingReason.START_SERVICE
                 StartAction.LAUNCH_CONSENT_INTENT
             } else {
                 StartAction.START_SERVICE_IMMEDIATELY
+            }
+        }
+
+        @Synchronized
+        fun onOpenVpnSettingsRequested(needsConsentDialog: Boolean): SettingsAction {
+            if (hasPendingRequest) {
+                return SettingsAction.REJECT_BUSY
+            }
+            return if (needsConsentDialog) {
+                hasPendingRequest = true
+                pendingReason = PendingReason.OPEN_VPN_SETTINGS
+                SettingsAction.LAUNCH_CONSENT_INTENT
+            } else {
+                SettingsAction.OPEN_SETTINGS_IMMEDIATELY
             }
         }
 
@@ -114,17 +144,22 @@ object ChannelContract {
             if (requestCode != REQUEST_CODE_VPN_PREPARE || !hasPendingRequest) {
                 return ActivityResultDecision.IGNORE_FOREIGN_REQUEST
             }
+            val reason = pendingReason
             hasPendingRequest = false
-            return if (isResultOk) {
-                ActivityResultDecision.CONSENT_GRANTED_START_SERVICE
-            } else {
+            pendingReason = PendingReason.NONE
+            return if (!isResultOk) {
                 ActivityResultDecision.CONSENT_DENIED
+            } else if (reason == PendingReason.OPEN_VPN_SETTINGS) {
+                ActivityResultDecision.CONSENT_GRANTED_OPEN_SETTINGS
+            } else {
+                ActivityResultDecision.CONSENT_GRANTED_START_SERVICE
             }
         }
 
         @Synchronized
         fun reset() {
             hasPendingRequest = false
+            pendingReason = PendingReason.NONE
         }
     }
 
