@@ -37,7 +37,6 @@ class AdSinkDnsEngine {
   int? _transferSubId;
   int? _messagesSubId;
 
-  Timer? _rootPollTimer;
   Timer? _pauseExpiryTimer;
   DateTime _lastLogPoll = DateTime.fromMillisecondsSinceEpoch(0);
 
@@ -106,11 +105,6 @@ class AdSinkDnsEngine {
     _logsSubId = _openStreamSub('network_logs');
     _transferSubId = _openStreamSub('transfer_progress');
     _messagesSubId = _openStreamSub('peer_messages');
-
-    _rootPollTimer = Zone.root.createPeriodicTimer(
-      const Duration(milliseconds: 80),
-      (_) => pollAllStreams(),
-    );
   }
 
   int? _openStreamSub(String kind) {
@@ -313,8 +307,6 @@ class AdSinkDnsEngine {
   }
 
   Future<void> shutdown() async {
-    _rootPollTimer?.cancel();
-    _rootPollTimer = null;
     _pauseExpiryTimer?.cancel();
     _pauseExpiryTimer = null;
 

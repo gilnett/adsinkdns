@@ -178,4 +178,11 @@ class ChannelContractTest {
         )
         assertFalse(coordinator.hasPendingCapture)
     }
+
+    @Test
+    fun extra_restart_shield_and_metrics_channel_constants_are_stable() {
+        assertEquals("com.adsinkdns.app/vpn_metrics", ChannelContract.VPN_METRICS_EVENT_CHANNEL)
+        assertEquals("com.adsinkdns.app.EXTRA_RESTART_SHIELD", ChannelContract.EXTRA_RESTART_SHIELD)
+        assertEquals("getPendingInterruptionCause", ChannelContract.METHOD_GET_PENDING_INTERRUPTION_CAUSE)
+    }
 }

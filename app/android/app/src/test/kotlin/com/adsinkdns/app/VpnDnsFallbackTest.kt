@@ -19,6 +19,7 @@ import kotlin.concurrent.thread
 class VpnDnsFallbackTest {
     @Before
     fun resetCircuitBreaker() {
+        DnsForwarder.onPrimaryCooldownChanged = null
         DnsForwarder.resetCircuitBreaker()
     }
 
@@ -216,5 +217,43 @@ class VpnDnsFallbackTest {
         assertTrue("Expected fail-fast fallback (< 500ms), got ${elapsedMs}ms", elapsedMs < 500L)
         assertEquals(2, protectCallsFirst)
         assertEquals(1, protectCallsSecond)
+    }
+
+    @Test
+    fun primary_cooldown_callback_fires_on_transitions_only() {
+        val closed = DatagramSocket(0, InetAddress.getByName("127.0.0.1"))
+        val closedPort = closed.localPort
+        closed.close()
+
+        val transitions = mutableListOf<Boolean>()
+        DnsForwarder.onPrimaryCooldownChanged = { transitions.add(it) }
+        try {
+            DnsForwarder.forwardUdpWithFallback(
+                dnsPayload = sampleDnsQuery,
+                primaryHost = "127.0.0.1",
+                primaryPort = closedPort,
+                primaryTimeoutMs = 200,
+                fallbackHost = "127.0.0.1",
+                fallbackPort = closedPort,
+                fallbackTimeoutMs = 200,
+            )
+            // Repeated call while already in cooldown should not re-emit true
+            DnsForwarder.forwardUdpWithFallback(
+                dnsPayload = sampleDnsQuery,
+                primaryHost = "127.0.0.1",
+                primaryPort = closedPort,
+                primaryTimeoutMs = 200,
+                fallbackHost = "127.0.0.1",
+                fallbackPort = closedPort,
+                fallbackTimeoutMs = 200,
+            )
+            DnsForwarder.resetCircuitBreaker()
+            // Second reset should not re-emit false
+            DnsForwarder.resetCircuitBreaker()
+
+            assertEquals(listOf(true, false), transitions)
+        } finally {
+            DnsForwarder.onPrimaryCooldownChanged = null
+        }
     }
 }

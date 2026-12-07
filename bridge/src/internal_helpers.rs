@@ -620,14 +620,20 @@ pub async fn init_engine_inner(
     for id in 1..=5u16 {
         let should_enable = v02_cfg.enabled_catalog_ids.contains(&id);
         let _ = dns_engine.toggle_catalog_entry(id, should_enable);
-        if let Ok(Some(cached)) = store.load_cached_filter_domains(&format!("catalog_{id}")) {
+        if let Ok(Some(cached)) = store.load_cached_filter_domains(&format!("v2_catalog_{id}")) {
             let cached_vec: Vec<String> = cached.into_iter().collect();
             let _ = dns_engine.restore_catalog_cached_domains(id, &cached_vec);
+        }
+        if let Ok(Some(cached_exc)) =
+            store.load_cached_filter_domains(&format!("v2_catalog_{id}_exc"))
+        {
+            let exc_vec: Vec<String> = cached_exc.into_iter().collect();
+            let _ = dns_engine.restore_catalog_cached_exceptions(id, &exc_vec);
         }
     }
     for custom in &v02_cfg.custom_filter_urls {
         let cached_vec: Vec<String> = store
-            .load_cached_filter_domains(&custom.url)
+            .load_cached_filter_domains(&format!("v2_custom_{}", custom.url))
             .ok()
             .flatten()
             .map(|s| s.into_iter().collect())
@@ -638,6 +644,12 @@ pub async fn init_engine_inner(
             custom.rules_count,
             &cached_vec,
         );
+        if let Ok(Some(cached_exc)) =
+            store.load_cached_filter_domains(&format!("v2_custom_exc_{}", custom.url))
+        {
+            let exc_vec: Vec<String> = cached_exc.into_iter().collect();
+            let _ = dns_engine.restore_custom_list_cached_exceptions(&custom.url, &exc_vec);
+        }
     }
     for dom in &v02_cfg.custom_domains {
         let _ = dns_engine.restore_custom_domain_entry(dom, true);
@@ -824,20 +836,26 @@ fn spawn_background_filter_hydration(inner: &Arc<EngineInner>) {
             })
             .await;
             if let Ok(Ok(content)) = fetch_res {
-                let cached_set = {
+                let parsed = {
                     let mut guard = eng_now
                         .dns_filter
                         .write()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
                     guard
-                        .import_url_rules_returning_domains(&id.to_string(), &content)
+                        .import_url_rules_returning_parsed(&id.to_string(), &content)
                         .ok()
                 };
-                if let Some(set) = cached_set {
-                    if !set.is_empty() {
+                if let Some((blocked_set, exc_set)) = parsed {
+                    if !blocked_set.is_empty() {
                         let _ = eng_now
                             .store
-                            .save_cached_filter_domains(&format!("catalog_{id}"), &set);
+                            .save_cached_filter_domains(&format!("v2_catalog_{id}"), &blocked_set);
+                    }
+                    if !exc_set.is_empty() {
+                        let _ = eng_now.store.save_cached_filter_domains(
+                            &format!("v2_catalog_{id}_exc"),
+                            &exc_set,
+                        );
                     }
                 }
             }
@@ -856,19 +874,26 @@ fn spawn_background_filter_hydration(inner: &Arc<EngineInner>) {
             })
             .await;
             if let Ok(Ok(content)) = fetch_res {
-                let cached_set = {
+                let parsed = {
                     let mut guard = eng_now
                         .dns_filter
                         .write()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
                     guard
-                        .import_url_rules_returning_domains(&url, &content)
+                        .import_url_rules_returning_parsed(&url, &content)
                         .ok()
                 };
-                if let Some(set) = cached_set {
-                    if !set.is_empty() {
-                        let _ = eng_now.store.save_cached_filter_domains(&url, &set);
+                if let Some((blocked_set, exc_set)) = parsed {
+                    if !blocked_set.is_empty() {
+                        let _ = eng_now
+                            .store
+                            .save_cached_filter_domains(&format!("v2_custom_{url}"), &blocked_set);
                         let _ = eng_now.persist_dns_rules();
+                    }
+                    if !exc_set.is_empty() {
+                        let _ = eng_now
+                            .store
+                            .save_cached_filter_domains(&format!("v2_custom_exc_{url}"), &exc_set);
                     }
                 }
             }

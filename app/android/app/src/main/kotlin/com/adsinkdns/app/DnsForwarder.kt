@@ -8,6 +8,7 @@ import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -17,9 +18,16 @@ import java.util.concurrent.atomic.AtomicLong
 object DnsForwarder {
     private const val PRIMARY_COOLDOWN_MS = 3000L
     private val primaryDownUntilMs = AtomicLong(0L)
+    private val primaryInCooldownNotified = AtomicBoolean(false)
+
+    @Volatile
+    var onPrimaryCooldownChanged: ((Boolean) -> Unit)? = null
 
     fun resetCircuitBreaker() {
         primaryDownUntilMs.set(0L)
+        if (primaryInCooldownNotified.compareAndSet(true, false)) {
+            onPrimaryCooldownChanged?.invoke(false)
+        }
     }
 
     fun isPrimaryInCooldown(): Boolean {
@@ -28,6 +36,15 @@ object DnsForwarder {
 
     private fun markPrimaryDown() {
         primaryDownUntilMs.set(System.currentTimeMillis() + PRIMARY_COOLDOWN_MS)
+        if (primaryInCooldownNotified.compareAndSet(false, true)) {
+            onPrimaryCooldownChanged?.invoke(true)
+        }
+    }
+
+    private fun markPrimaryRecovered() {
+        if (primaryInCooldownNotified.compareAndSet(true, false)) {
+            onPrimaryCooldownChanged?.invoke(false)
+        }
     }
 
     fun forwardUdpSingle(
@@ -70,13 +87,17 @@ object DnsForwarder {
     ): ByteArray? {
         if (!isPrimaryInCooldown()) {
             try {
-                return forwardUdpSingle(
+                val response = forwardUdpSingle(
                     dnsPayload,
                     primaryHost,
                     primaryPort,
                     primaryTimeoutMs,
                     protectSocket,
                 )
+                if (response != null) {
+                    markPrimaryRecovered()
+                }
+                return response
             } catch (_: IOException) {
                 markPrimaryDown()
             }
@@ -138,7 +159,7 @@ object DnsForwarder {
     ): ByteArray? {
         if (!isPrimaryInCooldown()) {
             try {
-                return forwardTcpSingle(
+                val response = forwardTcpSingle(
                     dnsQuery = dnsQuery,
                     host = primaryHost,
                     port = primaryPort,
@@ -146,6 +167,10 @@ object DnsForwarder {
                     readTimeoutMs = readTimeoutMs,
                     protectSocket = protectSocket,
                 )
+                if (response != null) {
+                    markPrimaryRecovered()
+                }
+                return response
             } catch (_: IOException) {
                 markPrimaryDown()
             }

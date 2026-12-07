@@ -22,6 +22,7 @@ object BootAutoStartHelper {
     private const val KEY_NOTIFICATIONS_ENABLED = "notifications_enabled"
     private const val KEY_DNS_PORT = "dns_port"
     private const val KEY_ALWAYS_ON_VPN = "always_on_vpn"
+    private const val KEY_LAST_HANDLED_EXIT_TS = "last_handled_exit_ts"
 
     data class BootState(
         val launchAtStartup: Boolean = false,
@@ -29,6 +30,7 @@ object BootAutoStartHelper {
         val notificationsEnabled: Boolean = true,
         val dnsPort: Int = DnsVpnPacketCodec.DEFAULT_LOCAL_DNS_PORT,
         val alwaysOnVpnEnabled: Boolean = false,
+        val lastHandledExitTimestamp: Long = 0L,
     )
 
     fun readState(filesDir: File): BootState {
@@ -55,12 +57,14 @@ object BootAutoStartHelper {
             DnsVpnPacketCodec.DEFAULT_LOCAL_DNS_PORT
         }
         val alwaysOn = props.getProperty(KEY_ALWAYS_ON_VPN)?.toBooleanStrictOrNull() ?: false
+        val lastExitTs = props.getProperty(KEY_LAST_HANDLED_EXIT_TS)?.toLongOrNull() ?: 0L
         return BootState(
             launchAtStartup = launch,
             desiredShieldActive = desired,
             notificationsEnabled = notif,
             dnsPort = validPort,
             alwaysOnVpnEnabled = alwaysOn,
+            lastHandledExitTimestamp = lastExitTs,
         )
     }
 
@@ -71,6 +75,7 @@ object BootAutoStartHelper {
             setProperty(KEY_NOTIFICATIONS_ENABLED, state.notificationsEnabled.toString())
             setProperty(KEY_DNS_PORT, state.dnsPort.toString())
             setProperty(KEY_ALWAYS_ON_VPN, state.alwaysOnVpnEnabled.toString())
+            setProperty(KEY_LAST_HANDLED_EXIT_TS, state.lastHandledExitTimestamp.toString())
         }
         try {
             if (!filesDir.exists()) filesDir.mkdirs()

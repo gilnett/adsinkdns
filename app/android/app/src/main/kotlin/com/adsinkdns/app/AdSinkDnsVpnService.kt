@@ -4,16 +4,24 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.app.job.JobScheduler
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.VpnService
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.widget.RemoteViews
 import com.adsinkdns.app.adsinkdns_app.MainActivity
 import com.adsinkdns.app.adsinkdns_app.R
+import io.flutter.plugin.common.EventChannel
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
@@ -48,11 +56,15 @@ class AdSinkDnsVpnService : VpnService() {
         const val ACTION_RELOAD_CONFIG = "com.adsinkdns.app.VPN_RELOAD_CONFIG"
         const val EXTRA_DNS_PORT = "dns_port"
         const val EXTRA_NOTIFICATIONS_ENABLED = "notifications_enabled"
+        const val EXTRA_STARTED_AS_FGS = "started_as_fgs"
+        const val EXTRA_FORCE_RESTART_ENGINE = "force_restart_engine"
 
         private const val NOTIFICATION_ID = 41001
         private const val NOTIFICATION_CHANNEL_ID = "adsinkdns_local_dns_vpn"
         private const val ALERT_NOTIFICATION_ID = 41002
         private const val ALERT_CHANNEL_ID = "adsinkdns_protection_alerts"
+        private const val LEGACY_WATCHDOG_PERIODIC_JOB_ID = 41091
+        private const val LEGACY_WATCHDOG_FAST_JOB_ID = 41092
         private const val TUN_READ_BUFFER_SIZE = 4096
         private const val UDP_TIMEOUT_MS = 2000
         private const val TCP_TIMEOUT_MS = 5000
@@ -61,6 +73,89 @@ class AdSinkDnsVpnService : VpnService() {
         private const val MAX_TCP_SEGMENT_PAYLOAD = 1400
 
         val isRunning = AtomicBoolean(false)
+        val isStarting = AtomicBoolean(false)
+
+        @Volatile
+        private var companionActiveAlertCause: VpnNotificationPolicy.TerminationCause? = null
+
+        @Volatile
+        private var companionPhysicalNetworkAvailable: Boolean = true
+
+        @Volatile
+        private var companionDnsEngineStartFailed: Boolean = false
+
+        fun hasLiveDegradedCause(): Boolean {
+            val alert = companionActiveAlertCause
+            return !companionPhysicalNetworkAvailable ||
+                companionDnsEngineStartFailed ||
+                DnsForwarder.isPrimaryInCooldown() ||
+                alert == VpnNotificationPolicy.TerminationCause.NETWORK_LOST ||
+                alert == VpnNotificationPolicy.TerminationCause.DNS_FILTER_STOPPED
+        }
+
+        fun cancelAlertIfHealthy(context: Context) {
+            if (isRunning.get() && !hasLiveDegradedCause()) {
+                companionActiveAlertCause = null
+                cancelProtectionInterruptedAlert(context)
+            }
+        }
+
+        private val uehInstalled = AtomicBoolean(false)
+        private val mainHandler = Handler(Looper.getMainLooper())
+
+        fun installUncaughtExceptionHandler(context: Context) {
+            if (!uehInstalled.compareAndSet(false, true)) return
+            val appCtx = context.applicationContext
+            val previous = Thread.getDefaultUncaughtExceptionHandler()
+            Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+                try {
+                    val state = BootAutoStartHelper.readState(appCtx.filesDir)
+                    val decision = VpnNotificationPolicy.buildInterruptedAlertDecision(
+                        cause = VpnNotificationPolicy.TerminationCause.APP_CRASH,
+                        desiredShieldActive = state.desiredShieldActive,
+                    )
+                    if (decision.shouldNotify) {
+                        showProtectionInterruptedAlert(
+                            context = appCtx,
+                            title = decision.title,
+                            message = decision.message,
+                            dnsPort = state.dnsPort,
+                            notificationsEnabled = state.notificationsEnabled,
+                            cause = VpnNotificationPolicy.TerminationCause.APP_CRASH,
+                            showRestartAction = decision.showRestartAction,
+                            cancelOngoing = decision.shouldCancelOngoingNotification,
+                        )
+                    }
+                } catch (_: Throwable) {
+                } finally {
+                    previous?.uncaughtException(thread, throwable)
+                }
+            }
+        }
+
+        @Volatile
+        private var metricsEventSink: EventChannel.EventSink? = null
+
+        fun setMetricsEventSink(sink: EventChannel.EventSink?) {
+            metricsEventSink = sink
+            if (sink != null && isRunning.get()) {
+                emitMetricsSnapshotIfObserved()
+            }
+        }
+
+        fun emitMetricsSnapshotIfObserved() {
+            val sink = metricsEventSink ?: return
+            val json = VpnRustBridge.getMetricsJson() ?: return
+            if (json.length < 4) return
+            mainHandler.post {
+                if (metricsEventSink === sink) {
+                    try {
+                        sink.success(json)
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+        }
 
         fun cancelProtectionInterruptedAlert(context: Context) {
             try {
@@ -76,12 +171,17 @@ class AdSinkDnsVpnService : VpnService() {
             dnsPort: Int = DnsVpnPacketCodec.DEFAULT_LOCAL_DNS_PORT,
             notificationsEnabled: Boolean = true,
             title: String = "AdSinkDNS - Protection Interrupted",
+            cause: VpnNotificationPolicy.TerminationCause? = null,
+            showRestartAction: Boolean = true,
+            cancelOngoing: Boolean = true,
         ) {
             try {
                 val manager = context.getSystemService(NotificationManager::class.java) ?: return
-                // Always clear any stale ongoing 41001 ("Active") notification first so it never
-                // contradicts the Protection Interrupted security alert.
-                manager.cancel(NOTIFICATION_ID)
+                if (cancelOngoing) {
+                    // Always clear any stale ongoing 41001 ("Active") notification first so it never
+                    // contradicts the Protection Interrupted security alert.
+                    manager.cancel(NOTIFICATION_ID)
+                }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     val alertChannel = NotificationChannel(
                         ALERT_CHANNEL_ID,
@@ -105,25 +205,49 @@ class AdSinkDnsVpnService : VpnService() {
                     PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
                 )
 
-                val restartIntent = Intent(context, AdSinkDnsVpnService::class.java).apply {
-                    action = ACTION_START
-                    putExtra(EXTRA_DNS_PORT, dnsPort)
-                    putExtra(EXTRA_NOTIFICATIONS_ENABLED, notificationsEnabled)
-                }
-                val restartPendingIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    PendingIntent.getForegroundService(
+                val needsActivityConsent = cause == VpnNotificationPolicy.TerminationCause.VPN_REVOKED ||
+                    try {
+                        VpnService.prepare(context) != null
+                    } catch (_: Exception) {
+                        true
+                    }
+
+                val restartPendingIntent = if (needsActivityConsent) {
+                    val activityRestartIntent = Intent(context, MainActivity::class.java).apply {
+                        flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                            Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                            Intent.FLAG_ACTIVITY_CLEAR_TOP
+                        putExtra(ChannelContract.EXTRA_RESTART_SHIELD, true)
+                    }
+                    PendingIntent.getActivity(
                         context,
-                        3,
-                        restartIntent,
+                        4,
+                        activityRestartIntent,
                         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
                     )
                 } else {
-                    PendingIntent.getService(
-                        context,
-                        3,
-                        restartIntent,
-                        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-                    )
+                    val restartIntent = Intent(context, AdSinkDnsVpnService::class.java).apply {
+                        action = ACTION_START
+                        putExtra(EXTRA_DNS_PORT, dnsPort)
+                        putExtra(EXTRA_NOTIFICATIONS_ENABLED, notificationsEnabled)
+                        putExtra(EXTRA_STARTED_AS_FGS, Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+                        putExtra(EXTRA_FORCE_RESTART_ENGINE, true)
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        PendingIntent.getForegroundService(
+                            context,
+                            3,
+                            restartIntent,
+                            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                        )
+                    } else {
+                        PendingIntent.getService(
+                            context,
+                            3,
+                            restartIntent,
+                            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                        )
+                    }
                 }
 
                 val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -142,7 +266,7 @@ class AdSinkDnsVpnService : VpnService() {
                     .setAutoCancel(true)
                     .setCategory(Notification.CATEGORY_ERROR)
 
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                if (showRestartAction && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                     @Suppress("DEPRECATION")
                     builder.addAction(
                         Notification.Action.Builder(
@@ -215,12 +339,60 @@ class AdSinkDnsVpnService : VpnService() {
     @Volatile
     private var stoppedExplicitlyByUser: Boolean = false
 
+    @Volatile
+    private var terminationCauseHandled: VpnNotificationPolicy.TerminationCause? = null
+
+    @Volatile
+    private var activeAlertCause: VpnNotificationPolicy.TerminationCause? = null
+        set(value) {
+            field = value
+            companionActiveAlertCause = value
+        }
+
+    @Volatile
+    private var physicalNetworkAvailable: Boolean = true
+        set(value) {
+            field = value
+            companionPhysicalNetworkAvailable = value
+        }
+
+    @Volatile
+    private var dnsEngineStartFailed: Boolean = false
+        set(value) {
+            field = value
+            companionDnsEngineStartFailed = value
+        }
+
+    @Volatile
+    private var rustEngineInitCompleted: Boolean = false
+
+    private val availablePhysicalNetworks = ConcurrentHashMap.newKeySet<Long>()
+
+    @Volatile
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        installUncaughtExceptionHandler(this)
+        purgeLegacyWatchdogJobs()
+    }
+
+    private fun purgeLegacyWatchdogJobs() {
+        try {
+            val scheduler = getSystemService(JobScheduler::class.java) ?: return
+            scheduler.cancel(LEGACY_WATCHDOG_PERIODIC_JOB_ID)
+            scheduler.cancel(LEGACY_WATCHDOG_FAST_JOB_ID)
+        } catch (_: Exception) {
+        }
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action
         if (action == ACTION_STOP) {
             stoppedExplicitlyByUser = true
+            terminationCauseHandled = VpnNotificationPolicy.TerminationCause.EXPLICIT_USER_STOP
+            activeAlertCause = null
             cancelProtectionInterruptedAlert(this)
-            VpnWatchdogJobService.cancel(this)
             BootAutoStartHelper.updateState(filesDir) { it.copy(desiredShieldActive = false) }
             clearVpnActiveMarker()
             stopVpn()
@@ -232,9 +404,20 @@ class AdSinkDnsVpnService : VpnService() {
                 it.copy(notificationsEnabled = notificationsEnabled)
             }
             if (isRunning.get()) {
-                startForegroundWithNotification()
+                if (notificationsEnabled) {
+                    try {
+                        startForegroundWithNotification(starting = false)
+                    } catch (_: Exception) {
+                        updateOngoingNotification()
+                    }
+                } else {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    cancelOngoingNotification()
+                }
+            } else if (!notificationsEnabled) {
+                cancelOngoingNotification()
             }
-            return START_STICKY
+            return START_NOT_STICKY
         }
         if (action == ACTION_RELOAD_CONFIG) {
             if (isRunning.get()) {
@@ -242,14 +425,25 @@ class AdSinkDnsVpnService : VpnService() {
                 val dir = runtimeDataDir()
                 Thread(
                     {
-                        VpnRustBridge.reload(dir, port)
-                        DnsForwarder.resetCircuitBreaker()
-                        writeLiveMetricsSnapshot()
+                        val ok = VpnRustBridge.reload(dir, port)
+                        if (ok) {
+                            dnsEngineStartFailed = false
+                            DnsForwarder.resetCircuitBreaker()
+                            if (activeAlertCause == VpnNotificationPolicy.TerminationCause.DNS_FILTER_STOPPED) {
+                                activeAlertCause = null
+                                cancelProtectionInterruptedAlert(this)
+                            }
+                        } else {
+                            dnsEngineStartFailed = true
+                            postDegradedAlert(VpnNotificationPolicy.TerminationCause.DNS_FILTER_STOPPED)
+                        }
+                        updateOngoingNotification()
+                        emitMetricsSnapshotIfObserved()
                     },
                     "AdSinkDNSVpnReload",
                 ).start()
             }
-            return START_STICKY
+            return START_NOT_STICKY
         }
 
         val persistedState = BootAutoStartHelper.readState(filesDir)
@@ -259,7 +453,17 @@ class AdSinkDnsVpnService : VpnService() {
             notificationsEnabled = persistedState.notificationsEnabled
         }
 
-        startForegroundWithNotification()
+        val startedAsFgs = intent?.getBooleanExtra(
+            EXTRA_STARTED_AS_FGS,
+            action != ACTION_START,
+        ) ?: true
+        val forceRestartEngine = intent?.getBooleanExtra(EXTRA_FORCE_RESTART_ENGINE, false) ?: false
+
+        if (notificationsEnabled || startedAsFgs) {
+            startForegroundWithNotification(starting = true)
+        } else {
+            cancelOngoingNotification()
+        }
 
         val requestedPort = intent?.getIntExtra(
             EXTRA_DNS_PORT,
@@ -272,31 +476,115 @@ class AdSinkDnsVpnService : VpnService() {
         }
 
         if (isRunning.get() && tunInterface != null && activeDnsPort == validPort) {
-            return START_STICKY
+            val engineHealthy = !forceRestartEngine &&
+                VpnRustBridge.isEngineRunning() &&
+                !DnsForwarder.isPrimaryInCooldown() &&
+                !dnsEngineStartFailed
+            if (!engineHealthy) {
+                val dir = runtimeDataDir()
+                Thread(
+                    {
+                        val ok = VpnRustBridge.reload(dir, validPort)
+                        if (ok) {
+                            dnsEngineStartFailed = false
+                            DnsForwarder.resetCircuitBreaker()
+                            if (activeAlertCause == VpnNotificationPolicy.TerminationCause.DNS_FILTER_STOPPED) {
+                                activeAlertCause = null
+                                cancelProtectionInterruptedAlert(this)
+                            }
+                        } else {
+                            dnsEngineStartFailed = true
+                            postDegradedAlert(VpnNotificationPolicy.TerminationCause.DNS_FILTER_STOPPED)
+                        }
+                        updateOngoingNotification()
+                        emitMetricsSnapshotIfObserved()
+                    },
+                    "AdSinkDNSRustEngineRestart",
+                ).start()
+            }
+            isStarting.set(false)
+            cancelAlertIfHealthy(this)
+            if (!notificationsEnabled) {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                cancelOngoingNotification()
+            } else {
+                updateOngoingNotification()
+            }
+            return START_NOT_STICKY
         }
 
         startTunnel(validPort)
-        return START_STICKY
+        if (!notificationsEnabled) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            cancelOngoingNotification()
+        }
+        return START_NOT_STICKY
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        // Schedule a fast 3-5s out-of-process watchdog check in case the OEM task cleaner
-        // (e.g. HyperOS OneKeyClean) SIGKILLs :vpn right after removing the UI task.
-        if (!stoppedExplicitlyByUser && isRunning.get()) {
-            VpnWatchdogJobService.scheduleFastCheck(this)
+        super.onTaskRemoved(rootIntent)
+        val wasDesired = BootAutoStartHelper.readState(filesDir).desiredShieldActive
+        if (!isRunning.get()) {
+            if (!stoppedExplicitlyByUser && wasDesired && terminationCauseHandled == null) {
+                val consentRevoked = try {
+                    VpnService.prepare(this) != null
+                } catch (_: Exception) {
+                    false
+                }
+                val cause = if (consentRevoked) {
+                    VpnNotificationPolicy.TerminationCause.VPN_REVOKED
+                } else {
+                    VpnNotificationPolicy.TerminationCause.ONE_KEY_CLEAN
+                }
+                terminationCauseHandled = cause
+                applyTerminationAlertPolicy(cause, wasDesired)
+            } else {
+                cancelOngoingNotification()
+            }
+        } else if (!stoppedExplicitlyByUser && terminationCauseHandled == null) {
+            val consentRevoked = try {
+                VpnService.prepare(this) != null
+            } catch (_: Exception) {
+                false
+            }
+            if (consentRevoked || tunInterface == null) {
+                val cause = if (consentRevoked) {
+                    VpnNotificationPolicy.TerminationCause.VPN_REVOKED
+                } else {
+                    VpnNotificationPolicy.TerminationCause.TUNNEL_ERROR
+                }
+                terminationCauseHandled = cause
+                applyTerminationAlertPolicy(cause, wasDesired)
+                if (consentRevoked) {
+                    BootAutoStartHelper.updateState(filesDir) { it.copy(desiredShieldActive = false) }
+                }
+                stopVpn()
+            } else if (notificationsEnabled) {
+                try {
+                    startForegroundWithNotification(starting = false)
+                } catch (_: Exception) {
+                    if (!stoppedExplicitlyByUser && terminationCauseHandled == null) {
+                        terminationCauseHandled = VpnNotificationPolicy.TerminationCause.ONE_KEY_CLEAN
+                        applyTerminationAlertPolicy(
+                            VpnNotificationPolicy.TerminationCause.ONE_KEY_CLEAN,
+                            wasDesired,
+                        )
+                        stopVpn()
+                    }
+                }
+            }
         }
     }
 
     override fun onRevoke() {
         val wasDesired = BootAutoStartHelper.readState(filesDir).desiredShieldActive
-        if (!stoppedExplicitlyByUser && wasDesired) {
-            showProtectionInterruptedAlert(
-                context = this,
-                message = "VPN DNS shield was revoked by the system or another VPN. Tap to re-enable protection.",
-                dnsPort = activeDnsPort,
-                notificationsEnabled = notificationsEnabled,
-            )
+        val cause = if (stoppedExplicitlyByUser) {
+            VpnNotificationPolicy.TerminationCause.EXPLICIT_USER_STOP
+        } else {
+            VpnNotificationPolicy.TerminationCause.VPN_REVOKED
         }
+        terminationCauseHandled = cause
+        applyTerminationAlertPolicy(cause, wasDesired)
         BootAutoStartHelper.updateState(filesDir) { it.copy(desiredShieldActive = false) }
         clearVpnActiveMarker()
         stopVpn()
@@ -304,33 +592,120 @@ class AdSinkDnsVpnService : VpnService() {
     }
 
     override fun onDestroy() {
-        val wasDesired = BootAutoStartHelper.readState(filesDir).desiredShieldActive
-        if (!stoppedExplicitlyByUser && wasDesired) {
-            showProtectionInterruptedAlert(
-                context = this,
-                message = "VPN DNS shield was stopped unexpectedly (app closed or system kill). Tap to restart protection.",
-                dnsPort = activeDnsPort,
-                notificationsEnabled = notificationsEnabled,
-            )
+        if (terminationCauseHandled == null) {
+            val wasDesired = BootAutoStartHelper.readState(filesDir).desiredShieldActive
+            val consentRevoked = !stoppedExplicitlyByUser && try {
+                VpnService.prepare(this) != null
+            } catch (_: Exception) {
+                false
+            }
+            val cause = when {
+                stoppedExplicitlyByUser -> VpnNotificationPolicy.TerminationCause.EXPLICIT_USER_STOP
+                consentRevoked -> VpnNotificationPolicy.TerminationCause.VPN_REVOKED
+                else -> VpnNotificationPolicy.TerminationCause.UNKNOWN_SYSTEM_KILL
+            }
+            terminationCauseHandled = cause
+            applyTerminationAlertPolicy(cause, wasDesired)
         }
         stopVpn()
         super.onDestroy()
     }
 
-    private fun startForegroundWithNotification() {
-        val notification = buildNotification()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+    private fun postDegradedAlert(cause: VpnNotificationPolicy.TerminationCause) {
+        val wasDesired = BootAutoStartHelper.readState(filesDir).desiredShieldActive
+        val decision = VpnNotificationPolicy.buildInterruptedAlertDecision(
+            cause = cause,
+            desiredShieldActive = wasDesired,
+        )
+        if (decision.shouldNotify) {
+            activeAlertCause = cause
+            showProtectionInterruptedAlert(
+                context = this,
+                title = decision.title,
+                message = decision.message,
+                dnsPort = activeDnsPort,
+                notificationsEnabled = notificationsEnabled,
+                cause = cause,
+                showRestartAction = decision.showRestartAction,
+                cancelOngoing = decision.shouldCancelOngoingNotification,
             )
+        }
+    }
+
+    private fun applyTerminationAlertPolicy(
+        cause: VpnNotificationPolicy.TerminationCause,
+        desiredShieldActive: Boolean,
+    ) {
+        val decision = VpnNotificationPolicy.buildInterruptedAlertDecision(
+            cause = cause,
+            desiredShieldActive = desiredShieldActive,
+        )
+        if (decision.shouldCancelOngoingNotification) {
+            cancelOngoingNotification()
+        }
+        if (decision.shouldCancelAlertNotification) {
+            activeAlertCause = null
+            cancelProtectionInterruptedAlert(this)
+        }
+        if (decision.shouldNotify) {
+            activeAlertCause = cause
+            showProtectionInterruptedAlert(
+                context = this,
+                title = decision.title,
+                message = decision.message,
+                dnsPort = activeDnsPort,
+                notificationsEnabled = notificationsEnabled,
+                cause = cause,
+                showRestartAction = decision.showRestartAction,
+                cancelOngoing = decision.shouldCancelOngoingNotification,
+            )
+        }
+    }
+
+    private fun cancelOngoingNotification() {
+        try {
+            getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun updateOngoingNotification() {
+        if (!isRunning.get() || !notificationsEnabled) return
+        try {
+            val manager = getSystemService(NotificationManager::class.java)
+            manager?.notify(NOTIFICATION_ID, buildNotification())
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun startForegroundWithNotification(starting: Boolean = false) {
+        val notification = buildNotification(starting = starting)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            try {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SYSTEM_EXEMPTED,
+                )
+            } catch (_: SecurityException) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+                )
+            } catch (_: IllegalArgumentException) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+                )
+            }
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
     }
 
-    private fun buildNotification(): Notification {
+    private fun buildNotification(starting: Boolean = false): Notification {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 NOTIFICATION_CHANNEL_ID,
@@ -366,13 +741,18 @@ class AdSinkDnsVpnService : VpnService() {
         val blocked = blockedQueriesCount.get()
         val total = totalQueriesCount.get()
         val spec = VpnNotificationPolicy.buildOngoingNotificationSpec(
-            tunnelRunning = isRunning.get(),
-            rustEngineRunning = VpnRustBridge.isEngineRunning(),
+            tunnelRunning = isRunning.get() || starting,
+            rustEngineRunning = !starting && !dnsEngineStartFailed && VpnRustBridge.isEngineRunning(),
             primaryInCooldown = DnsForwarder.isPrimaryInCooldown(),
             notificationsEnabled = notificationsEnabled,
             blockedCount = blocked,
             totalCount = total,
+            networkAvailable = physicalNetworkAvailable,
         )
+        if (spec.cancelAlertId != 0) {
+            activeAlertCause = null
+            cancelProtectionInterruptedAlert(this)
+        }
         val statusText = spec.contentText
 
         val stopIntent = Intent(this, AdSinkDnsVpnService::class.java).apply {
@@ -452,6 +832,16 @@ class AdSinkDnsVpnService : VpnService() {
         }
 
         if (established == null) {
+            isStarting.set(false)
+            val wasDesired = BootAutoStartHelper.readState(filesDir).desiredShieldActive
+            if (!stoppedExplicitlyByUser && wasDesired) {
+                terminationCauseHandled = VpnNotificationPolicy.TerminationCause.VPN_REVOKED
+                applyTerminationAlertPolicy(
+                    VpnNotificationPolicy.TerminationCause.VPN_REVOKED,
+                    wasDesired,
+                )
+                BootAutoStartHelper.updateState(filesDir) { it.copy(desiredShieldActive = false) }
+            }
             stopVpn()
             return
         }
@@ -460,9 +850,16 @@ class AdSinkDnsVpnService : VpnService() {
         tunOutput = FileOutputStream(established.fileDescriptor)
         activeDnsPort = localDnsPort
         stoppedExplicitlyByUser = false
+        terminationCauseHandled = null
+        dnsEngineStartFailed = false
+        rustEngineInitCompleted = false
+        totalQueriesCount.set(0L)
+        blockedQueriesCount.set(0L)
+        lastNotificationUpdateMs.set(0L)
         isRunning.set(true)
+        isStarting.set(false)
+        activeAlertCause = null
         cancelProtectionInterruptedAlert(this)
-        VpnWatchdogJobService.schedule(this)
         writeVpnActiveMarker()
         val alwaysOn = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             isAlwaysOn
@@ -477,18 +874,37 @@ class AdSinkDnsVpnService : VpnService() {
                 alwaysOnVpnEnabled = alwaysOn,
             )
         }
+        registerPhysicalNetworkCallback()
+        DnsForwarder.onPrimaryCooldownChanged = { inCooldown ->
+            if (isRunning.get() && rustEngineInitCompleted) {
+                if (inCooldown) {
+                    updateOngoingNotification()
+                    postDegradedAlert(VpnNotificationPolicy.TerminationCause.DNS_FILTER_STOPPED)
+                } else {
+                    if (activeAlertCause == VpnNotificationPolicy.TerminationCause.DNS_FILTER_STOPPED) {
+                        activeAlertCause = null
+                        cancelProtectionInterruptedAlert(this)
+                    }
+                    updateOngoingNotification()
+                }
+            }
+        }
         DnsForwarder.resetCircuitBreaker()
 
         val dir = runtimeDataDir()
         Thread(
             {
-                VpnRustBridge.start(dir, localDnsPort)
-                DnsForwarder.resetCircuitBreaker()
-                writeLiveMetricsSnapshot()
-                if (isRunning.get()) {
-                    val manager = getSystemService(NotificationManager::class.java)
-                    manager?.notify(NOTIFICATION_ID, buildNotification())
+                val startedOk = VpnRustBridge.start(dir, localDnsPort)
+                rustEngineInitCompleted = true
+                if (startedOk) {
+                    dnsEngineStartFailed = false
+                    DnsForwarder.resetCircuitBreaker()
+                } else {
+                    dnsEngineStartFailed = true
+                    postDegradedAlert(VpnNotificationPolicy.TerminationCause.DNS_FILTER_STOPPED)
                 }
+                emitMetricsSnapshotIfObserved()
+                updateOngoingNotification()
             },
             "AdSinkDNSRustEngineInit",
         ).start()
@@ -511,6 +927,120 @@ class AdSinkDnsVpnService : VpnService() {
         thread.start()
     }
 
+    private fun hasAnyPhysicalInternetNetwork(cm: ConnectivityManager): Boolean {
+        @Suppress("DEPRECATION")
+        return cm.allNetworks.any { network ->
+            val caps = cm.getNetworkCapabilities(network)
+            caps != null &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+        }
+    }
+
+    private fun registerPhysicalNetworkCallback() {
+        unregisterPhysicalNetworkCallback()
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return
+        availablePhysicalNetworks.clear()
+        val request = NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            .build()
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                availablePhysicalNetworks.add(network.networkHandle)
+                if (!physicalNetworkAvailable) {
+                    physicalNetworkAvailable = true
+                    try {
+                        setUnderlyingNetworks(null)
+                    } catch (_: Exception) {
+                    }
+                    if (activeAlertCause == VpnNotificationPolicy.TerminationCause.NETWORK_LOST) {
+                        activeAlertCause = null
+                        cancelProtectionInterruptedAlert(this@AdSinkDnsVpnService)
+                    }
+                    updateOngoingNotification()
+                }
+            }
+
+            override fun onLost(network: Network) {
+                availablePhysicalNetworks.remove(network.networkHandle)
+                if (availablePhysicalNetworks.isEmpty() && !hasAnyPhysicalInternetNetwork(cm)) {
+                    if (physicalNetworkAvailable) {
+                        physicalNetworkAvailable = false
+                        updateOngoingNotification()
+                        postDegradedAlert(VpnNotificationPolicy.TerminationCause.NETWORK_LOST)
+                    }
+                }
+            }
+
+            override fun onCapabilitiesChanged(
+                network: Network,
+                networkCapabilities: NetworkCapabilities,
+            ) {
+                val hasInternet = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                    networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                if (hasInternet) {
+                    availablePhysicalNetworks.add(network.networkHandle)
+                    if (!physicalNetworkAvailable) {
+                        physicalNetworkAvailable = true
+                        try {
+                            setUnderlyingNetworks(null)
+                        } catch (_: Exception) {
+                        }
+                        if (activeAlertCause == VpnNotificationPolicy.TerminationCause.NETWORK_LOST) {
+                            activeAlertCause = null
+                            cancelProtectionInterruptedAlert(this@AdSinkDnsVpnService)
+                        }
+                        updateOngoingNotification()
+                    }
+                } else {
+                    availablePhysicalNetworks.remove(network.networkHandle)
+                    if (availablePhysicalNetworks.isEmpty() && !hasAnyPhysicalInternetNetwork(cm)) {
+                        if (physicalNetworkAvailable) {
+                            physicalNetworkAvailable = false
+                            updateOngoingNotification()
+                            postDegradedAlert(VpnNotificationPolicy.TerminationCause.NETWORK_LOST)
+                        }
+                    }
+                }
+            }
+        }
+        try {
+            cm.registerNetworkCallback(request, callback)
+            networkCallback = callback
+            // Synchronous initial seed so starting while already offline surfaces immediately
+            @Suppress("DEPRECATION")
+            for (net in cm.allNetworks) {
+                val caps = cm.getNetworkCapabilities(net)
+                if (caps != null &&
+                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                ) {
+                    availablePhysicalNetworks.add(net.networkHandle)
+                }
+            }
+            if (availablePhysicalNetworks.isEmpty()) {
+                physicalNetworkAvailable = false
+                updateOngoingNotification()
+                postDegradedAlert(VpnNotificationPolicy.TerminationCause.NETWORK_LOST)
+            } else {
+                physicalNetworkAvailable = true
+            }
+        } catch (_: Exception) {
+            physicalNetworkAvailable = true
+        }
+    }
+
+    private fun unregisterPhysicalNetworkCallback() {
+        val cb = networkCallback ?: return
+        networkCallback = null
+        availablePhysicalNetworks.clear()
+        try {
+            getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(cb)
+        } catch (_: Exception) {
+        }
+    }
+
     private fun runTunReadLoop(
         pfd: ParcelFileDescriptor,
         localDnsPort: Int,
@@ -519,36 +1049,48 @@ class AdSinkDnsVpnService : VpnService() {
         val input = FileInputStream(pfd.fileDescriptor)
         val buffer = ByteArray(TUN_READ_BUFFER_SIZE)
 
-        while (isRunning.get() && !Thread.currentThread().isInterrupted) {
-            val bytesRead = try {
-                input.read(buffer)
-            } catch (_: IOException) {
-                break
-            }
-            if (bytesRead <= 0) {
-                if (bytesRead < 0) break
-                try {
-                    Thread.sleep(5)
-                } catch (_: InterruptedException) {
+        try {
+            while (isRunning.get() && !Thread.currentThread().isInterrupted) {
+                val bytesRead = try {
+                    input.read(buffer)
+                } catch (_: IOException) {
                     break
                 }
-                continue
-            }
+                if (bytesRead <= 0) {
+                    if (bytesRead < 0) break
+                    try {
+                        Thread.sleep(5)
+                    } catch (_: InterruptedException) {
+                        break
+                    }
+                    continue
+                }
 
-            when (val parsed = DnsVpnPacketCodec.parseIpPacket(buffer, bytesRead)) {
-                is DnsVpnPacketCodec.ParsedVpnPacket.UdpDnsQuery -> {
-                    executor.execute {
-                        handleUdpDnsQuery(parsed, localDnsPort)
+                when (val parsed = DnsVpnPacketCodec.parseIpPacket(buffer, bytesRead)) {
+                    is DnsVpnPacketCodec.ParsedVpnPacket.UdpDnsQuery -> {
+                        executor.execute {
+                            handleUdpDnsQuery(parsed, localDnsPort)
+                        }
+                    }
+                    is DnsVpnPacketCodec.ParsedVpnPacket.TcpDnsPacket -> {
+                        executor.execute {
+                            handleTcpDnsPacket(parsed, localDnsPort)
+                        }
+                    }
+                    is DnsVpnPacketCodec.ParsedVpnPacket.Ignored -> {
+                        // Non-DNS or malformed/fragmented traffic ignored cleanly.
                     }
                 }
-                is DnsVpnPacketCodec.ParsedVpnPacket.TcpDnsPacket -> {
-                    executor.execute {
-                        handleTcpDnsPacket(parsed, localDnsPort)
-                    }
-                }
-                is DnsVpnPacketCodec.ParsedVpnPacket.Ignored -> {
-                    // Non-DNS or malformed/fragmented traffic ignored cleanly.
-                }
+            }
+        } finally {
+            if (isRunning.get() && !stoppedExplicitlyByUser && terminationCauseHandled == null) {
+                val wasDesired = BootAutoStartHelper.readState(filesDir).desiredShieldActive
+                terminationCauseHandled = VpnNotificationPolicy.TerminationCause.TUNNEL_ERROR
+                applyTerminationAlertPolicy(
+                    VpnNotificationPolicy.TerminationCause.TUNNEL_ERROR,
+                    wasDesired,
+                )
+                stopVpn()
             }
         }
     }
@@ -857,6 +1399,12 @@ class AdSinkDnsVpnService : VpnService() {
     @Synchronized
     private fun teardownTunnelResources() {
         isRunning.set(false)
+        isStarting.set(false)
+        rustEngineInitCompleted = false
+        dnsEngineStartFailed = false
+        physicalNetworkAvailable = true
+        DnsForwarder.onPrimaryCooldownChanged = null
+        unregisterPhysicalNetworkCallback()
         VpnRustBridge.stop()
         tcpSessions.clear()
         readerThread?.interrupt()
@@ -881,6 +1429,7 @@ class AdSinkDnsVpnService : VpnService() {
     private fun stopVpn() {
         teardownTunnelResources()
         stopForeground(STOP_FOREGROUND_REMOVE)
+        cancelOngoingNotification()
         stopSelf()
     }
 
@@ -892,21 +1441,6 @@ class AdSinkDnsVpnService : VpnService() {
         return dir.absolutePath
     }
 
-    private fun writeLiveMetricsSnapshot() {
-        val json = VpnRustBridge.getMetricsJson() ?: return
-        if (json.length < 4) return
-        try {
-            val tmp = File(filesDir, "vpn_live_metrics.json.tmp")
-            val dest = File(filesDir, "vpn_live_metrics.json")
-            tmp.writeText(json)
-            if (!tmp.renameTo(dest)) {
-                dest.writeText(json)
-                tmp.delete()
-            }
-        } catch (_: IOException) {
-        }
-    }
-
     private fun recordDnsResponseAndMaybeNotify(dnsResp: ByteArray) {
         totalQueriesCount.incrementAndGet()
         if (isSinkholedResponse(dnsResp)) {
@@ -915,26 +1449,17 @@ class AdSinkDnsVpnService : VpnService() {
         val now = System.currentTimeMillis()
         val prev = lastNotificationUpdateMs.get()
         if (now - prev >= 1500L && lastNotificationUpdateMs.compareAndSet(prev, now)) {
-            writeLiveMetricsSnapshot()
-            if (notificationsEnabled) {
-                val manager = getSystemService(NotificationManager::class.java)
-                manager?.notify(NOTIFICATION_ID, buildNotification())
+            if (notificationsEnabled && isRunning.get()) {
+                updateOngoingNotification()
+            }
+            if (metricsEventSink != null) {
+                emitMetricsSnapshotIfObserved()
             }
         }
     }
 
     private fun isSinkholedResponse(dnsResp: ByteArray): Boolean {
-        if (dnsResp.size < 12) return false
-        val rcode = dnsResp[3].toInt() and 0x0F
-        if (rcode == 3) return true
-        val ancount = ((dnsResp[6].toInt() and 0xFF) shl 8) or (dnsResp[7].toInt() and 0xFF)
-        if (ancount <= 0) return false
-        val n = dnsResp.size
-        return n >= 16 &&
-            dnsResp[n - 1] == 0.toByte() &&
-            dnsResp[n - 2] == 0.toByte() &&
-            dnsResp[n - 3] == 0.toByte() &&
-            dnsResp[n - 4] == 0.toByte()
+        return VpnNotificationPolicy.isSinkholedDnsResponse(dnsResp)
     }
 
     private fun writeVpnActiveMarker() {

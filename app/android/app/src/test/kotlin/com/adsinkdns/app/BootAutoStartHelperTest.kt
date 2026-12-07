@@ -98,11 +98,13 @@ class BootAutoStartHelperTest {
 
             // Simulate user tapping Stop in notification
             BootAutoStartHelper.updateState(tmpDir) {
-                it.copy(desiredShieldActive = false)
+                it.copy(desiredShieldActive = false, lastHandledExitTimestamp = 1796425000000L)
             }
             val afterStop = BootAutoStartHelper.readState(tmpDir)
             assertTrue(afterStop.launchAtStartup)
             assertFalse(afterStop.desiredShieldActive)
+            assertFalse(afterStop.notificationsEnabled)
+            assertEquals(1796425000000L, afterStop.lastHandledExitTimestamp)
         } finally {
             tmpDir.deleteRecursively()
         }

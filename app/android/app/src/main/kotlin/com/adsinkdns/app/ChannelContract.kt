@@ -6,6 +6,7 @@ package com.adsinkdns.app
  */
 object ChannelContract {
     const val VPN_CHANNEL = "com.adsinkdns.app/vpn"
+    const val VPN_METRICS_EVENT_CHANNEL = "com.adsinkdns.app/vpn_metrics"
     const val METHOD_START_VPN = "startVpn"
     const val METHOD_STOP_VPN = "stopVpn"
     const val METHOD_IS_VPN_ACTIVE = "isVpnActive"
@@ -19,7 +20,9 @@ object ChannelContract {
     const val METHOD_OPEN_VPN_SETTINGS = "openVpnSettings"
     const val METHOD_OPEN_BATTERY_SETTINGS = "openBatterySettings"
     const val METHOD_GET_KEEP_ALIVE_STATUS = "getKeepAliveStatus"
+    const val METHOD_GET_PENDING_INTERRUPTION_CAUSE = "getPendingInterruptionCause"
     const val METHOD_GET_DATA_DIR = "getDataDir"
+    const val EXTRA_RESTART_SHIELD = "com.adsinkdns.app.EXTRA_RESTART_SHIELD"
     const val ARG_ENABLED = "enabled"
     const val ARG_URL = "url"
 

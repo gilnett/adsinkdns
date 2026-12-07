@@ -125,6 +125,8 @@ class _AdSinkDnsAppState extends State<AdSinkDnsApp>
     with WidgetsBindingObserver {
   static const MethodChannel _vpnChannel =
       MethodChannel('com.adsinkdns.app/vpn');
+  static const EventChannel _vpnMetricsChannel =
+      EventChannel('com.adsinkdns.app/vpn_metrics');
   static const MethodChannel _qrCameraChannel =
       MethodChannel('com.adsinkdns.app/qr_camera');
   static const MethodChannel _trayChannel =
@@ -159,7 +161,6 @@ class _AdSinkDnsAppState extends State<AdSinkDnsApp>
   bool _isSendingLanSync = false;
   bool _isAutoSyncing = false;
   bool _autoDetectLanPeers = true;
-  int _pollTickCount = 0;
   String? _lastVpnSyncedConfigHash;
   bool _killSwitchArmed = true;
   bool _screenOffCutoff = true;
@@ -189,8 +190,8 @@ class _AdSinkDnsAppState extends State<AdSinkDnsApp>
   ConfigSyncInspectDto? _inspectedSyncPayload;
   String? _statusBannerMessage;
   bool _statusBannerIsError = false;
-  Timer? _liveDashboardTimer;
-  bool _isPollingDashboard = false;
+  StreamSubscription<dynamic>? _vpnMetricsSub;
+  bool _isRefreshingDashboard = false;
 
   final TextEditingController _customFilterInputController =
       TextEditingController(text: 'https://adaway.org/hosts.txt');
@@ -241,8 +242,27 @@ class _AdSinkDnsAppState extends State<AdSinkDnsApp>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      _attachVpnMetricsStream();
       unawaited(_refreshAndroidKeepAliveStatus());
+      unawaited(_syncAndroidVpnActiveState());
+      unawaited(_refreshDashboardOnce());
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      _detachVpnMetricsStream();
     }
+  }
+
+  Future<void> _syncAndroidVpnActiveState() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    try {
+      final active =
+          await _vpnChannel.invokeMethod<bool>('isVpnActive') ?? false;
+      if (mounted && active != _shieldActive) {
+        setState(() => _shieldActive = active);
+      }
+    } catch (_) {}
   }
 
   void _initDefaultCatalogAndLogs() {
@@ -347,13 +367,13 @@ class _AdSinkDnsAppState extends State<AdSinkDnsApp>
   void didUpdateWidget(covariant AdSinkDnsApp oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.engine != widget.engine) {
-      _liveDashboardTimer?.cancel();
+      _detachVpnMetricsStream();
       _bindEngine(widget.engine);
     }
   }
 
   Future<void> _bindEngine(AdSinkDnsEngine? eng) async {
-    _liveDashboardTimer?.cancel();
+    _detachVpnMetricsStream();
     if (eng == null) return;
 
     // When attached to a real native engine, start counters at 0 (0.0% block rate)
@@ -364,13 +384,8 @@ class _AdSinkDnsAppState extends State<AdSinkDnsApp>
     });
 
     await _reconcilePersistedRuntimeState(eng);
-
-    await _pollLiveDashboard();
-
-    _liveDashboardTimer = Timer.periodic(
-      const Duration(milliseconds: 600),
-      (_) => _pollLiveDashboard(),
-    );
+    await _refreshDashboardOnce();
+    _attachVpnMetricsStream();
   }
 
   /// Restores the exact persisted enabled/disabled state across normal close,
@@ -418,19 +433,41 @@ class _AdSinkDnsAppState extends State<AdSinkDnsApp>
           <String, Object?>{'enabled': dash.androidNotificationsEnabled},
         );
 
+        final pendingInterruption = await _vpnChannel
+            .invokeMethod<String>('getPendingInterruptionCause');
+
         if (desiredActive) {
           await eng.startProtection();
+          bool shieldNowActive = vpnActive;
+          bool startFailed = false;
           if (!vpnActive) {
-            final started = await _vpnChannel.invokeMethod<bool>(
-                  'startVpn',
-                  <String, Object?>{'dnsPort': 15353},
-                ) ??
-                false;
-            if (mounted) {
-              setState(() => _shieldActive = started);
+            try {
+              shieldNowActive = await _vpnChannel.invokeMethod<bool>(
+                    'startVpn',
+                    <String, Object?>{'dnsPort': 15353},
+                  ) ??
+                  false;
+              if (!shieldNowActive) startFailed = true;
+            } catch (_) {
+              shieldNowActive = false;
+              startFailed = true;
             }
-          } else if (mounted) {
-            setState(() => _shieldActive = true);
+          }
+          if (mounted) {
+            setState(() {
+              _shieldActive = shieldNowActive;
+              if (shieldNowActive) {
+                _statusBannerMessage = null;
+                _statusBannerIsError = false;
+              }
+            });
+            if (startFailed) {
+              final fallbackMsg = (pendingInterruption != null &&
+                      pendingInterruption.isNotEmpty)
+                  ? pendingInterruption
+                  : 'VPN permission was not granted';
+              _showStatusBanner(fallbackMsg, isError: true);
+            }
           }
         } else {
           await eng.stopProtection();
@@ -438,7 +475,11 @@ class _AdSinkDnsAppState extends State<AdSinkDnsApp>
             await _vpnChannel.invokeMethod<bool>('stopVpn');
           }
           if (mounted) {
-            setState(() => _shieldActive = false);
+            setState(() {
+              _shieldActive = false;
+              _statusBannerMessage = null;
+              _statusBannerIsError = false;
+            });
           }
         }
       } catch (_) {}
@@ -555,10 +596,30 @@ ipconfig /flushdns | Out-Null
     }
   }
 
-  Future<void> _pollLiveDashboard() async {
+  void _attachVpnMetricsStream() {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    if (widget.engine == null || _vpnMetricsSub != null) return;
+    try {
+      _vpnMetricsSub = _vpnMetricsChannel.receiveBroadcastStream().listen(
+        (dynamic event) {
+          if (event is String) {
+            _applyAndroidVpnMetricsJson(event);
+          }
+        },
+        onError: (_) {},
+      );
+    } catch (_) {}
+  }
+
+  void _detachVpnMetricsStream() {
+    _vpnMetricsSub?.cancel();
+    _vpnMetricsSub = null;
+  }
+
+  Future<void> _refreshDashboardOnce() async {
     final eng = widget.engine;
-    if (eng == null || _isPollingDashboard || !mounted) return;
-    _isPollingDashboard = true;
+    if (eng == null || _isRefreshingDashboard || !mounted) return;
+    _isRefreshingDashboard = true;
     try {
       final dash = await eng.getDashboardState();
       if (!mounted) return;
@@ -606,15 +667,8 @@ ipconfig /flushdns | Out-Null
           }
           _lastVpnSyncedConfigHash = dash.configHash;
         }
-        if (_shieldActive) {
-          _mergeAndroidVpnLiveMetrics();
-        }
       }
-      _pollTickCount++;
-      if (!_isUserRole &&
-          _lanSyncEnabled &&
-          _autoDetectLanPeers &&
-          _pollTickCount % 5 == 0) {
+      if (!_isUserRole && _lanSyncEnabled && _autoDetectLanPeers) {
         final peers = await eng.listLanPeers();
         if (mounted) {
           final changedPeers = peers.length != _lanPeers.length ||
@@ -649,18 +703,13 @@ ipconfig /flushdns | Out-Null
       }
     } catch (_) {
     } finally {
-      _isPollingDashboard = false;
+      _isRefreshingDashboard = false;
     }
   }
 
-  void _mergeAndroidVpnLiveMetrics() {
-    final baseDir = widget.filesDir;
-    if (baseDir == null || baseDir.isEmpty || !mounted) return;
+  void _applyAndroidVpnMetricsJson(String raw) {
+    if (!mounted || raw.length < 4) return;
     try {
-      final file = File('$baseDir${Platform.pathSeparator}vpn_live_metrics.json');
-      if (!file.existsSync()) return;
-      final raw = file.readAsStringSync();
-      if (raw.length < 4) return;
       final decoded = jsonDecode(raw);
       if (decoded is! Map<String, dynamic>) return;
 
@@ -786,7 +835,7 @@ ipconfig /flushdns | Out-Null
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _liveDashboardTimer?.cancel();
+    _detachVpnMetricsStream();
     _customFilterInputController.dispose();
     _pcCustomRuleController.dispose();
     _dnsLookupController.dispose();
@@ -798,6 +847,7 @@ ipconfig /flushdns | Out-Null
 
   bool get _isDark => _theme == ThemeModePreference.dark;
   bool get _isUserRole => _deviceRole == 'user';
+  bool get _isAndroid => !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
 
   String _formatTimeHHMM(int unixSecs) {
     final dt = DateTime.fromMillisecondsSinceEpoch(unixSecs * 1000).toLocal();
@@ -877,7 +927,7 @@ ipconfig /flushdns | Out-Null
 
   Future<void> _openExternalUrl(String url) async {
     try {
-      if (Platform.isAndroid) {
+      if (_isAndroid) {
         await _vpnChannel.invokeMethod<void>(
           'openExternalUrl',
           <String, Object?>{'url': url},
@@ -1425,7 +1475,7 @@ ipconfig /flushdns | Out-Null
 
   Future<void> _toggleAndroidNotifications() async {
     final next = !_androidNotificationsEnabled;
-    if (next && Platform.isAndroid) {
+    if (next && _isAndroid) {
       try {
         final granted = await _vpnChannel.invokeMethod<bool>(
           'requestNotificationPermission',
@@ -1437,7 +1487,7 @@ ipconfig /flushdns | Out-Null
       } catch (_) {}
     }
     setState(() => _androidNotificationsEnabled = next);
-    if (Platform.isAndroid) {
+    if (_isAndroid) {
       try {
         await _vpnChannel.invokeMethod<void>(
           'setNotificationsEnabled',
@@ -1741,12 +1791,12 @@ ipconfig /flushdns | Out-Null
                     style: TextStyle(fontSize: 13, color: _textMain),
                   ),
                   const SizedBox(height: 10),
-                  if (Platform.isAndroid) ...<Widget>[
+                  if (_isAndroid) ...<Widget>[
                     _buildSettingToggleCard(
                       toggleKey: const Key('onboarding_notif_toggle'),
-                      title: 'Enable Silent Status Notification',
+                      title: 'Notifications',
                       subtitle:
-                          'Shows live blocked queries and keeps protection visible',
+                          'Show live VPN status notification (interruption alerts remain active)',
                       value: _androidNotificationsEnabled,
                       onChanged: (_) => _toggleAndroidNotifications(),
                     ),
@@ -4087,13 +4137,33 @@ ipconfig /flushdns | Out-Null
           value: _safeSearchEnabled,
           onChanged: (_) => _toggleSafeSearch(),
         ),
-        if (Platform.isAndroid)
+        if (_isAndroid)
           _buildSettingToggleCard(
             toggleKey: const Key('setting_android_notifications_toggle'),
-            title: 'Notifications (Live Status & Alerts)',
-            subtitle: 'Show live DNS stats and Protection Interrupted security alerts',
+            title: 'Notifications',
+            subtitle:
+                'Show live VPN status notification (interruption alerts remain active)',
             value: _androidNotificationsEnabled,
             onChanged: (_) => _toggleAndroidNotifications(),
+          ),
+        if (_isAndroid &&
+            !_androidNotificationsEnabled &&
+            !_alwaysOnVpnEnabled &&
+            !_batteryUnrestricted)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 9),
+            child: Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: _bgCard,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: _borderSubtle),
+              ),
+              child: Text(
+                'Tip: When status notification is off, enable Unrestricted Battery or Always-on VPN below so Android does not stop the shield in the background.',
+                style: TextStyle(fontSize: 11.5, color: _textSub),
+              ),
+            ),
           ),
         if (Platform.isWindows || Platform.isMacOS)
           _buildSettingToggleCard(
@@ -4105,14 +4175,14 @@ ipconfig /flushdns | Out-Null
           ),
         _buildSettingToggleCard(
           toggleKey: const Key('setting_launch_at_startup_toggle'),
-          title: Platform.isAndroid ? 'Start on Boot' : 'Launch at Startup',
-          subtitle: Platform.isAndroid
+          title: _isAndroid ? 'Start on Boot' : 'Launch at Startup',
+          subtitle: _isAndroid
               ? 'Start DNS VPN shield automatically on reboot without opening UI'
               : 'Launch automatically on login and restore active/inactive settings',
           value: _launchAtStartup,
           onChanged: (_) => _toggleLaunchAtStartup(),
         ),
-        if (Platform.isAndroid) _buildAndroidKeepAliveCard(),
+        if (_isAndroid) _buildAndroidKeepAliveCard(),
         _buildDeviceNameCard(),
         _buildRoleSelectorCard(),
         Padding(
@@ -5661,22 +5731,22 @@ ipconfig /flushdns | Out-Null
                       _buildSettingToggleCard(
                         toggleKey:
                             const Key('setting_launch_at_startup_toggle'),
-                        title: Platform.isAndroid
+                        title: _isAndroid
                             ? 'Start on Boot'
                             : 'Launch at Startup',
-                        subtitle: Platform.isAndroid
+                        subtitle: _isAndroid
                             ? 'Start DNS VPN shield automatically on reboot without opening UI'
                             : 'Launch automatically on login and restore active/inactive settings',
                         value: _launchAtStartup,
                         onChanged: (_) => _toggleLaunchAtStartup(),
                       ),
-                      if (Platform.isAndroid)
+                      if (_isAndroid)
                         _buildSettingToggleCard(
                           toggleKey:
                               const Key('setting_android_notifications_toggle'),
-                          title: 'Notifications (Live Status & Alerts)',
+                          title: 'Notifications',
                           subtitle:
-                              'Show live DNS stats and Protection Interrupted security alerts',
+                              'Show live VPN status notification (interruption alerts remain active)',
                           value: _androidNotificationsEnabled,
                           onChanged: (_) => _toggleAndroidNotifications(),
                         ),

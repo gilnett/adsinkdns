@@ -19,6 +19,27 @@ class PackageReplacedReceiver : BroadcastReceiver() {
         } catch (_: Exception) {
             false
         }
+        if (!hasVpnConsent) {
+            if (state.desiredShieldActive) {
+                val decision = VpnNotificationPolicy.buildInterruptedAlertDecision(
+                    cause = VpnNotificationPolicy.TerminationCause.VPN_REVOKED,
+                    desiredShieldActive = true,
+                )
+                if (decision.shouldNotify) {
+                    AdSinkDnsVpnService.showProtectionInterruptedAlert(
+                        context = context,
+                        title = decision.title,
+                        message = decision.message,
+                        dnsPort = state.dnsPort,
+                        notificationsEnabled = state.notificationsEnabled,
+                        cause = VpnNotificationPolicy.TerminationCause.VPN_REVOKED,
+                        showRestartAction = decision.showRestartAction,
+                        cancelOngoing = decision.shouldCancelOngoingNotification,
+                    )
+                }
+            }
+            return
+        }
         if (!BootAutoStartHelper.shouldAutoStartVpn(action, state, hasVpnConsent)) {
             return
         }
@@ -30,6 +51,10 @@ class PackageReplacedReceiver : BroadcastReceiver() {
                 AdSinkDnsVpnService.EXTRA_NOTIFICATIONS_ENABLED,
                 state.notificationsEnabled,
             )
+            putExtra(
+                AdSinkDnsVpnService.EXTRA_STARTED_AS_FGS,
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.O,
+            )
         }
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -38,7 +63,22 @@ class PackageReplacedReceiver : BroadcastReceiver() {
                 context.startService(startIntent)
             }
         } catch (_: Exception) {
-            // Best-effort resume; user can re-enable from app if OS restricts background start.
+            val decision = VpnNotificationPolicy.buildInterruptedAlertDecision(
+                cause = VpnNotificationPolicy.TerminationCause.UNKNOWN_SYSTEM_KILL,
+                desiredShieldActive = state.desiredShieldActive,
+            )
+            if (decision.shouldNotify) {
+                AdSinkDnsVpnService.showProtectionInterruptedAlert(
+                    context = context,
+                    title = decision.title,
+                    message = decision.message,
+                    dnsPort = state.dnsPort,
+                    notificationsEnabled = state.notificationsEnabled,
+                    cause = VpnNotificationPolicy.TerminationCause.UNKNOWN_SYSTEM_KILL,
+                    showRestartAction = decision.showRestartAction,
+                    cancelOngoing = decision.shouldCancelOngoingNotification,
+                )
+            }
         }
     }
 }

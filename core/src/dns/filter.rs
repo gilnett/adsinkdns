@@ -286,16 +286,24 @@ where
     hashes
 }
 
+struct ParsedFilterList {
+    blocked: HashSet<String>,
+    exceptions: HashSet<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct DnsFilterEngine {
     catalog: Vec<FilterCatalogEntry>,
     catalog_hashes: HashMap<u16, Vec<u64>>,
+    catalog_exception_hashes: HashMap<u16, Vec<u64>>,
     custom_lists: Vec<CustomFilterList>,
     custom_list_hashes: HashMap<String, Vec<u64>>,
+    custom_list_exception_hashes: HashMap<String, Vec<u64>>,
     custom_domains: Vec<CustomDomainRule>,
     manual_hosts_blocklist: HashSet<String>,
     active_hashes: Vec<u64>,
     active_tags: Vec<u16>,
+    active_exception_hashes: Vec<u64>,
     allowlist: HashSet<String>,
 }
 
@@ -356,12 +364,15 @@ impl DnsFilterEngine {
         let mut engine = Self {
             catalog,
             catalog_hashes,
+            catalog_exception_hashes: HashMap::new(),
             custom_lists: Vec::new(),
             custom_list_hashes: HashMap::new(),
+            custom_list_exception_hashes: HashMap::new(),
             custom_domains: Vec::new(),
             manual_hosts_blocklist: HashSet::new(),
             active_hashes: Vec::new(),
             active_tags: Vec::new(),
+            active_exception_hashes: Vec::new(),
             allowlist: HashSet::new(),
         };
         engine.rebuild_active_blocklist();
@@ -545,6 +556,7 @@ impl DnsFilterEngine {
         let orig_len = self.custom_lists.len();
         self.custom_lists.retain(|l| l.url != target);
         self.custom_list_hashes.remove(target);
+        self.custom_list_exception_hashes.remove(target);
         let removed = self.custom_lists.len() != orig_len;
         if removed {
             self.rebuild_active_blocklist();
@@ -602,22 +614,35 @@ impl DnsFilterEngine {
         url_or_catalog_id: &str,
         content: &str,
     ) -> Result<HashSet<String>> {
+        let (blocked, _) = self.import_url_rules_returning_parsed(url_or_catalog_id, content)?;
+        Ok(blocked)
+    }
+
+    pub fn import_url_rules_returning_parsed(
+        &mut self,
+        url_or_catalog_id: &str,
+        content: &str,
+    ) -> Result<(HashSet<String>, HashSet<String>)> {
         let trimmed = url_or_catalog_id.trim();
         if let Some(catalog_id) = self.resolve_catalog_target(trimmed) {
             let parsed = parse_filter_list_content(content);
-            let hashes = sorted_unique_hashes(parsed.iter());
+            let hashes = sorted_unique_hashes(parsed.blocked.iter());
+            let exception_hashes = sorted_unique_hashes(parsed.exceptions.iter());
             let count = hashes.len();
             self.catalog_hashes.insert(catalog_id, hashes);
+            self.catalog_exception_hashes
+                .insert(catalog_id, exception_hashes);
             if let Some(entry) = self.catalog.iter_mut().find(|e| e.id == catalog_id) {
                 entry.rules_count = count;
             }
             self.rebuild_active_blocklist();
-            return Ok(parsed);
+            return Ok((parsed.blocked, parsed.exceptions));
         }
 
         let validated_url = validate_custom_filter_url(trimmed)?;
         let parsed = parse_filter_list_content(content);
-        let hashes = sorted_unique_hashes(parsed.iter());
+        let hashes = sorted_unique_hashes(parsed.blocked.iter());
+        let exception_hashes = sorted_unique_hashes(parsed.exceptions.iter());
         let count = hashes.len();
         if let Some(existing) = self
             .custom_lists
@@ -632,9 +657,57 @@ impl DnsFilterEngine {
                 rules_count: count,
             });
         }
-        self.custom_list_hashes.insert(validated_url, hashes);
+        self.custom_list_hashes
+            .insert(validated_url.clone(), hashes);
+        self.custom_list_exception_hashes
+            .insert(validated_url, exception_hashes);
         self.rebuild_active_blocklist();
-        Ok(parsed)
+        Ok((parsed.blocked, parsed.exceptions))
+    }
+
+    pub fn restore_catalog_cached_exceptions(
+        &mut self,
+        id: u16,
+        domains: &[String],
+    ) -> Result<()> {
+        if !self.catalog.iter().any(|entry| entry.id == id) {
+            return Err(Error::MalformedPayload(format!(
+                "Unknown filter catalog ID: {id}"
+            )));
+        }
+        let hashes = Self::validated_domain_hashes(domains);
+        self.catalog_exception_hashes.insert(id, hashes);
+        self.rebuild_active_blocklist();
+        Ok(())
+    }
+
+    pub fn restore_custom_list_cached_exceptions(
+        &mut self,
+        url: &str,
+        domains: &[String],
+    ) -> Result<()> {
+        let validated_url = validate_custom_filter_url(url)?;
+        let hashes = Self::validated_domain_hashes(domains);
+        if !hashes.is_empty() {
+            self.custom_list_exception_hashes
+                .insert(validated_url, hashes);
+            self.rebuild_active_blocklist();
+        }
+        Ok(())
+    }
+
+    fn validated_domain_hashes(domains: &[String]) -> Vec<u64> {
+        let mut hashes = Vec::with_capacity(domains.len());
+        for raw in domains {
+            let cleaned = normalize_domain(raw);
+            if !is_ignorable_host_entry(&cleaned) && is_valid_host_domain(&cleaned) {
+                hashes.push(domain_hash64(&cleaned));
+            }
+        }
+        hashes.sort_unstable();
+        hashes.dedup();
+        hashes.shrink_to_fit();
+        hashes
     }
 
     pub fn restore_catalog_cached_domains(
@@ -791,6 +864,41 @@ impl DnsFilterEngine {
         }
         self.active_hashes.shrink_to_fit();
         self.active_tags.shrink_to_fit();
+
+        let mut exc_cap = 0usize;
+        for entry in &self.catalog {
+            if entry.enabled {
+                if let Some(hashes) = self.catalog_exception_hashes.get(&entry.id) {
+                    exc_cap += hashes.len();
+                }
+            }
+        }
+        for list in &self.custom_lists {
+            if list.enabled {
+                if let Some(hashes) = self.custom_list_exception_hashes.get(&list.url) {
+                    exc_cap += hashes.len();
+                }
+            }
+        }
+        self.active_exception_hashes.clear();
+        self.active_exception_hashes.reserve(exc_cap);
+        for entry in &self.catalog {
+            if entry.enabled {
+                if let Some(hashes) = self.catalog_exception_hashes.get(&entry.id) {
+                    self.active_exception_hashes.extend_from_slice(hashes);
+                }
+            }
+        }
+        for list in &self.custom_lists {
+            if list.enabled {
+                if let Some(hashes) = self.custom_list_exception_hashes.get(&list.url) {
+                    self.active_exception_hashes.extend_from_slice(hashes);
+                }
+            }
+        }
+        self.active_exception_hashes.sort_unstable();
+        self.active_exception_hashes.dedup();
+        self.active_exception_hashes.shrink_to_fit();
     }
 
     pub fn active_rules_count(&self) -> usize {
@@ -858,6 +966,8 @@ impl DnsFilterEngine {
                 .map(|l| (l.url.clone(), l.rules_count))
                 .collect();
             self.custom_list_hashes
+                .retain(|url, _| retained_urls.contains(url));
+            self.custom_list_exception_hashes
                 .retain(|url, _| retained_urls.contains(url));
 
             self.custom_lists = validated_urls
@@ -937,6 +1047,25 @@ impl DnsFilterEngine {
         }
     }
 
+    fn lookup_active_exception(&self, domain: &str) -> bool {
+        if self.active_exception_hashes.is_empty() {
+            return false;
+        }
+        let mut current = domain;
+        loop {
+            let hash = domain_hash64(current);
+            if self.active_exception_hashes.binary_search(&hash).is_ok() {
+                return true;
+            }
+            match current.find('.') {
+                Some(dot_idx) if dot_idx + 1 < current.len() => {
+                    current = &current[dot_idx + 1..];
+                }
+                _ => return false,
+            }
+        }
+    }
+
     pub fn evaluate_with_tag(&self, query_domain: &str) -> (DnsVerdict, String) {
         let domain = normalize_domain(query_domain);
         if domain.is_empty() {
@@ -950,6 +1079,10 @@ impl DnsFilterEngine {
         let Some(tag) = self.lookup_active_tag(&domain) else {
             return (DnsVerdict::Allow, "Allowed".to_string());
         };
+
+        if tag != TAG_CUSTOM_RULE && self.lookup_active_exception(&domain) {
+            return (DnsVerdict::Allow, "Allowed".to_string());
+        }
 
         match tag {
             TAG_CUSTOM_RULE => (
@@ -977,7 +1110,10 @@ impl DnsFilterEngine {
             return DnsVerdict::Allow;
         }
 
-        if self.lookup_active_tag(&domain).is_some() {
+        if let Some(tag) = self.lookup_active_tag(&domain) {
+            if tag != TAG_CUSTOM_RULE && self.lookup_active_exception(&domain) {
+                return DnsVerdict::Allow;
+            }
             return DnsVerdict::Block("Blocked by DNS filter ruleset");
         }
 
@@ -1154,8 +1290,35 @@ fn parse_catalog_id_alias(raw: &str) -> Option<u16> {
     num_str.parse::<u16>().ok()
 }
 
-fn parse_filter_list_content(content: &str) -> HashSet<String> {
-    let mut domains = HashSet::new();
+fn has_cosmetic_or_extended_marker(line: &str) -> bool {
+    line.contains("##")
+        || line.contains("#@#")
+        || line.contains("#?#")
+        || line.contains("#$#")
+        || line.contains("#%#")
+        || line.contains("$$")
+        || line.contains("$@$")
+}
+
+fn parse_adblock_domain_rule(after_pipes: &str) -> Option<String> {
+    let (candidate, remainder) = after_pipes.split_once('^')?;
+    if candidate.contains(['/', '*', '?', '=', ':', '$', ' ', '#']) {
+        return None;
+    }
+    if !is_supported_adblock_remainder(remainder) {
+        return None;
+    }
+    let cleaned = normalize_domain(candidate);
+    if !is_ignorable_host_entry(&cleaned) && is_valid_host_domain(&cleaned) {
+        Some(cleaned)
+    } else {
+        None
+    }
+}
+
+fn parse_filter_list_content(content: &str) -> ParsedFilterList {
+    let mut blocked = HashSet::new();
+    let mut exceptions = HashSet::new();
 
     for raw_line in content.lines() {
         let trimmed = raw_line
@@ -1166,35 +1329,32 @@ fn parse_filter_list_content(content: &str) -> HashSet<String> {
             || trimmed.starts_with('#')
             || trimmed.starts_with('!')
             || trimmed.starts_with('[')
-            || trimmed.starts_with("@@")
         {
             continue;
         }
 
+        if let Some(after_exc) = trimmed.strip_prefix("@@") {
+            if let Some(after_pipes) = after_exc.strip_prefix("||") {
+                if let Some(domain) = parse_adblock_domain_rule(after_pipes) {
+                    exceptions.insert(domain);
+                }
+            }
+            continue;
+        }
+
+        if has_cosmetic_or_extended_marker(trimmed) {
+            continue;
+        }
+
         if let Some(after_pipes) = trimmed.strip_prefix("||") {
-            let Some((candidate, remainder)) = after_pipes.split_once('^') else {
-                continue;
-            };
-            if candidate.contains(['/', '*', '?', '=', ':', '$', ' ']) {
-                continue;
-            }
-            if !is_supported_adblock_remainder(remainder) {
-                continue;
-            }
-            let cleaned = normalize_domain(candidate);
-            if !is_ignorable_host_entry(&cleaned) && is_valid_host_domain(&cleaned) {
-                domains.insert(cleaned);
+            if let Some(domain) = parse_adblock_domain_rule(after_pipes) {
+                blocked.insert(domain);
             }
             continue;
         }
 
-        let without_comment = trimmed.split('#').next().unwrap_or("").trim();
-        if without_comment.is_empty() {
-            continue;
-        }
-
-        let mut tokens = without_comment.split_ascii_whitespace();
-        let Some(first) = tokens.next() else {
+        let mut raw_tokens = trimmed.split_ascii_whitespace();
+        let Some(first) = raw_tokens.next() else {
             continue;
         };
 
@@ -1202,21 +1362,33 @@ fn parse_filter_list_content(content: &str) -> HashSet<String> {
             if !ip.is_unspecified() && !ip.is_loopback() {
                 continue;
             }
-            for host_token in tokens {
+            let without_comment = trimmed.split('#').next().unwrap_or("").trim();
+            for host_token in without_comment.split_ascii_whitespace().skip(1) {
                 let cleaned = normalize_domain(host_token);
                 if !is_ignorable_host_entry(&cleaned) && is_valid_host_domain(&cleaned) {
-                    domains.insert(cleaned);
+                    blocked.insert(cleaned);
                 }
             }
-        } else if tokens.next().is_none() && !first.contains(['/', '*', '|', '^', '$']) {
+        } else {
+            if let Some(second) = raw_tokens.next() {
+                if !second.starts_with('#') {
+                    continue;
+                }
+            }
+            if first.contains(['/', '*', '|', '^', '$', '@', '?', '=', ':', '~', ',', '#']) {
+                continue;
+            }
             let cleaned = normalize_domain(first);
             if !is_ignorable_host_entry(&cleaned) && is_valid_host_domain(&cleaned) {
-                domains.insert(cleaned);
+                blocked.insert(cleaned);
             }
         }
     }
 
-    domains
+    ParsedFilterList {
+        blocked,
+        exceptions,
+    }
 }
 
 fn is_supported_adblock_remainder(remainder: &str) -> bool {
@@ -1279,7 +1451,7 @@ fn is_ignorable_host_entry(domain: &str) -> bool {
 }
 
 fn is_valid_host_domain(domain: &str) -> bool {
-    if domain.is_empty() || domain.len() > 253 {
+    if domain.is_empty() || domain.len() > 253 || !domain.contains('.') {
         return false;
     }
     domain.split('.').all(|label| {
@@ -1622,5 +1794,99 @@ mod tests {
         assert_eq!(filter.custom_domains().len(), 1);
         assert_eq!(filter.custom_domains()[0].domain, "replaced-rule.example");
         assert_eq!(filter.evaluate("existing-rule.example"), DnsVerdict::Allow);
+    }
+
+    #[test]
+    fn test_cosmetic_rules_and_single_label_tokens_never_cause_false_positives() {
+        let mut filter = DnsFilterEngine::new();
+        let content = "\
+            youtube.com##.ytd-ad-slot-renderer\n\
+            google.com#@#.ad-banner\n\
+            amazon.com#?#.s-sponsored-info-icon\n\
+            reddit.com#$#.promotedlink { display: none; }\n\
+            example.com,other.org##.cookie-banner\n\
+            news.example.net#%#//scriptlet('abort-on-property-read', 'ads')\n\
+            site.example.org$$script[data-ad]\n\
+            site2.example.org$@$script\n\
+            com\n\
+            fr\n\
+            pixel.\n\
+            0.0.0.0 com\n\
+            0.0.0.0 localhost\n\
+            ||real-ad.example^\n";
+
+        let count = filter
+            .import_url_rules("REF #2", content)
+            .expect("import REF #2");
+        assert_eq!(count, 1);
+
+        for safe in [
+            "youtube.com",
+            "www.youtube.com",
+            "google.com",
+            "www.google.com",
+            "amazon.com",
+            "reddit.com",
+            "example.com",
+            "other.org",
+            "news.example.net",
+            "site.example.org",
+            "site2.example.org",
+            "github.com",
+            "lemonde.fr",
+            "pixel",
+        ] {
+            assert_eq!(
+                filter.evaluate(safe),
+                DnsVerdict::Allow,
+                "false positive on {safe}"
+            );
+        }
+
+        assert!(matches!(
+            filter.evaluate("real-ad.example"),
+            DnsVerdict::Block(_)
+        ));
+    }
+
+    #[test]
+    fn test_adblock_exception_rules_override_list_blocks_but_not_custom_rules() {
+        let mut filter = DnsFilterEngine::new();
+        let content = "\
+            ||parent.example^\n\
+            @@||safe.parent.example^\n\
+            @@||allowed-custom.example^\n";
+
+        let (blocked, exceptions) = filter
+            .import_url_rules_returning_parsed("REF #4", content)
+            .expect("import REF #4");
+        assert_eq!(blocked.len(), 1);
+        assert_eq!(exceptions.len(), 2);
+
+        assert!(matches!(
+            filter.evaluate("parent.example"),
+            DnsVerdict::Block(_)
+        ));
+        assert!(matches!(
+            filter.evaluate("tracker.parent.example"),
+            DnsVerdict::Block(_)
+        ));
+        assert_eq!(filter.evaluate("safe.parent.example"), DnsVerdict::Allow);
+        assert_eq!(
+            filter.evaluate("sub.safe.parent.example"),
+            DnsVerdict::Allow
+        );
+        assert_eq!(
+            filter.evaluate_with_tag("safe.parent.example"),
+            (DnsVerdict::Allow, "Allowed".to_string())
+        );
+
+        // Explicit user Custom Rule must still override list @@ exceptions
+        filter
+            .add_custom_domain("safe.parent.example")
+            .expect("add custom domain");
+        let (verdict, tag) = filter.evaluate_with_tag("safe.parent.example");
+        assert!(matches!(verdict, DnsVerdict::Block(_)));
+        assert_eq!(tag, "Custom Rule");
     }
 }
