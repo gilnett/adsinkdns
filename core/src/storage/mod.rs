@@ -238,6 +238,8 @@ pub struct PersistedV02Config {
     pub lan_sync_enabled: bool,
     #[serde(default = "default_true")]
     pub safe_search_enabled: bool,
+    #[serde(default)]
+    pub extended_safesearch_enabled: bool,
     #[serde(default = "default_enabled_catalog_ids")]
     pub enabled_catalog_ids: Vec<u16>,
     #[serde(default)]
@@ -275,6 +277,7 @@ impl Default for PersistedV02Config {
         Self {
             lan_sync_enabled: false,
             safe_search_enabled: true,
+            extended_safesearch_enabled: false,
             enabled_catalog_ids: default_enabled_catalog_ids(),
             custom_filter_urls: Vec::new(),
             custom_domains: Vec::new(),

@@ -47,6 +47,7 @@ pub struct DnsProxyConfig {
     pub udp_bind: SocketAddr,
     pub tcp_bind: SocketAddr,
     pub safesearch_enabled: bool,
+    pub extended_safesearch_enabled: bool,
     pub sinkhole_ipv4: Ipv4Addr,
     pub sinkhole_ipv6: Ipv6Addr,
     pub response_ttl: u32,
@@ -67,6 +68,7 @@ impl DnsProxyConfig {
             udp_bind: addr,
             tcp_bind: addr,
             safesearch_enabled: true,
+            extended_safesearch_enabled: false,
             sinkhole_ipv4: Ipv4Addr::UNSPECIFIED,
             sinkhole_ipv6: Ipv6Addr::UNSPECIFIED,
             response_ttl: 60,
@@ -82,6 +84,7 @@ impl DnsProxyConfig {
             udp_bind: addr,
             tcp_bind: addr,
             safesearch_enabled: true,
+            extended_safesearch_enabled: false,
             sinkhole_ipv4: Ipv4Addr::UNSPECIFIED,
             sinkhole_ipv6: Ipv6Addr::UNSPECIFIED,
             response_ttl: 60,
@@ -664,7 +667,10 @@ async fn process_dns_packet_async(
             }
             DnsVerdict::Allow => {
                 let ss_match = if config.safesearch_enabled {
-                    SafeSearchEngine::rewrite_domain(&query.domain)
+                    SafeSearchEngine::rewrite_domain_with_extended(
+                        &query.domain,
+                        config.extended_safesearch_enabled,
+                    )
                 } else {
                     None
                 };
