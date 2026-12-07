@@ -68,6 +68,15 @@ pub struct AdminElevationApproval2FA {
     pub signature: [u8; 64],
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct ElevationCompletionParams<'a> {
+    pub requester_identity: &'a IdentityKeyPair,
+    pub requester_ephemeral_sk: &'a [u8; 32],
+    pub email: &'a str,
+    pub password: &'a str,
+    pub code_2fa: &'a str,
+}
+
 #[derive(Debug, Clone)]
 pub struct AdminAuthManager {
     pub link_mode: AdminRoleLinkMode,
@@ -177,12 +186,8 @@ impl AdminAuthManager {
 
     pub fn complete_elevation_2fa(
         &mut self,
-        _requester_identity: &IdentityKeyPair,
-        _requester_ephemeral_sk: &[u8; 32],
         _approval: &AdminElevationApproval2FA,
-        _email: &str,
-        _password: &str,
-        _code_2fa: &str,
+        _params: ElevationCompletionParams<'_>,
         _now_unix: u64,
     ) -> Result<EncryptedAdminVault> {
         Err(Error::Crypto("admin_auth not implemented".to_string()))
@@ -413,12 +418,14 @@ mod tests {
 
         let new_vault = req_mgr
             .complete_elevation_2fa(
-                &requester_id,
-                &req_eph_sk,
                 &approval,
-                "owner@site.fr",
-                "MasterPass#2026",
-                &code_2fa,
+                ElevationCompletionParams {
+                    requester_identity: &requester_id,
+                    requester_ephemeral_sk: &req_eph_sk,
+                    email: "owner@site.fr",
+                    password: "MasterPass#2026",
+                    code_2fa: &code_2fa,
+                },
                 1050,
             )
             .expect("complete 2fa");
@@ -457,12 +464,14 @@ mod tests {
         // Wrong 2FA code
         assert!(req_mgr
             .complete_elevation_2fa(
-                &requester_id,
-                &req_eph_sk,
                 &approval,
-                "owner@site.fr",
-                "MasterPass#2026",
-                "000000",
+                ElevationCompletionParams {
+                    requester_identity: &requester_id,
+                    requester_ephemeral_sk: &req_eph_sk,
+                    email: "owner@site.fr",
+                    password: "MasterPass#2026",
+                    code_2fa: "000000",
+                },
                 1020,
             )
             .is_err());
@@ -470,12 +479,14 @@ mod tests {
         // Expired 2FA (> 180s)
         assert!(req_mgr
             .complete_elevation_2fa(
-                &requester_id,
-                &req_eph_sk,
                 &approval,
-                "owner@site.fr",
-                "MasterPass#2026",
-                &code_2fa,
+                ElevationCompletionParams {
+                    requester_identity: &requester_id,
+                    requester_ephemeral_sk: &req_eph_sk,
+                    email: "owner@site.fr",
+                    password: "MasterPass#2026",
+                    code_2fa: &code_2fa,
+                },
                 1200,
             )
             .is_err());
@@ -485,12 +496,14 @@ mod tests {
         forged.signature[0] ^= 0xFF;
         assert!(req_mgr
             .complete_elevation_2fa(
-                &requester_id,
-                &req_eph_sk,
                 &forged,
-                "owner@site.fr",
-                "MasterPass#2026",
-                &code_2fa,
+                ElevationCompletionParams {
+                    requester_identity: &requester_id,
+                    requester_ephemeral_sk: &req_eph_sk,
+                    email: "owner@site.fr",
+                    password: "MasterPass#2026",
+                    code_2fa: &code_2fa,
+                },
                 1020,
             )
             .is_err());
@@ -499,12 +512,14 @@ mod tests {
         let wrong_eph_sk = [0x42u8; 32];
         assert!(req_mgr
             .complete_elevation_2fa(
-                &requester_id,
-                &wrong_eph_sk,
                 &approval,
-                "owner@site.fr",
-                "MasterPass#2026",
-                &code_2fa,
+                ElevationCompletionParams {
+                    requester_identity: &requester_id,
+                    requester_ephemeral_sk: &wrong_eph_sk,
+                    email: "owner@site.fr",
+                    password: "MasterPass#2026",
+                    code_2fa: &code_2fa,
+                },
                 1020,
             )
             .is_err());
@@ -522,23 +537,27 @@ mod tests {
         // Valid completion succeeds once, then replay is rejected
         assert!(req_mgr
             .complete_elevation_2fa(
-                &requester_id,
-                &req_eph_sk,
                 &approval,
-                "owner@site.fr",
-                "MasterPass#2026",
-                &code_2fa,
+                ElevationCompletionParams {
+                    requester_identity: &requester_id,
+                    requester_ephemeral_sk: &req_eph_sk,
+                    email: "owner@site.fr",
+                    password: "MasterPass#2026",
+                    code_2fa: &code_2fa,
+                },
                 1020,
             )
             .is_ok());
         assert!(req_mgr
             .complete_elevation_2fa(
-                &requester_id,
-                &req_eph_sk,
                 &approval,
-                "owner@site.fr",
-                "MasterPass#2026",
-                &code_2fa,
+                ElevationCompletionParams {
+                    requester_identity: &requester_id,
+                    requester_ephemeral_sk: &req_eph_sk,
+                    email: "owner@site.fr",
+                    password: "MasterPass#2026",
+                    code_2fa: &code_2fa,
+                },
                 1025,
             )
             .is_err());
