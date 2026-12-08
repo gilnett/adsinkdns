@@ -23,6 +23,10 @@ class ChannelContractTest {
         assertEquals("startLiveScan", ChannelContract.METHOD_START_LIVE_SCAN)
         assertEquals("stopLiveScan", ChannelContract.METHOD_STOP_LIVE_SCAN)
         assertEquals("captureQrFrame", ChannelContract.METHOD_CAPTURE_QR_FRAME)
+        assertEquals("scanQrCode", ChannelContract.METHOD_SCAN_QR_CODE)
+        assertEquals("qr_result", ChannelContract.EXTRA_QR_RESULT)
+        assertEquals("scan_text", ChannelContract.MODE_SCAN_TEXT)
+        assertEquals(4105, ChannelContract.REQUEST_CODE_QR_SCAN)
     }
 
     @Test
@@ -243,5 +247,101 @@ class ChannelContractTest {
         assertEquals("com.adsinkdns.app/vpn_metrics", ChannelContract.VPN_METRICS_EVENT_CHANNEL)
         assertEquals("com.adsinkdns.app.EXTRA_RESTART_SHIELD", ChannelContract.EXTRA_RESTART_SHIELD)
         assertEquals("getPendingInterruptionCause", ChannelContract.METHOD_GET_PENDING_INTERRUPTION_CAUSE)
+    }
+
+    @Test
+    fun qrCameraCoordinatorHandlesScanQrTextFlow() {
+        val coordinator = ChannelContract.QrCameraCoordinator()
+
+        assertEquals(
+            ChannelContract.QrCameraCoordinator.ScanQrAction.REJECT_CAMERA_UNAVAILABLE,
+            coordinator.onScanQrRequested(cameraAvailable = false, hasPermission = true),
+        )
+
+        // Missing permission -> request permission -> denied clears lock
+        assertEquals(
+            ChannelContract.QrCameraCoordinator.ScanQrAction.REQUEST_PERMISSION_FIRST,
+            coordinator.onScanQrRequested(cameraAvailable = true, hasPermission = false),
+        )
+        assertTrue(coordinator.hasPendingPermission)
+        assertEquals(
+            ChannelContract.QrCameraCoordinator.ScanQrAction.REJECT_BUSY,
+            coordinator.onScanQrRequested(cameraAvailable = true, hasPermission = false),
+        )
+        assertEquals(
+            ChannelContract.QrCameraCoordinator.PermissionResultDecision.DENIED,
+            coordinator.onPermissionResult(
+                requestCode = ChannelContract.REQUEST_CODE_CAMERA_PERMISSION,
+                granted = false,
+            ),
+        )
+        assertFalse(coordinator.hasPendingPermission)
+
+        // Retry permission -> granted -> launch scan
+        assertEquals(
+            ChannelContract.QrCameraCoordinator.ScanQrAction.REQUEST_PERMISSION_FIRST,
+            coordinator.onScanQrRequested(cameraAvailable = true, hasPermission = false),
+        )
+        assertEquals(
+            ChannelContract.QrCameraCoordinator.PermissionResultDecision.GRANTED,
+            coordinator.onPermissionResult(
+                requestCode = ChannelContract.REQUEST_CODE_CAMERA_PERMISSION,
+                granted = true,
+            ),
+        )
+        coordinator.onPendingScanQrPermissionGranted()
+        assertTrue(coordinator.hasPendingScanQr)
+
+        // Double tap while scanner activity is open -> busy
+        assertEquals(
+            ChannelContract.QrCameraCoordinator.ScanQrAction.REJECT_BUSY,
+            coordinator.onScanQrRequested(cameraAvailable = true, hasPermission = true),
+        )
+
+        // Foreign request code ignored without clearing lock
+        assertEquals(
+            ChannelContract.QrCameraCoordinator.ScanQrResultDecision.IGNORE_FOREIGN_REQUEST,
+            coordinator.onScanQrActivityResult(requestCode = 9999, isResultOk = true, decodedText = "PS1:F=1"),
+        )
+        assertTrue(coordinator.hasPendingScanQr)
+
+        // Valid QR text delivered
+        assertEquals(
+            ChannelContract.QrCameraCoordinator.ScanQrResultDecision.DELIVER_TEXT,
+            coordinator.onScanQrActivityResult(
+                requestCode = ChannelContract.REQUEST_CODE_QR_SCAN,
+                isResultOk = true,
+                decodedText = "PS1:F=1,2;TH=DARK",
+            ),
+        )
+        assertFalse(coordinator.hasPendingScanQr)
+
+        // Cancelled & blank text handling
+        assertEquals(
+            ChannelContract.QrCameraCoordinator.ScanQrAction.LAUNCH_SCAN,
+            coordinator.onScanQrRequested(cameraAvailable = true, hasPermission = true),
+        )
+        assertEquals(
+            ChannelContract.QrCameraCoordinator.ScanQrResultDecision.CANCELLED,
+            coordinator.onScanQrActivityResult(
+                requestCode = ChannelContract.REQUEST_CODE_QR_SCAN,
+                isResultOk = false,
+                decodedText = null,
+            ),
+        )
+
+        assertEquals(
+            ChannelContract.QrCameraCoordinator.ScanQrAction.LAUNCH_SCAN,
+            coordinator.onScanQrRequested(cameraAvailable = true, hasPermission = true),
+        )
+        assertEquals(
+            ChannelContract.QrCameraCoordinator.ScanQrResultDecision.EMPTY_TEXT,
+            coordinator.onScanQrActivityResult(
+                requestCode = ChannelContract.REQUEST_CODE_QR_SCAN,
+                isResultOk = true,
+                decodedText = "   ",
+            ),
+        )
+        assertFalse(coordinator.hasPendingScanQr)
     }
 }

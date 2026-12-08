@@ -204,10 +204,27 @@ object ChannelContract {
             EMPTY_BYTES,
         }
 
+        enum class ScanQrAction {
+            LAUNCH_SCAN,
+            REQUEST_PERMISSION_FIRST,
+            REJECT_CAMERA_UNAVAILABLE,
+            REJECT_BUSY,
+        }
+
+        enum class ScanQrResultDecision {
+            IGNORE_FOREIGN_REQUEST,
+            DELIVER_TEXT,
+            CANCELLED,
+            EMPTY_TEXT,
+        }
+
         var hasPendingPermission: Boolean = false
             private set
 
         var hasPendingCapture: Boolean = false
+            private set
+
+        var hasPendingScanQr: Boolean = false
             private set
 
         var isLiveScanActive: Boolean = false
@@ -249,7 +266,7 @@ object ChannelContract {
             if (!cameraAvailable) {
                 return LiveScanAction.REJECT_CAMERA_UNAVAILABLE
             }
-            if (hasPendingPermission || hasPendingCapture || isLiveScanActive) {
+            if (hasPendingPermission || hasPendingCapture || hasPendingScanQr || isLiveScanActive) {
                 return LiveScanAction.REJECT_BUSY
             }
             return if (hasPermission) {
@@ -279,7 +296,7 @@ object ChannelContract {
             if (!cameraAvailable) {
                 return CaptureAction.REJECT_CAMERA_UNAVAILABLE
             }
-            if (hasPendingPermission || hasPendingCapture || isLiveScanActive) {
+            if (hasPendingPermission || hasPendingCapture || hasPendingScanQr || isLiveScanActive) {
                 return CaptureAction.REJECT_BUSY
             }
             return if (hasPermission) {
@@ -317,9 +334,55 @@ object ChannelContract {
         }
 
         @Synchronized
+        fun onScanQrRequested(
+            cameraAvailable: Boolean,
+            hasPermission: Boolean,
+        ): ScanQrAction {
+            if (!cameraAvailable) {
+                return ScanQrAction.REJECT_CAMERA_UNAVAILABLE
+            }
+            if (hasPendingPermission || hasPendingCapture || hasPendingScanQr || isLiveScanActive) {
+                return ScanQrAction.REJECT_BUSY
+            }
+            return if (hasPermission) {
+                hasPendingScanQr = true
+                ScanQrAction.LAUNCH_SCAN
+            } else {
+                hasPendingPermission = true
+                ScanQrAction.REQUEST_PERMISSION_FIRST
+            }
+        }
+
+        @Synchronized
+        fun onPendingScanQrPermissionGranted() {
+            hasPendingScanQr = true
+        }
+
+        @Synchronized
+        fun onScanQrActivityResult(
+            requestCode: Int,
+            isResultOk: Boolean,
+            decodedText: String?,
+        ): ScanQrResultDecision {
+            if (requestCode != REQUEST_CODE_QR_SCAN || !hasPendingScanQr) {
+                return ScanQrResultDecision.IGNORE_FOREIGN_REQUEST
+            }
+            hasPendingScanQr = false
+            if (!isResultOk) {
+                return ScanQrResultDecision.CANCELLED
+            }
+            return if (!decodedText.isNullOrBlank()) {
+                ScanQrResultDecision.DELIVER_TEXT
+            } else {
+                ScanQrResultDecision.EMPTY_TEXT
+            }
+        }
+
+        @Synchronized
         fun reset() {
             hasPendingPermission = false
             hasPendingCapture = false
+            hasPendingScanQr = false
             isLiveScanActive = false
         }
     }

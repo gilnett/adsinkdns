@@ -268,4 +268,97 @@ void main() {
     expect(find.text('Synced with Admin'), findsNothing);
     expect(find.text('Apply Sync'), findsNothing);
   });
+
+  testWidgets(
+      'Android scanQrCode rejects quishing URI and opens sync modal on valid PS1 payload',
+      (WidgetTester tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    tester.view.physicalSize = const Size(412, 915);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      debugDefaultTargetPlatformOverride = null;
+      tester.view.reset();
+    });
+
+    const qrChannel = MethodChannel('com.adsinkdns.app/qr_camera');
+    String? mockScannedPayload = 'https://evil.example/quishing';
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(qrChannel, (MethodCall call) async {
+      if (call.method == 'scanQrCode') {
+        return mockScannedPayload;
+      }
+      return null;
+    });
+    addTearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(qrChannel, null);
+    });
+
+    await tester.pumpWidget(const AdSinkDnsApp());
+    await tester.pump(const Duration(milliseconds: 200));
+
+    await tester.tap(find.byKey(const Key('nav_mob_sync')));
+    await tester.pumpAndSettle();
+
+    final scanQrBtn = find.byKey(const Key('mob_qr_scanner_box'));
+    await tester.scrollUntilVisible(
+      scanQrBtn,
+      250,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+
+    // 1) Disallowed web URI -> rejected by OWASP Anti-Quishing Guard
+    await tester.tap(scanQrBtn);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Anti-Quishing'), findsOneWidget);
+    expect(find.text('Accept & Sync'), findsNothing);
+
+    // 2) Valid PS1 payload -> opens Accept & Sync confirmation dialog
+    mockScannedPayload =
+        'PS1:F=1,2,3;U=https://adaway.org/hosts.txt;INC=1;KS=0;SS=1;SC=0;TH=DARK';
+    await tester.tap(scanQrBtn);
+    await tester.pumpAndSettle();
+    expect(find.text('Accept & Sync'), findsOneWidget);
+  });
+
+  testWidgets(
+      'PC QR reveal renders 224x224 box with Refresh button and QrMatrixPainter repaints on new modules',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(const AdSinkDnsApp());
+    await tester.pump(const Duration(milliseconds: 200));
+
+    await tester.tap(find.byKey(const Key('nav_pc_sync')));
+    await tester.pumpAndSettle();
+
+    final revealBtn = find.byKey(const Key('show_pc_qr_btn'));
+    await tester.scrollUntilVisible(
+      revealBtn,
+      250,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(revealBtn);
+    await tester.pumpAndSettle();
+
+    final qrBoxFinder = find.byKey(const Key('pc_qr_display_box'));
+    expect(qrBoxFinder, findsOneWidget);
+    final boxSize = tester.getSize(qrBoxFinder);
+    expect(boxSize.width, 224.0);
+    expect(boxSize.height, 224.0);
+    expect(find.byKey(const Key('refresh_pc_qr_btn')), findsOneWidget);
+
+    // Verify QrMatrixPainter.shouldRepaint catches refreshed module lists of equal length
+    final modulesA = List<bool>.filled(25, true);
+    final modulesB = List<bool>.filled(25, false);
+    final painterA = QrMatrixPainter(matrixWidth: 5, modules: modulesA);
+    final painterASame = QrMatrixPainter(matrixWidth: 5, modules: modulesA);
+    final painterB = QrMatrixPainter(matrixWidth: 5, modules: modulesB);
+    expect(painterASame.shouldRepaint(painterA), isFalse);
+    expect(painterB.shouldRepaint(painterA), isTrue);
+  });
 }

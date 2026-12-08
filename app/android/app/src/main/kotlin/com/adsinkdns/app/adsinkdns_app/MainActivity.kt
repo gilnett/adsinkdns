@@ -405,24 +405,28 @@ class MainActivity : FlutterActivity() {
     private fun handleQrCameraMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
             ChannelContract.METHOD_SCAN_QR_CODE -> {
-                if (!isCameraHardwareAvailable()) {
-                    result.error("CAMERA_UNAVAILABLE", "No camera available on device", null)
-                    return
-                }
-                if (pendingQrScanResult != null) {
-                    result.error("CAMERA_BUSY", "QR scan already active", null)
-                    return
-                }
-                if (hasCameraPermissionGranted()) {
-                    launchQrTextScanActivity(result)
-                } else {
-                    pendingQrScanResult = result
-                    pendingQrScanAfterPerm = true
-                    qrCameraCoordinator.onPermissionRequested(false)
-                    requestPermissions(
-                        arrayOf(Manifest.permission.CAMERA),
-                        ChannelContract.REQUEST_CODE_CAMERA_PERMISSION,
-                    )
+                val action = qrCameraCoordinator.onScanQrRequested(
+                    cameraAvailable = isCameraHardwareAvailable(),
+                    hasPermission = hasCameraPermissionGranted(),
+                )
+                when (action) {
+                    ChannelContract.QrCameraCoordinator.ScanQrAction.REJECT_CAMERA_UNAVAILABLE -> {
+                        result.error("CAMERA_UNAVAILABLE", "No camera available on device", null)
+                    }
+                    ChannelContract.QrCameraCoordinator.ScanQrAction.REJECT_BUSY -> {
+                        result.error("CAMERA_BUSY", "QR scan or camera operation already active", null)
+                    }
+                    ChannelContract.QrCameraCoordinator.ScanQrAction.LAUNCH_SCAN -> {
+                        launchQrTextScanActivity(result)
+                    }
+                    ChannelContract.QrCameraCoordinator.ScanQrAction.REQUEST_PERMISSION_FIRST -> {
+                        pendingQrScanResult = result
+                        pendingQrScanAfterPerm = true
+                        requestPermissions(
+                            arrayOf(Manifest.permission.CAMERA),
+                            ChannelContract.REQUEST_CODE_CAMERA_PERMISSION,
+                        )
+                    }
                 }
             }
 
@@ -533,6 +537,7 @@ class MainActivity : FlutterActivity() {
             startActivityForResult(intent, ChannelContract.REQUEST_CODE_QR_SCAN)
         } catch (e: Exception) {
             pendingQrScanResult = null
+            qrCameraCoordinator.reset()
             result.error("CAMERA_LAUNCH_FAILED", e.message ?: "Unable to launch QR scanner", null)
         }
     }
@@ -609,12 +614,26 @@ class MainActivity : FlutterActivity() {
             ChannelContract.VpnConsentCoordinator.ActivityResultDecision.IGNORE_FOREIGN_REQUEST -> Unit
         }
 
-        if (requestCode == ChannelContract.REQUEST_CODE_QR_SCAN) {
-            val pending = pendingQrScanResult
-            pendingQrScanResult = null
-            val decoded = if (isOk) data?.getStringExtra(ChannelContract.EXTRA_QR_RESULT) else null
-            pending?.success(decoded)
-            return
+        val scannedText = if (requestCode == ChannelContract.REQUEST_CODE_QR_SCAN) {
+            data?.getStringExtra(ChannelContract.EXTRA_QR_RESULT)
+        } else {
+            null
+        }
+        when (qrCameraCoordinator.onScanQrActivityResult(requestCode, isOk, scannedText)) {
+            ChannelContract.QrCameraCoordinator.ScanQrResultDecision.DELIVER_TEXT -> {
+                val pending = pendingQrScanResult
+                pendingQrScanResult = null
+                pending?.success(scannedText)
+                return
+            }
+            ChannelContract.QrCameraCoordinator.ScanQrResultDecision.CANCELLED,
+            ChannelContract.QrCameraCoordinator.ScanQrResultDecision.EMPTY_TEXT -> {
+                val pending = pendingQrScanResult
+                pendingQrScanResult = null
+                pending?.success(null)
+                return
+            }
+            ChannelContract.QrCameraCoordinator.ScanQrResultDecision.IGNORE_FOREIGN_REQUEST -> Unit
         }
 
         val capturedBytes = if (requestCode == ChannelContract.REQUEST_CODE_QR_CAPTURE) {
@@ -671,6 +690,7 @@ class MainActivity : FlutterActivity() {
                 if (pendingQrScanAfterPerm && scanRes != null) {
                     pendingQrScanAfterPerm = false
                     pendingQrScanResult = null
+                    qrCameraCoordinator.onPendingScanQrPermissionGranted()
                     launchQrTextScanActivity(scanRes)
                 }
 
