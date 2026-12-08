@@ -197,6 +197,13 @@ object VpnNotificationPolicy {
         )
     }
 
+    fun shouldAlertOnPrimaryCooldown(
+        networkAvailable: Boolean,
+        rustEngineRunning: Boolean,
+    ): Boolean {
+        return networkAvailable && !rustEngineRunning
+    }
+
     fun evaluateReconciliation(
         desiredShieldActive: Boolean,
         vpnTransportActive: Boolean,
@@ -513,10 +520,12 @@ object VpnNotificationPolicy {
             }
         }
 
-        fun onCooldownChanged(inCooldown: Boolean) {
+        fun onCooldownChanged(inCooldown: Boolean, rustEngineRunning: Boolean = false) {
             primaryInCooldown = inCooldown
             if (inCooldown) {
-                applyPolicy(TerminationCause.DNS_FILTER_STOPPED, desiredShieldActive)
+                if (shouldAlertOnPrimaryCooldown(physicalNetworkAvailable, rustEngineRunning)) {
+                    applyPolicy(TerminationCause.DNS_FILTER_STOPPED, desiredShieldActive)
+                }
             } else if (activeAlertCause == TerminationCause.DNS_FILTER_STOPPED) {
                 activeAlertCause = null
                 alert41002Visible = false

@@ -125,7 +125,7 @@ class QrCaptureActivity : Activity() {
 
         statusLabel = TextView(this).apply {
             text = if (mode == ChannelContract.MODE_LIVE) {
-                "Align PC QR code inside the green frame"
+                "Point at the PC QR code — scanning automatically"
             } else {
                 "Align PC QR code and tap Capture"
             }
@@ -169,14 +169,15 @@ class QrCaptureActivity : Activity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 1f,
             ).apply {
-                marginEnd = dp(12)
+                marginEnd = if (mode == ChannelContract.MODE_LIVE) 0 else dp(12)
             },
         )
 
         captureButton = Button(this).apply {
-            text = if (mode == ChannelContract.MODE_LIVE) "Capture Now" else "Capture"
+            text = "Capture"
             setTextColor(Color.parseColor("#0C0E11"))
             isAllCaps = false
+            visibility = if (mode == ChannelContract.MODE_LIVE) View.GONE else View.VISIBLE
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#28C752"))
                 cornerRadius = dp(24).toFloat()
@@ -186,14 +187,16 @@ class QrCaptureActivity : Activity() {
                 captureNowRequested.set(true)
             }
         }
-        bottomBar.addView(
-            captureButton,
-            LinearLayout.LayoutParams(
-                0,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                1f,
-            ),
-        )
+        if (mode != ChannelContract.MODE_LIVE) {
+            bottomBar.addView(
+                captureButton,
+                LinearLayout.LayoutParams(
+                    0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    1f,
+                ),
+            )
+        }
 
         root.addView(bottomBar)
         setContentView(root)
@@ -340,15 +343,15 @@ class QrCaptureActivity : Activity() {
     }
 
     private fun chooseOptimalQrSize(sizes: Array<Size>): Size {
-        if (sizes.isEmpty()) return Size(640, 480)
-        val bounded = sizes.filter { it.width <= 1280 && it.height <= 960 }
+        if (sizes.isEmpty()) return Size(1280, 720)
+        val bounded = sizes.filter { it.width <= 1920 && it.height <= 1080 }
         val candidates = if (bounded.isNotEmpty()) bounded else sizes.toList()
-        val atLeastVga = candidates.filter { it.width >= 640 && it.height >= 480 }
-        if (atLeastVga.isNotEmpty()) {
-            return atLeastVga.minByOrNull { abs(it.width * it.height - 640 * 480) }
-                ?: atLeastVga.first()
+        val atLeastHd = candidates.filter { it.width >= 960 && it.height >= 720 }
+        if (atLeastHd.isNotEmpty()) {
+            return atLeastHd.minByOrNull { abs(it.width * it.height - 1280 * 720) }
+                ?: atLeastHd.first()
         }
-        return candidates.maxByOrNull { it.width * it.height } ?: Size(640, 480)
+        return candidates.maxByOrNull { it.width * it.height } ?: Size(1280, 720)
     }
 
     private val cameraStateCallback = object : CameraDevice.StateCallback() {
@@ -441,7 +444,7 @@ class QrCaptureActivity : Activity() {
             }
             lastFrameEmitMs = nowMs
 
-            val jpegBytes = encodeLumaOnlyJpeg(image, quality = 80) ?: return@OnImageAvailableListener
+            val jpegBytes = encodeLumaOnlyJpeg(image, quality = 90) ?: return@OnImageAvailableListener
             if (mode == ChannelContract.MODE_SINGLE) {
                 if (!completionDispatched.getAndSet(true)) {
                     QrCameraSessionBridge.setSingleCaptureBytes(jpegBytes)

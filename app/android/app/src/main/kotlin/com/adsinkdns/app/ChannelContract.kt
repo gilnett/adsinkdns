@@ -34,6 +34,7 @@ object ChannelContract {
     const val METHOD_START_LIVE_SCAN = "startLiveScan"
     const val METHOD_STOP_LIVE_SCAN = "stopLiveScan"
     const val METHOD_CAPTURE_QR_FRAME = "captureQrFrame"
+    const val METHOD_SCAN_QR_CODE = "scanQrCode"
 
     const val ARG_INTERVAL_MS = "intervalMs"
     const val ARG_DNS_PORT = "dnsPort"

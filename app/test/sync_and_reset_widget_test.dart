@@ -223,6 +223,7 @@ void main() {
         case 'hasCameraPermission':
         case 'requestCameraPermission':
           return true;
+        case 'scanQrCode':
         case 'captureQrFrame':
           if (throwCameraError) {
             throw PlatformException(

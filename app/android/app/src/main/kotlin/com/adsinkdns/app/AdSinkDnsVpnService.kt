@@ -357,6 +357,9 @@ class AdSinkDnsVpnService : VpnService() {
         }
 
     @Volatile
+    private var hasImmediatePhysicalNetwork: Boolean = true
+
+    @Volatile
     private var dnsEngineStartFailed: Boolean = false
         set(value) {
             field = value
@@ -879,7 +882,13 @@ class AdSinkDnsVpnService : VpnService() {
             if (isRunning.get() && rustEngineInitCompleted) {
                 if (inCooldown) {
                     updateOngoingNotification()
-                    postDegradedAlert(VpnNotificationPolicy.TerminationCause.DNS_FILTER_STOPPED)
+                    val shouldAlert = VpnNotificationPolicy.shouldAlertOnPrimaryCooldown(
+                        networkAvailable = physicalNetworkAvailable && hasImmediatePhysicalNetwork,
+                        rustEngineRunning = VpnRustBridge.isEngineRunning(),
+                    )
+                    if (shouldAlert) {
+                        postDegradedAlert(VpnNotificationPolicy.TerminationCause.DNS_FILTER_STOPPED)
+                    }
                 } else {
                     if (activeAlertCause == VpnNotificationPolicy.TerminationCause.DNS_FILTER_STOPPED) {
                         activeAlertCause = null
@@ -948,14 +957,19 @@ class AdSinkDnsVpnService : VpnService() {
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 availablePhysicalNetworks.add(network.networkHandle)
+                val wasImmediatelyOffline = !hasImmediatePhysicalNetwork
+                hasImmediatePhysicalNetwork = true
                 cancelPendingNetworkLostTransition()
-                if (!physicalNetworkAvailable) {
+                if (!physicalNetworkAvailable || wasImmediatelyOffline) {
                     physicalNetworkAvailable = true
+                    DnsForwarder.resetCircuitBreaker()
                     try {
                         setUnderlyingNetworks(null)
                     } catch (_: Exception) {
                     }
-                    if (activeAlertCause == VpnNotificationPolicy.TerminationCause.NETWORK_LOST) {
+                    if (activeAlertCause == VpnNotificationPolicy.TerminationCause.NETWORK_LOST ||
+                        activeAlertCause == VpnNotificationPolicy.TerminationCause.DNS_FILTER_STOPPED
+                    ) {
                         activeAlertCause = null
                         cancelProtectionInterruptedAlert(this@AdSinkDnsVpnService)
                     }
@@ -966,6 +980,7 @@ class AdSinkDnsVpnService : VpnService() {
             override fun onLost(network: Network) {
                 availablePhysicalNetworks.remove(network.networkHandle)
                 if (availablePhysicalNetworks.isEmpty() && !hasAnyPhysicalInternetNetwork(cm)) {
+                    hasImmediatePhysicalNetwork = false
                     scheduleNetworkLostTransition(cm)
                 }
             }
@@ -978,14 +993,19 @@ class AdSinkDnsVpnService : VpnService() {
                     networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
                 if (hasInternet) {
                     availablePhysicalNetworks.add(network.networkHandle)
+                    val wasImmediatelyOffline = !hasImmediatePhysicalNetwork
+                    hasImmediatePhysicalNetwork = true
                     cancelPendingNetworkLostTransition()
-                    if (!physicalNetworkAvailable) {
+                    if (!physicalNetworkAvailable || wasImmediatelyOffline) {
                         physicalNetworkAvailable = true
+                        DnsForwarder.resetCircuitBreaker()
                         try {
                             setUnderlyingNetworks(null)
                         } catch (_: Exception) {
                         }
-                        if (activeAlertCause == VpnNotificationPolicy.TerminationCause.NETWORK_LOST) {
+                        if (activeAlertCause == VpnNotificationPolicy.TerminationCause.NETWORK_LOST ||
+                            activeAlertCause == VpnNotificationPolicy.TerminationCause.DNS_FILTER_STOPPED
+                        ) {
                             activeAlertCause = null
                             cancelProtectionInterruptedAlert(this@AdSinkDnsVpnService)
                         }
@@ -994,6 +1014,7 @@ class AdSinkDnsVpnService : VpnService() {
                 } else {
                     availablePhysicalNetworks.remove(network.networkHandle)
                     if (availablePhysicalNetworks.isEmpty() && !hasAnyPhysicalInternetNetwork(cm)) {
+                        hasImmediatePhysicalNetwork = false
                         scheduleNetworkLostTransition(cm)
                     }
                 }
@@ -1014,12 +1035,15 @@ class AdSinkDnsVpnService : VpnService() {
                 }
             }
             if (availablePhysicalNetworks.isEmpty()) {
+                hasImmediatePhysicalNetwork = false
                 physicalNetworkAvailable = false
                 updateOngoingNotification()
             } else {
+                hasImmediatePhysicalNetwork = true
                 physicalNetworkAvailable = true
             }
         } catch (_: Exception) {
+            hasImmediatePhysicalNetwork = true
             physicalNetworkAvailable = true
         }
     }
@@ -1420,6 +1444,7 @@ class AdSinkDnsVpnService : VpnService() {
         isStarting.set(false)
         rustEngineInitCompleted = false
         dnsEngineStartFailed = false
+        hasImmediatePhysicalNetwork = true
         physicalNetworkAvailable = true
         DnsForwarder.onPrimaryCooldownChanged = null
         unregisterPhysicalNetworkCallback()

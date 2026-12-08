@@ -22,6 +22,9 @@ import com.adsinkdns.app.DnsVpnPacketCodec
 import com.adsinkdns.app.QrCameraSessionBridge
 import com.adsinkdns.app.QrCaptureActivity
 import com.adsinkdns.app.VpnNotificationPolicy
+import com.google.mlkit.vision.barcode.common.Barcode
+import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
@@ -401,6 +404,10 @@ class MainActivity : FlutterActivity() {
 
     private fun handleQrCameraMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
+            ChannelContract.METHOD_SCAN_QR_CODE -> {
+                launchNativeGoogleCodeScanner(result)
+            }
+
             ChannelContract.METHOD_IS_CAMERA_AVAILABLE -> {
                 result.success(isCameraHardwareAvailable())
             }
@@ -495,6 +502,36 @@ class MainActivity : FlutterActivity() {
             }
 
             else -> result.notImplemented()
+        }
+    }
+
+    private fun launchNativeGoogleCodeScanner(result: MethodChannel.Result) {
+        try {
+            val options = GmsBarcodeScannerOptions.Builder()
+                .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
+                .enableAutoZoom()
+                .build()
+            val scanner = GmsBarcodeScanning.getClient(this, options)
+            scanner.startScan()
+                .addOnSuccessListener { barcode ->
+                    result.success(barcode.rawValue)
+                }
+                .addOnCanceledListener {
+                    result.success(null)
+                }
+                .addOnFailureListener { e ->
+                    result.error(
+                        "SCANNER_UNAVAILABLE",
+                        e.message ?: "Android native QR scanner unavailable",
+                        null,
+                    )
+                }
+        } catch (e: Exception) {
+            result.error(
+                "SCANNER_UNAVAILABLE",
+                e.message ?: "Android native QR scanner unavailable",
+                null,
+            )
         }
     }
 
