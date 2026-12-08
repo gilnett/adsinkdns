@@ -81,4 +81,20 @@ mod tests {
             None
         );
     }
+
+    #[test]
+    fn test_standard_safesearch_does_not_restrict_youtube() {
+        for yt in [
+            "youtube.com",
+            "www.youtube.com",
+            "m.youtube.com",
+            "youtubei.googleapis.com",
+        ] {
+            assert_eq!(
+                SafeSearchEngine::rewrite_domain(yt),
+                None,
+                "standard SafeSearch must not force restricted mode on {yt}"
+            );
+        }
+    }
 }

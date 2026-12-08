@@ -530,4 +530,14 @@ class VpnNotificationPolicyTest {
         assertFalse(silentRestart.alert41002Visible)
         assertFalse(silentRestart.ongoing41001Visible)
     }
+
+    @Test
+    fun network_lost_updates_ongoing_offline_without_posting_intrusive_alert_41002() {
+        val decision = VpnNotificationPolicy.buildInterruptedAlertDecision(
+            cause = VpnNotificationPolicy.TerminationCause.NETWORK_LOST,
+            desiredShieldActive = true,
+        )
+        assertFalse(decision.shouldNotify)
+        assertFalse(decision.shouldCancelOngoingNotification)
+    }
 }
