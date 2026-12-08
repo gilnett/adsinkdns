@@ -66,7 +66,7 @@ class AdSinkDnsVpnService : VpnService() {
         private const val LEGACY_WATCHDOG_PERIODIC_JOB_ID = 41091
         private const val LEGACY_WATCHDOG_FAST_JOB_ID = 41092
         private const val TUN_READ_BUFFER_SIZE = 4096
-        private const val UDP_TIMEOUT_MS = 2000
+        private const val UDP_TIMEOUT_MS = 3500
         private const val TCP_TIMEOUT_MS = 5000
         private const val TCP_IDLE_TIMEOUT_MS = 5000L
         private const val MAX_TCP_SESSIONS = 64
@@ -948,6 +948,7 @@ class AdSinkDnsVpnService : VpnService() {
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 availablePhysicalNetworks.add(network.networkHandle)
+                cancelPendingNetworkLostTransition()
                 if (!physicalNetworkAvailable) {
                     physicalNetworkAvailable = true
                     try {
@@ -965,11 +966,7 @@ class AdSinkDnsVpnService : VpnService() {
             override fun onLost(network: Network) {
                 availablePhysicalNetworks.remove(network.networkHandle)
                 if (availablePhysicalNetworks.isEmpty() && !hasAnyPhysicalInternetNetwork(cm)) {
-                    if (physicalNetworkAvailable) {
-                        physicalNetworkAvailable = false
-                        updateOngoingNotification()
-                        postDegradedAlert(VpnNotificationPolicy.TerminationCause.NETWORK_LOST)
-                    }
+                    scheduleNetworkLostTransition(cm)
                 }
             }
 
@@ -981,6 +978,7 @@ class AdSinkDnsVpnService : VpnService() {
                     networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
                 if (hasInternet) {
                     availablePhysicalNetworks.add(network.networkHandle)
+                    cancelPendingNetworkLostTransition()
                     if (!physicalNetworkAvailable) {
                         physicalNetworkAvailable = true
                         try {
@@ -996,11 +994,7 @@ class AdSinkDnsVpnService : VpnService() {
                 } else {
                     availablePhysicalNetworks.remove(network.networkHandle)
                     if (availablePhysicalNetworks.isEmpty() && !hasAnyPhysicalInternetNetwork(cm)) {
-                        if (physicalNetworkAvailable) {
-                            physicalNetworkAvailable = false
-                            updateOngoingNotification()
-                            postDegradedAlert(VpnNotificationPolicy.TerminationCause.NETWORK_LOST)
-                        }
+                        scheduleNetworkLostTransition(cm)
                     }
                 }
             }
@@ -1022,7 +1016,6 @@ class AdSinkDnsVpnService : VpnService() {
             if (availablePhysicalNetworks.isEmpty()) {
                 physicalNetworkAvailable = false
                 updateOngoingNotification()
-                postDegradedAlert(VpnNotificationPolicy.TerminationCause.NETWORK_LOST)
             } else {
                 physicalNetworkAvailable = true
             }
@@ -1031,7 +1024,32 @@ class AdSinkDnsVpnService : VpnService() {
         }
     }
 
+    @Volatile
+    private var pendingNetworkLostRunnable: Runnable? = null
+
+    private fun cancelPendingNetworkLostTransition() {
+        val pending = pendingNetworkLostRunnable ?: return
+        pendingNetworkLostRunnable = null
+        mainHandler.removeCallbacks(pending)
+    }
+
+    private fun scheduleNetworkLostTransition(cm: ConnectivityManager) {
+        if (!physicalNetworkAvailable || pendingNetworkLostRunnable != null) return
+        val runnable = Runnable {
+            pendingNetworkLostRunnable = null
+            if (availablePhysicalNetworks.isEmpty() && !hasAnyPhysicalInternetNetwork(cm)) {
+                if (physicalNetworkAvailable) {
+                    physicalNetworkAvailable = false
+                    updateOngoingNotification()
+                }
+            }
+        }
+        pendingNetworkLostRunnable = runnable
+        mainHandler.postDelayed(runnable, VpnNotificationPolicy.NETWORK_LOST_DEBOUNCE_MS)
+    }
+
     private fun unregisterPhysicalNetworkCallback() {
+        cancelPendingNetworkLostTransition()
         val cb = networkCallback ?: return
         networkCallback = null
         availablePhysicalNetworks.clear()

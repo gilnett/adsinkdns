@@ -8,7 +8,9 @@ import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -17,14 +19,20 @@ import java.util.concurrent.atomic.AtomicLong
  */
 object DnsForwarder {
     private const val PRIMARY_COOLDOWN_MS = 3000L
+    private const val WEAK_WIFI_TIMEOUT_THRESHOLD = 4
+    private const val WEAK_WIFI_TIMEOUT_WINDOW_MS = 8000L
     private val primaryDownUntilMs = AtomicLong(0L)
     private val primaryInCooldownNotified = AtomicBoolean(false)
+    private val consecutiveTimeouts = AtomicInteger(0)
+    private val firstTimeoutWindowMs = AtomicLong(0L)
 
     @Volatile
     var onPrimaryCooldownChanged: ((Boolean) -> Unit)? = null
 
     fun resetCircuitBreaker() {
         primaryDownUntilMs.set(0L)
+        consecutiveTimeouts.set(0)
+        firstTimeoutWindowMs.set(0L)
         if (primaryInCooldownNotified.compareAndSet(true, false)) {
             onPrimaryCooldownChanged?.invoke(false)
         }
@@ -32,6 +40,20 @@ object DnsForwarder {
 
     fun isPrimaryInCooldown(): Boolean {
         return System.currentTimeMillis() < primaryDownUntilMs.get()
+    }
+
+    private fun recordTimeoutFailure() {
+        val now = System.currentTimeMillis()
+        val windowStart = firstTimeoutWindowMs.get()
+        if (windowStart == 0L || now - windowStart > WEAK_WIFI_TIMEOUT_WINDOW_MS) {
+            firstTimeoutWindowMs.set(now)
+            consecutiveTimeouts.set(1)
+            return
+        }
+        val count = consecutiveTimeouts.incrementAndGet()
+        if (count >= WEAK_WIFI_TIMEOUT_THRESHOLD) {
+            markPrimaryDown()
+        }
     }
 
     private fun markPrimaryDown() {
@@ -42,6 +64,8 @@ object DnsForwarder {
     }
 
     private fun markPrimaryRecovered() {
+        consecutiveTimeouts.set(0)
+        firstTimeoutWindowMs.set(0L)
         if (primaryInCooldownNotified.compareAndSet(true, false)) {
             onPrimaryCooldownChanged?.invoke(false)
         }
@@ -98,6 +122,10 @@ object DnsForwarder {
                     markPrimaryRecovered()
                 }
                 return response
+            } catch (_: SocketTimeoutException) {
+                // Isolated UDP timeouts happen on weak/congested Wi-Fi; fall back for this query
+                // without tripping the primary cooldown unless timeouts persist.
+                recordTimeoutFailure()
             } catch (_: IOException) {
                 markPrimaryDown()
             }
@@ -171,6 +199,10 @@ object DnsForwarder {
                     markPrimaryRecovered()
                 }
                 return response
+            } catch (_: SocketTimeoutException) {
+                // Isolated UDP timeouts happen on weak/congested Wi-Fi; fall back for this query
+                // without tripping the primary cooldown unless timeouts persist.
+                recordTimeoutFailure()
             } catch (_: IOException) {
                 markPrimaryDown()
             }
