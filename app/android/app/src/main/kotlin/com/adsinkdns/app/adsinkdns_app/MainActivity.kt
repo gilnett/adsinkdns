@@ -23,9 +23,6 @@ import com.adsinkdns.app.DnsVpnPacketCodec
 import com.adsinkdns.app.QrCameraSessionBridge
 import com.adsinkdns.app.QrCaptureActivity
 import com.adsinkdns.app.VpnNotificationPolicy
-import com.google.mlkit.vision.barcode.common.Barcode
-import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
-import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
@@ -69,8 +66,10 @@ class MainActivity : FlutterActivity() {
     private var pendingPermissionResult: MethodChannel.Result? = null
     private var pendingCaptureResult: MethodChannel.Result? = null
     private var pendingLiveScanResult: MethodChannel.Result? = null
+    private var pendingQrScanResult: MethodChannel.Result? = null
     private var pendingLiveScanIntervalMs: Int = ChannelContract.DEFAULT_FRAME_INTERVAL_MS
     private var pendingSingleCaptureAfterPerm: Boolean = false
+    private var pendingQrScanAfterPerm: Boolean = false
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -406,7 +405,25 @@ class MainActivity : FlutterActivity() {
     private fun handleQrCameraMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
             ChannelContract.METHOD_SCAN_QR_CODE -> {
-                launchNativeGoogleCodeScanner(result)
+                if (!isCameraHardwareAvailable()) {
+                    result.error("CAMERA_UNAVAILABLE", "No camera available on device", null)
+                    return
+                }
+                if (pendingQrScanResult != null) {
+                    result.error("CAMERA_BUSY", "QR scan already active", null)
+                    return
+                }
+                if (hasCameraPermissionGranted()) {
+                    launchQrTextScanActivity(result)
+                } else {
+                    pendingQrScanResult = result
+                    pendingQrScanAfterPerm = true
+                    qrCameraCoordinator.onPermissionRequested(false)
+                    requestPermissions(
+                        arrayOf(Manifest.permission.CAMERA),
+                        ChannelContract.REQUEST_CODE_CAMERA_PERMISSION,
+                    )
+                }
             }
 
             ChannelContract.METHOD_IS_CAMERA_AVAILABLE -> {
@@ -506,35 +523,17 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun launchNativeGoogleCodeScanner(result: MethodChannel.Result) {
+    private fun launchQrTextScanActivity(result: MethodChannel.Result) {
+        pendingQrScanResult = result
+        val intent = Intent(this, QrCaptureActivity::class.java).apply {
+            putExtra(ChannelContract.EXTRA_QR_MODE, ChannelContract.MODE_SCAN_TEXT)
+        }
         try {
-            val options = GmsBarcodeScannerOptions.Builder()
-                .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
-                .enableAutoZoom()
-                .build()
-            val scanner = GmsBarcodeScanning.getClient(this, options)
-            scanner.startScan()
-                .addOnSuccessListener { barcode ->
-                    result.success(barcode.rawValue)
-                }
-                .addOnCanceledListener {
-                    result.success(null)
-                }
-                .addOnFailureListener { e ->
-                    Log.w("AdSinkDNSQr", "GmsBarcodeScanning unavailable, falling back to AOSP live scan", e)
-                    result.error(
-                        "SCANNER_UNAVAILABLE",
-                        e.message ?: "Android native QR scanner unavailable",
-                        null,
-                    )
-                }
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, ChannelContract.REQUEST_CODE_QR_SCAN)
         } catch (e: Exception) {
-            Log.w("AdSinkDNSQr", "GmsBarcodeScanning exception, falling back to AOSP live scan", e)
-            result.error(
-                "SCANNER_UNAVAILABLE",
-                e.message ?: "Android native QR scanner unavailable",
-                null,
-            )
+            pendingQrScanResult = null
+            result.error("CAMERA_LAUNCH_FAILED", e.message ?: "Unable to launch QR scanner", null)
         }
     }
 
@@ -610,6 +609,14 @@ class MainActivity : FlutterActivity() {
             ChannelContract.VpnConsentCoordinator.ActivityResultDecision.IGNORE_FOREIGN_REQUEST -> Unit
         }
 
+        if (requestCode == ChannelContract.REQUEST_CODE_QR_SCAN) {
+            val pending = pendingQrScanResult
+            pendingQrScanResult = null
+            val decoded = if (isOk) data?.getStringExtra(ChannelContract.EXTRA_QR_RESULT) else null
+            pending?.success(decoded)
+            return
+        }
+
         val capturedBytes = if (requestCode == ChannelContract.REQUEST_CODE_QR_CAPTURE) {
             QrCameraSessionBridge.consumeSingleCaptureBytes()
         } else {
@@ -660,6 +667,13 @@ class MainActivity : FlutterActivity() {
                     launchLiveQrActivity(pendingLiveScanIntervalMs, liveRes)
                 }
 
+                val scanRes = pendingQrScanResult
+                if (pendingQrScanAfterPerm && scanRes != null) {
+                    pendingQrScanAfterPerm = false
+                    pendingQrScanResult = null
+                    launchQrTextScanActivity(scanRes)
+                }
+
                 val capRes = pendingCaptureResult
                 if (pendingSingleCaptureAfterPerm && capRes != null) {
                     pendingSingleCaptureAfterPerm = false
@@ -676,6 +690,13 @@ class MainActivity : FlutterActivity() {
                 val liveRes = pendingLiveScanResult
                 pendingLiveScanResult = null
                 liveRes?.success(false)
+
+                val scanRes = pendingQrScanResult
+                if (pendingQrScanAfterPerm && scanRes != null) {
+                    pendingQrScanAfterPerm = false
+                    pendingQrScanResult = null
+                    scanRes.error("CAMERA_PERMISSION_DENIED", "Camera permission was denied", null)
+                }
 
                 val capRes = pendingCaptureResult
                 if (pendingSingleCaptureAfterPerm && capRes != null) {

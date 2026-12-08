@@ -51,8 +51,10 @@ object ChannelContract {
 
     const val EXTRA_QR_MODE = "qr_mode"
     const val EXTRA_INTERVAL_MS = "interval_ms"
+    const val EXTRA_QR_RESULT = "qr_result"
     const val MODE_LIVE = "live"
     const val MODE_SINGLE = "single"
+    const val MODE_SCAN_TEXT = "scan_text"
 
     const val DEFAULT_FRAME_INTERVAL_MS = 350
     const val MIN_FRAME_INTERVAL_MS = 150
@@ -62,6 +64,7 @@ object ChannelContract {
     const val REQUEST_CODE_CAMERA_PERMISSION = 4102
     const val REQUEST_CODE_QR_CAPTURE = 4103
     const val REQUEST_CODE_NOTIFICATION_PERMISSION = 4104
+    const val REQUEST_CODE_QR_SCAN = 4105
 
     fun clampFrameIntervalMs(requestedMs: Int?): Int {
         return (requestedMs ?: DEFAULT_FRAME_INTERVAL_MS)
