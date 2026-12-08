@@ -361,4 +361,72 @@ void main() {
     expect(painterASame.shouldRepaint(painterA), isFalse);
     expect(painterB.shouldRepaint(painterA), isTrue);
   });
+
+  testWidgets(
+      'Sync tab uses Manual label and exposes Include Security & Theme Settings outside Manual tile',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(const AdSinkDnsApp());
+    await tester.pump(const Duration(milliseconds: 200));
+
+    await tester.tap(find.byKey(const Key('nav_pc_sync')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Manual / Offline Code'), findsNothing);
+    expect(find.text('Manual'), findsOneWidget);
+    expect(
+      find.byKey(const Key('sync_include_settings_toggle')),
+      findsOneWidget,
+      reason: 'Include Security & Theme Settings must be visible without expanding Manual',
+    );
+  });
+
+  testWidgets(
+      'Paired User locks Wi-Fi Sync ON, hides toggle, and logs Synced from Admin in Live Activity',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(const AdSinkDnsApp());
+    await tester.pump(const Duration(milliseconds: 200));
+
+    // Switch to User role in Settings
+    await tester.tap(find.byKey(const Key('nav_mob_settings')));
+    await tester.pumpAndSettle();
+    final userRoleBtn = find.byKey(const Key('role_user_btn'));
+    await tester.scrollUntilVisible(
+      userRoleBtn,
+      250,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(userRoleBtn);
+    await tester.pumpAndSettle();
+
+    // Go to Sync tab -> expand Manual -> paste & accept Admin PS1 code
+    await tester.tap(find.byKey(const Key('nav_mob_sync')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('lan_sync_toggle')), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('manual_offline_sync_tile')));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const Key('offline_sync_code_input')),
+      'PS1:F=1,2,3;U=https://adaway.org/hosts.txt;INC=1;KS=0;SS=1;SC=0;TH=DARK',
+    );
+    await tester.tap(find.byKey(const Key('paste_sync_code_btn')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('accept_admin_sync_btn')));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('lan_sync_locked_badge')), findsOneWidget);
+    expect(find.text('Locked ON'), findsOneWidget);
+    expect(find.byKey(const Key('lan_sync_toggle')), findsNothing);
+    expect(find.text('Live Activity'), findsOneWidget);
+    expect(find.textContaining('Synced from Desktop-Windows-PC'), findsOneWidget);
+  });
 }

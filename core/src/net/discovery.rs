@@ -110,6 +110,14 @@ struct DiscoveryBeacon {
 
 impl DiscoveryBeacon {
     fn build_signed(config: &DiscoveryConfig) -> Self {
+        Self::build_signed_with_port(config, config.listen_port)
+    }
+
+    fn build_signed_goodbye(config: &DiscoveryConfig) -> Self {
+        Self::build_signed_with_port(config, 0)
+    }
+
+    fn build_signed_with_port(config: &DiscoveryConfig, listen_port: u16) -> Self {
         let mut nonce = [0u8; 16];
         OsRng.fill_bytes(&mut nonce);
         let nonce_hex = encode_hex(&nonce);
@@ -120,7 +128,7 @@ impl DiscoveryBeacon {
             v: BEACON_PROTOCOL_VERSION,
             dev_id: config.dev_id.clone(),
             dev_name: config.dev_name.clone(),
-            listen_port: config.listen_port,
+            listen_port,
             pk_hex,
             timestamp,
             nonce_hex,
@@ -250,6 +258,19 @@ impl LanDiscoveryService {
         Ok(())
     }
 
+    pub async fn announce_goodbye_to(&self, target: SocketAddr) -> Result<()> {
+        let sock = {
+            let guard = self.socket.lock().unwrap_or_else(|e| e.into_inner());
+            guard.as_ref().map(Arc::clone)
+        }
+        .ok_or_else(|| Error::Network("Discovery service already shut down".into()))?;
+
+        let beacon = DiscoveryBeacon::build_signed_goodbye(&self.config);
+        let bytes = serde_json::to_vec(&beacon)?;
+        sock.send_to(&bytes, target).await?;
+        Ok(())
+    }
+
     pub fn peers(&self) -> Vec<DiscoveredPeer> {
         let now = current_unix_secs();
         let ttl_secs = self.config.peer_ttl.as_secs();
@@ -266,16 +287,34 @@ impl LanDiscoveryService {
 
     pub async fn shutdown(&self) {
         let _ = self.shutdown_tx.send(true);
-        {
-            let mut guard = self.socket.lock().unwrap_or_else(|e| e.into_inner());
-            let _ = guard.take();
-        }
         let handle = {
             let mut guard = self.task.lock().await;
             guard.take()
         };
         if let Some(h) = handle {
             let _ = h.await;
+        }
+        let sock = {
+            let mut guard = self.socket.lock().unwrap_or_else(|e| e.into_inner());
+            guard.take()
+        };
+        if let Some(ref s) = sock {
+            let should_broadcast = !self.config.broadcast_targets.is_empty()
+                || self.config.enable_mdns
+                || self.config.bind_addr.ip().is_unspecified();
+            if should_broadcast {
+                let goodbye = DiscoveryBeacon::build_signed_goodbye(&self.config);
+                if let Ok(bytes) = serde_json::to_vec(&goodbye) {
+                    if !self.config.broadcast_targets.is_empty() {
+                        for target in &self.config.broadcast_targets {
+                            let _ = s.send_to(&bytes, *target).await;
+                        }
+                    } else {
+                        let target = SocketAddr::from((Ipv4Addr::BROADCAST, DEFAULT_DISCOVERY_PORT));
+                        let _ = s.send_to(&bytes, target).await;
+                    }
+                }
+            }
         }
     }
 }
@@ -318,6 +357,13 @@ async fn run_discovery_loop(
         tokio::select! {
             changed = shutdown.changed() => {
                 if changed.is_err() || *shutdown.borrow() {
+                    if let Some(ref msock) = mdns_socket {
+                        let goodbye = DiscoveryBeacon::build_signed_goodbye(&config);
+                        if let Ok(bytes) = serde_json::to_vec(&goodbye) {
+                            let target = SocketAddr::from((MDNS_MULTICAST_ADDR, MDNS_PORT));
+                            let _ = msock.send_to(&bytes, target).await;
+                        }
+                    }
                     break;
                 }
             }
@@ -443,6 +489,14 @@ fn process_incoming_beacon(
     }
 
     let pk_key = beacon.pk_hex.clone();
+    if beacon.listen_port == 0 {
+        let mut guard = peers.write().unwrap_or_else(|e| e.into_inner());
+        let before_len = guard.len();
+        guard.retain(|_, existing| now.saturating_sub(existing.last_seen_unix) <= ttl_secs);
+        let removed = guard.remove(&pk_key).is_some();
+        return removed || guard.len() != before_len;
+    }
+
     let peer = DiscoveredPeer {
         dev_id: beacon.dev_id,
         dev_name: beacon.dev_name,
@@ -740,6 +794,52 @@ mod tests {
         );
 
         svc_phone_new.shutdown().await;
+        svc_admin.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn test_discovery_goodbye_beacon_evicts_peer_immediately() {
+        let id_admin = IdentityKeyPair::generate();
+        let id_phone = IdentityKeyPair::generate();
+        let notify = Arc::new(tokio::sync::Notify::new());
+
+        let mut admin_cfg = DiscoveryConfig::loopback("admin", "Admin-PC", 42400, &id_admin);
+        admin_cfg.peer_change_notify = Some(Arc::clone(&notify));
+        let svc_admin = LanDiscoveryService::bind(admin_cfg)
+            .await
+            .expect("bind admin");
+
+        let mut phone_cfg = DiscoveryConfig::loopback("phone", "Phone", 42401, &id_phone);
+        phone_cfg.broadcast_targets = vec![svc_admin.local_addr()];
+        let svc_phone = LanDiscoveryService::bind(phone_cfg)
+            .await
+            .expect("bind phone");
+
+        let wait_online = notify.notified();
+        tokio::pin!(wait_online);
+        wait_online.as_mut().enable();
+        svc_phone
+            .announce_to(svc_admin.local_addr())
+            .await
+            .expect("announce online");
+        tokio::time::timeout(Duration::from_secs(2), wait_online)
+            .await
+            .expect("admin notified of online phone");
+        assert_eq!(svc_admin.peers().len(), 1);
+
+        // Shutdown broadcasts signed goodbye (listen_port == 0) -> immediate eviction
+        let wait_offline = notify.notified();
+        tokio::pin!(wait_offline);
+        wait_offline.as_mut().enable();
+        svc_phone.shutdown().await;
+        tokio::time::timeout(Duration::from_secs(2), wait_offline)
+            .await
+            .expect("admin notified immediately when phone shuts down");
+        assert!(
+            svc_admin.peers().is_empty(),
+            "phone must be evicted immediately on signed goodbye beacon"
+        );
+
         svc_admin.shutdown().await;
     }
 }
