@@ -687,4 +687,59 @@ mod tests {
         svc_a.shutdown().await;
         svc_b.shutdown().await;
     }
+
+    #[tokio::test]
+    async fn test_discovery_peer_change_notify_fires_on_rotated_identity_same_ip() {
+        let id_old = IdentityKeyPair::generate();
+        let id_new = IdentityKeyPair::generate();
+        let id_admin = IdentityKeyPair::generate();
+        let notify = Arc::new(tokio::sync::Notify::new());
+
+        let mut cfg_admin = DiscoveryConfig::loopback("admin", "Admin-PC", 42310, &id_admin);
+        cfg_admin.peer_change_notify = Some(Arc::clone(&notify));
+        let svc_admin = LanDiscoveryService::bind(cfg_admin).await.expect("bind admin");
+
+        let svc_phone_old =
+            LanDiscoveryService::bind(DiscoveryConfig::loopback("phone-old", "Phone", 42311, &id_old))
+                .await
+                .expect("bind phone old");
+
+        let wait_first = notify.notified();
+        tokio::pin!(wait_first);
+        wait_first.as_mut().enable();
+        svc_phone_old
+            .announce_to(svc_admin.local_addr())
+            .await
+            .expect("announce old");
+        tokio::time::timeout(Duration::from_secs(2), wait_first)
+            .await
+            .expect("notify must fire for initial phone beacon");
+        svc_phone_old.shutdown().await;
+
+        // Simulate Reset App: same loopback IP, new dev_id + new cryptographic key
+        let svc_phone_new =
+            LanDiscoveryService::bind(DiscoveryConfig::loopback("phone-new", "Phone", 42312, &id_new))
+                .await
+                .expect("bind phone new");
+
+        let wait_rotated = notify.notified();
+        tokio::pin!(wait_rotated);
+        wait_rotated.as_mut().enable();
+        svc_phone_new
+            .announce_to(svc_admin.local_addr())
+            .await
+            .expect("announce rotated");
+        tokio::time::timeout(Duration::from_secs(2), wait_rotated)
+            .await
+            .expect("notify must fire when reset phone announces rotated identity");
+
+        let peers = svc_admin.peers();
+        assert!(
+            peers.iter().any(|p| p.dev_id == "phone-new"),
+            "rotated phone identity must be present in discovered peers"
+        );
+
+        svc_phone_new.shutdown().await;
+        svc_admin.shutdown().await;
+    }
 }

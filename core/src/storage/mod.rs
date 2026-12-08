@@ -1177,4 +1177,33 @@ mod tests {
             Err(Error::Storage(_))
         ));
     }
+
+    #[test]
+    fn test_rotate_identity_generates_distinct_key_and_persists_atomically() {
+        let dir = tempdir().expect("tempdir");
+        let store = LocalStore::open(dir.path()).expect("open store");
+
+        let id1 = store.load_or_create_identity().expect("initial identity");
+        let id2 = store.rotate_identity().expect("first rotation");
+        assert_ne!(id1.public_key_bytes(), id2.public_key_bytes());
+        assert_ne!(id1.to_bytes(), id2.to_bytes());
+
+        // Re-opening LocalStore must load the rotated identity from disk
+        let reopened = LocalStore::open(dir.path()).expect("reopen store");
+        let reloaded = reopened
+            .load_or_create_identity()
+            .expect("reload rotated identity");
+        assert_eq!(reloaded.public_key_bytes(), id2.public_key_bytes());
+        assert_eq!(reloaded.to_bytes(), id2.to_bytes());
+
+        // Consecutive rotation must produce another distinct key with no leftover .tmp file
+        let id3 = reopened.rotate_identity().expect("second rotation");
+        assert_ne!(id3.public_key_bytes(), id2.public_key_bytes());
+        assert_ne!(id3.public_key_bytes(), id1.public_key_bytes());
+        let has_tmp = fs::read_dir(dir.path())
+            .expect("read store dir")
+            .filter_map(|e| e.ok())
+            .any(|e| e.file_name().to_string_lossy().ends_with(".tmp"));
+        assert!(!has_tmp, "atomic write must not leave leftover .tmp files");
+    }
 }

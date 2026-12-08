@@ -4345,7 +4345,7 @@ ipconfig /flushdns | Out-Null
   }
 
   Widget _buildNearbyDevicesCard({required Key sendKey, required Key scanKey}) {
-    if (!_lanSyncEnabled || _isUserRole) {
+    if (_isUserRole) {
       return const SizedBox.shrink();
     }
     return Container(
@@ -4360,32 +4360,34 @@ ipconfig /flushdns | Out-Null
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            runSpacing: 8,
             children: <Widget>[
-              Expanded(
-                child: Text(
-                  'Devices on Same Wi-Fi',
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w700,
-                    color: _textMain,
-                  ),
+              Text(
+                'Devices on Same Wi-Fi',
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w700,
+                  color: _textMain,
                 ),
               ),
               IgnorePointer(
                 ignoring: !_lanSyncEnabled,
                 child: Opacity(
                   opacity: _lanSyncEnabled ? 1.0 : 0.45,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
+                  child: Wrap(
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 8,
+                    runSpacing: 6,
                     children: <Widget>[
                       Text(
                         'Auto-detect',
                         style: TextStyle(fontSize: 11, color: _textSub),
                       ),
-                      const SizedBox(width: 6),
                       _buildPillToggle(
                         key: const Key('auto_detect_peers_switch'),
                         value: _autoDetectLanPeers,
@@ -4397,7 +4399,6 @@ ipconfig /flushdns | Out-Null
                           }
                         },
                       ),
-                      const SizedBox(width: 8),
                       _buildActionButton(
                         key: scanKey,
                         label: 'Scan',

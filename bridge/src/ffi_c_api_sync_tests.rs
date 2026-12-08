@@ -731,3 +731,55 @@ fn ffi_user_rejects_unpaired_lan_push_and_accepts_paired_admin_replace_push() {
     );
     assert_eq!(user_dash["data"]["filter_catalog"][1]["enabled"], json!(false));
 }
+
+#[test]
+fn ffi_dispatch_rejects_unknown_action_and_missing_fields_without_panicking() {
+    let unknown = call_ffi("non_existent_action_xyz", &json!({}));
+    assert_eq!(unknown["ok"], json!(false));
+
+    let missing_engine = call_ffi("reset_app_state", &json!({}));
+    assert_eq!(missing_engine["ok"], json!(false));
+
+    let missing_peer = call_ffi("revoke_lan_peer", &json!({ "engine_id": 999_999 }));
+    assert_eq!(missing_peer["ok"], json!(false));
+}
+
+#[test]
+fn ffi_dispatch_lan_revocation_clear_and_reset_roundtrip() {
+    let guard = FfiEngineGuard::new("FFI-Roundtrip-Admin");
+    let eid = guard.engine_id();
+
+    let onboard = call_ffi(
+        "set_onboarding_completed",
+        &json!({ "engine_id": eid, "completed": true }),
+    );
+    assert_eq!(onboard["ok"], json!(true));
+
+    let lan_on = call_ffi(
+        "set_lan_sync_enabled",
+        &json!({ "engine_id": eid, "enabled": true }),
+    );
+    assert_eq!(lan_on["ok"], json!(true));
+
+    let revoked = call_ffi(
+        "revoke_lan_peer",
+        &json!({ "engine_id": eid, "peer_dev_id": "temp-phone-peer" }),
+    );
+    assert_eq!(revoked["ok"], json!(true));
+
+    let cleared = call_ffi("clear_revoked_lan_peers", &json!({ "engine_id": eid }));
+    assert_eq!(cleared["ok"], json!(true));
+    assert!(cleared["data"].is_array());
+
+    let wait_res = call_ffi(
+        "wait_lan_peers_changed",
+        &json!({ "engine_id": eid, "timeout_ms": 500 }),
+    );
+    assert_eq!(wait_res["ok"], json!(true));
+    assert!(wait_res["data"]["changed"].is_boolean());
+    assert!(wait_res["data"]["peers"].is_array());
+
+    let reset = call_ffi("reset_app_state", &json!({ "engine_id": eid }));
+    assert_eq!(reset["ok"], json!(true));
+    assert_eq!(reset["data"]["onboarding_completed"], json!(false));
+}

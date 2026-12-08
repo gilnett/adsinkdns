@@ -4752,4 +4752,332 @@ mod lan_gating_tests {
         assert_eq!(visible.len(), 1);
         stop_lan_sync_services(&admin);
     }
+
+    #[test]
+    fn test_filter_lan_peers_excludes_self_and_computes_last_seen_delta() {
+        let mut stale = sample_peer("stale-peer", "Old-Phone");
+        stale.last_seen_unix = 100;
+        let fresh = sample_peer("fresh-peer", "New-Phone");
+        let own = sample_peer("own-admin", "Own-Admin");
+
+        let filtered = filter_lan_peers(
+            vec![own, stale, fresh],
+            &[],
+            "own-admin",
+            true,
+            1010,
+        );
+        assert!(
+            !filtered.iter().any(|p| p.dev_id == "own-admin"),
+            "own device must never appear in filtered LAN peers"
+        );
+        let fresh_dto = filtered
+            .iter()
+            .find(|p| p.dev_id == "fresh-peer")
+            .expect("fresh peer must be present");
+        assert_eq!(fresh_dto.last_seen_secs_ago, 10);
+    }
+
+    #[test]
+    fn test_wait_lan_peers_changed_times_out_cleanly_and_wakes_on_notify() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let engine = global_runtime()
+            .block_on(init_engine_inner(
+                dir.path().to_string_lossy().to_string(),
+                "Wait-Admin".to_string(),
+                0,
+            ))
+            .expect("init engine");
+        *engine.device_role.write().unwrap() = "admin".to_string();
+        engine.onboarding_completed.store(true, Ordering::Relaxed);
+        engine.lan_sync_enabled.store(false, Ordering::Relaxed);
+
+        // 1) Timeout path returns Ok((false, _)) without hanging
+        let (changed_timeout, peers_timeout) = global_runtime()
+            .block_on(wait_lan_peers_changed_inner(&engine, 500))
+            .expect("wait timeout");
+        assert!(!changed_timeout);
+        assert!(peers_timeout.is_empty());
+
+        // 2) Reactive wakeup path returns Ok((true, _)) immediately when notified
+        let engine_clone = Arc::clone(&engine);
+        let handle = global_runtime().spawn(async move {
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            engine_clone.lan_peer_notify.notify_waiters();
+        });
+        let (changed_woken, _) = global_runtime()
+            .block_on(wait_lan_peers_changed_inner(&engine, 5_000))
+            .expect("wait woken");
+        let _ = global_runtime().block_on(handle);
+        assert!(changed_woken, "wait_lan_peers_changed must wake reactively on notify");
+    }
+
+    #[test]
+    fn test_set_lan_sync_enabled_off_clears_tcp_port_and_re_enables_cleanly() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let engine = global_runtime()
+            .block_on(init_engine_inner(
+                dir.path().to_string_lossy().to_string(),
+                "Toggle-Admin".to_string(),
+                0,
+            ))
+            .expect("init engine");
+        *engine.device_role.write().unwrap() = "admin".to_string();
+        engine.onboarding_completed.store(true, Ordering::Relaxed);
+
+        let dash_on = set_lan_sync_enabled_inner(&engine, true).expect("enable lan sync");
+        assert!(dash_on.lan_sync_enabled);
+        assert!(engine.lan_tcp_port.lock().unwrap().is_some());
+
+        let dash_off = set_lan_sync_enabled_inner(&engine, false).expect("disable lan sync");
+        assert!(!dash_off.lan_sync_enabled);
+        assert!(engine.lan_tcp_port.lock().unwrap().is_none());
+        assert!(list_lan_peers_inner(&engine).expect("list while off").is_empty());
+
+        let push_while_off = send_config_to_lan_peer_inner(
+            &engine,
+            "127.0.0.1".to_string(),
+            15354,
+            "Phone".to_string(),
+            "phone-id".to_string(),
+        );
+        assert!(
+            push_while_off.is_err(),
+            "pushing config while Wi-Fi Sync is OFF must fail explicitly"
+        );
+
+        let dash_re_on = set_lan_sync_enabled_inner(&engine, true).expect("re-enable lan sync");
+        assert!(dash_re_on.lan_sync_enabled);
+        assert!(engine.lan_tcp_port.lock().unwrap().is_some());
+        stop_lan_sync_services(&engine);
+    }
+
+    #[test]
+    fn test_phone_as_admin_pc_as_user_full_lifecycle() {
+        let phone_admin_dir = tempfile::tempdir().expect("phone admin tempdir");
+        let pc_user_dir = tempfile::tempdir().expect("pc user tempdir");
+
+        let phone_admin = global_runtime()
+            .block_on(init_engine_inner(
+                phone_admin_dir.path().to_string_lossy().to_string(),
+                "Android-Admin".to_string(),
+                0,
+            ))
+            .expect("init phone admin");
+        let pc_user = global_runtime()
+            .block_on(init_engine_inner(
+                pc_user_dir.path().to_string_lossy().to_string(),
+                "PC-User".to_string(),
+                0,
+            ))
+            .expect("init pc user");
+
+        *phone_admin.device_role.write().unwrap() = "admin".to_string();
+        phone_admin.onboarding_completed.store(true, Ordering::Relaxed);
+        phone_admin.lan_sync_enabled.store(true, Ordering::Relaxed);
+
+        *pc_user.device_role.write().unwrap() = "user".to_string();
+        pc_user.onboarding_completed.store(true, Ordering::Relaxed);
+        pc_user.lan_sync_enabled.store(true, Ordering::Relaxed);
+
+        let pc_port = start_lan_sync_services(&pc_user, 0).expect("start pc user lan");
+        let bound_pc_port = pc_user.lan_tcp_port.lock().unwrap().unwrap_or(pc_port);
+
+        // Unauthorized push before QR pairing must fail
+        assert!(send_config_to_lan_peer_inner(
+            &phone_admin,
+            "127.0.0.1".to_string(),
+            bound_pc_port,
+            "PC-User".to_string(),
+            pc_user.dev_id_str(),
+        )
+        .is_err());
+
+        // Pair PC-User with Android-Admin QR
+        let exported = config_sync_export_inner(&phone_admin, true).expect("export phone admin");
+        let dash = config_sync_apply_inner(&pc_user, exported.sync_code, "Replace".to_string())
+            .expect("apply phone admin QR on pc");
+        assert_eq!(dash.last_sync_peer_name.as_deref(), Some("Android-Admin"));
+
+        // Live push from Android-Admin -> PC-User succeeds
+        let push1 = send_config_to_lan_peer_inner(
+            &phone_admin,
+            "127.0.0.1".to_string(),
+            bound_pc_port,
+            "PC-User".to_string(),
+            pc_user.dev_id_str(),
+        )
+        .expect("push from phone admin to pc user");
+        assert!(push1.success);
+
+        // Reset App on Android-Admin rotates identity and invalidates trust on PC-User
+        let old_admin_dev_id = phone_admin.dev_id_str();
+        reset_app_state_inner(&phone_admin).expect("reset phone admin");
+        assert_ne!(phone_admin.dev_id_str(), old_admin_dev_id);
+
+        *phone_admin.device_role.write().unwrap() = "admin".to_string();
+        phone_admin.onboarding_completed.store(true, Ordering::Relaxed);
+        phone_admin.lan_sync_enabled.store(true, Ordering::Relaxed);
+
+        assert!(
+            send_config_to_lan_peer_inner(
+                &phone_admin,
+                "127.0.0.1".to_string(),
+                bound_pc_port,
+                "PC-User".to_string(),
+                pc_user.dev_id_str(),
+            )
+            .is_err(),
+            "PC-User must reject push from reset Android-Admin with rotated key"
+        );
+
+        // Re-pair PC-User with rotated Android-Admin QR -> push succeeds again
+        let exported2 = config_sync_export_inner(&phone_admin, true).expect("export rotated");
+        config_sync_apply_inner(&pc_user, exported2.sync_code, "Replace".to_string())
+            .expect("re-pair rotated phone admin");
+        let push2 = send_config_to_lan_peer_inner(
+            &phone_admin,
+            "127.0.0.1".to_string(),
+            bound_pc_port,
+            "PC-User".to_string(),
+            pc_user.dev_id_str(),
+        )
+        .expect("push after re-pairing");
+        assert!(push2.success);
+
+        stop_lan_sync_services(&phone_admin);
+        stop_lan_sync_services(&pc_user);
+    }
+
+    #[test]
+    fn test_removed_peer_unhidden_by_scan_requires_repairing_before_push() {
+        let admin_dir = tempfile::tempdir().expect("admin tempdir");
+        let user_dir = tempfile::tempdir().expect("user tempdir");
+
+        let admin = global_runtime()
+            .block_on(init_engine_inner(
+                admin_dir.path().to_string_lossy().to_string(),
+                "Admin-PC".to_string(),
+                0,
+            ))
+            .expect("init admin");
+        let user = global_runtime()
+            .block_on(init_engine_inner(
+                user_dir.path().to_string_lossy().to_string(),
+                "User-Phone".to_string(),
+                0,
+            ))
+            .expect("init user");
+
+        *admin.device_role.write().unwrap() = "admin".to_string();
+        admin.onboarding_completed.store(true, Ordering::Relaxed);
+        admin.lan_sync_enabled.store(true, Ordering::Relaxed);
+        *user.device_role.write().unwrap() = "user".to_string();
+        user.onboarding_completed.store(true, Ordering::Relaxed);
+        user.lan_sync_enabled.store(true, Ordering::Relaxed);
+
+        let user_port = start_lan_sync_services(&user, 0).expect("start user lan");
+        let bound_user_port = user.lan_tcp_port.lock().unwrap().unwrap_or(user_port);
+
+        let exported = config_sync_export_inner(&admin, true).expect("export");
+        config_sync_apply_inner(&user, exported.sync_code, "Replace".to_string()).expect("apply");
+        assert!(send_config_to_lan_peer_inner(
+            &admin,
+            "127.0.0.1".to_string(),
+            bound_user_port,
+            "User-Phone".to_string(),
+            user.dev_id_str(),
+        )
+        .is_ok());
+
+        // Admin removes peer (x) -> hidden & push blocked
+        let user_dev_id = user.dev_id_str();
+        revoke_lan_peer_inner(&admin, user_dev_id.clone()).expect("revoke");
+        assert!(send_config_to_lan_peer_inner(
+            &admin,
+            "127.0.0.1".to_string(),
+            bound_user_port,
+            "User-Phone".to_string(),
+            user_dev_id.clone(),
+        )
+        .is_err());
+
+        // Clicking Scan clears revoked list -> peer reappears (removed != banned)
+        clear_revoked_lan_peers_inner(&admin).expect("clear revoked on scan");
+        let revoked_after = admin.revoked_lan_peer_ids.lock().unwrap().clone();
+        let visible = filter_lan_peers(
+            vec![sample_peer(&user_dev_id, "User-Phone")],
+            &revoked_after,
+            &admin.dev_id_str(),
+            true,
+            1005,
+        );
+        assert_eq!(visible.len(), 1);
+
+        // User resets and re-pairs -> push works cleanly again
+        reset_app_state_inner(&user).expect("reset user");
+        *user.device_role.write().unwrap() = "user".to_string();
+        user.onboarding_completed.store(true, Ordering::Relaxed);
+        user.lan_sync_enabled.store(true, Ordering::Relaxed);
+        let new_port = start_lan_sync_services(&user, 0).expect("restart user lan");
+        let new_bound_port = user.lan_tcp_port.lock().unwrap().unwrap_or(new_port);
+        assert!(
+            send_config_to_lan_peer_inner(
+                &admin,
+                "127.0.0.1".to_string(),
+                new_bound_port,
+                "User-Phone".to_string(),
+                user.dev_id_str(),
+            )
+            .is_err(),
+            "unpaired device must still require QR scan before accepting push"
+        );
+
+        let exported2 = config_sync_export_inner(&admin, true).expect("export2");
+        config_sync_apply_inner(&user, exported2.sync_code, "Replace".to_string())
+            .expect("re-pair user");
+        let push_repaired = send_config_to_lan_peer_inner(
+            &admin,
+            "127.0.0.1".to_string(),
+            new_bound_port,
+            "User-Phone".to_string(),
+            user.dev_id_str(),
+        )
+        .expect("push after re-pair");
+        assert!(push_repaired.success);
+
+        stop_lan_sync_services(&admin);
+        stop_lan_sync_services(&user);
+    }
+
+    #[test]
+    fn test_config_sync_apply_rejects_corrupt_payload_without_clobbering_state() {
+        let user_dir = tempfile::tempdir().expect("user tempdir");
+        let user = global_runtime()
+            .block_on(init_engine_inner(
+                user_dir.path().to_string_lossy().to_string(),
+                "User-Phone".to_string(),
+                0,
+            ))
+            .expect("init user");
+        user.dns_filter
+            .write()
+            .unwrap()
+            .add_custom_domain("keep-existing.example")
+            .expect("add domain");
+
+        for bad in ["", "NOT_A_PS1_CODE", "PS1:corrupted!!!payload"] {
+            assert!(
+                config_sync_apply_inner(&user, bad.to_string(), "Replace".to_string()).is_err(),
+                "malformed payload '{bad}' must be rejected"
+            );
+        }
+
+        let dns_guard = user.dns_filter.read().unwrap();
+        let domains = dns_guard.custom_domains();
+        assert!(
+            domains.iter().any(|d| d.domain == "keep-existing.example"),
+            "failed sync apply must never clobber existing DNS rules"
+        );
+    }
 }
