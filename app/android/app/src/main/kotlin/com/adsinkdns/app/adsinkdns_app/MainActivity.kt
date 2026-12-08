@@ -270,21 +270,35 @@ class MainActivity : FlutterActivity() {
             }
 
             ChannelContract.METHOD_OPEN_VPN_SETTINGS -> {
-                val vpnIntent = Intent(Settings.ACTION_VPN_SETTINGS).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                try {
-                    startActivity(vpnIntent)
-                    result.success(true)
-                } catch (_: Exception) {
-                    try {
-                        val fallback = Intent(Settings.ACTION_WIRELESS_SETTINGS).apply {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                val prepareIntent = VpnService.prepare(this)
+                when (vpnConsentCoordinator.onOpenVpnSettingsRequested(needsConsentDialog = prepareIntent != null)) {
+                    ChannelContract.VpnConsentCoordinator.SettingsAction.REJECT_BUSY -> {
+                        result.error(
+                            "VPN_PREPARE_IN_PROGRESS",
+                            "VPN consent dialog is already pending",
+                            null,
+                        )
+                    }
+                    ChannelContract.VpnConsentCoordinator.SettingsAction.OPEN_SETTINGS_IMMEDIATELY -> {
+                        openAndroidVpnSettings(result)
+                    }
+                    ChannelContract.VpnConsentCoordinator.SettingsAction.LAUNCH_CONSENT_INTENT -> {
+                        pendingVpnResult = result
+                        try {
+                            @Suppress("DEPRECATION")
+                            startActivityForResult(
+                                prepareIntent,
+                                ChannelContract.REQUEST_CODE_VPN_PREPARE,
+                            )
+                        } catch (e: Exception) {
+                            vpnConsentCoordinator.reset()
+                            pendingVpnResult = null
+                            result.error(
+                                "VPN_PREPARE_FAILED",
+                                e.message ?: "Unable to launch VPN consent dialog",
+                                null,
+                            )
                         }
-                        startActivity(fallback)
-                        result.success(true)
-                    } catch (e: Exception) {
-                        result.error("OPEN_VPN_SETTINGS_FAILED", e.message ?: "Failed to open VPN settings", null)
                     }
                 }
             }
@@ -332,6 +346,26 @@ class MainActivity : FlutterActivity() {
             }
 
             else -> result.notImplemented()
+        }
+    }
+
+    private fun openAndroidVpnSettings(result: MethodChannel.Result?) {
+        val vpnIntent = Intent(Settings.ACTION_VPN_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        try {
+            startActivity(vpnIntent)
+            result?.success(true)
+        } catch (_: Exception) {
+            try {
+                val fallback = Intent(Settings.ACTION_WIRELESS_SETTINGS).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                startActivity(fallback)
+                result?.success(true)
+            } catch (e: Exception) {
+                result?.error("OPEN_VPN_SETTINGS_FAILED", e.message ?: "Failed to open VPN settings", null)
+            }
         }
     }
 
@@ -519,6 +553,12 @@ class MainActivity : FlutterActivity() {
                 val pending = pendingVpnResult
                 pendingVpnResult = null
                 startVpnServiceWithResult(pendingVpnDnsPort, pending)
+                return
+            }
+            ChannelContract.VpnConsentCoordinator.ActivityResultDecision.CONSENT_GRANTED_OPEN_SETTINGS -> {
+                val pending = pendingVpnResult
+                pendingVpnResult = null
+                openAndroidVpnSettings(pending)
                 return
             }
             ChannelContract.VpnConsentCoordinator.ActivityResultDecision.CONSENT_DENIED -> {

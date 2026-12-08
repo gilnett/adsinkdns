@@ -13,6 +13,7 @@ class ChannelContractTest {
         assertEquals("startVpn", ChannelContract.METHOD_START_VPN)
         assertEquals("stopVpn", ChannelContract.METHOD_STOP_VPN)
         assertEquals("isVpnActive", ChannelContract.METHOD_IS_VPN_ACTIVE)
+        assertEquals("openVpnSettings", ChannelContract.METHOD_OPEN_VPN_SETTINGS)
 
         assertEquals("com.adsinkdns.app/qr_camera", ChannelContract.QR_CAMERA_CHANNEL)
         assertEquals("com.adsinkdns.app/qr_camera/frames", ChannelContract.QR_CAMERA_FRAMES_EVENT_CHANNEL)
@@ -84,6 +85,64 @@ class ChannelContractTest {
         )
         assertEquals(
             ChannelContract.VpnConsentCoordinator.ActivityResultDecision.CONSENT_GRANTED_START_SERVICE,
+            coordinator.onActivityResult(
+                requestCode = ChannelContract.REQUEST_CODE_VPN_PREPARE,
+                isResultOk = true,
+            ),
+        )
+        assertFalse(coordinator.hasPendingRequest)
+    }
+
+    @Test
+    fun vpnConsentCoordinatorHandlesOpenVpnSettingsFlow() {
+        val coordinator = ChannelContract.VpnConsentCoordinator()
+
+        assertEquals(
+            ChannelContract.VpnConsentCoordinator.SettingsAction.OPEN_SETTINGS_IMMEDIATELY,
+            coordinator.onOpenVpnSettingsRequested(needsConsentDialog = false),
+        )
+        assertFalse(coordinator.hasPendingRequest)
+
+        assertEquals(
+            ChannelContract.VpnConsentCoordinator.SettingsAction.LAUNCH_CONSENT_INTENT,
+            coordinator.onOpenVpnSettingsRequested(needsConsentDialog = true),
+        )
+        assertTrue(coordinator.hasPendingRequest)
+
+        // Duplicate settings or start request while consent dialog is open must be rejected cleanly
+        assertEquals(
+            ChannelContract.VpnConsentCoordinator.SettingsAction.REJECT_BUSY,
+            coordinator.onOpenVpnSettingsRequested(needsConsentDialog = true),
+        )
+        assertEquals(
+            ChannelContract.VpnConsentCoordinator.StartAction.REJECT_BUSY,
+            coordinator.onStartRequested(needsConsentDialog = false, isAlreadyActive = false),
+        )
+
+        // Foreign request code must be ignored without clearing pending consent
+        assertEquals(
+            ChannelContract.VpnConsentCoordinator.ActivityResultDecision.IGNORE_FOREIGN_REQUEST,
+            coordinator.onActivityResult(requestCode = 9999, isResultOk = true),
+        )
+        assertTrue(coordinator.hasPendingRequest)
+
+        // Denying consent clears pending lock so user can retry
+        assertEquals(
+            ChannelContract.VpnConsentCoordinator.ActivityResultDecision.CONSENT_DENIED,
+            coordinator.onActivityResult(
+                requestCode = ChannelContract.REQUEST_CODE_VPN_PREPARE,
+                isResultOk = false,
+            ),
+        )
+        assertFalse(coordinator.hasPendingRequest)
+
+        // Re-requesting and approving opens VPN settings without starting the VPN service
+        assertEquals(
+            ChannelContract.VpnConsentCoordinator.SettingsAction.LAUNCH_CONSENT_INTENT,
+            coordinator.onOpenVpnSettingsRequested(needsConsentDialog = true),
+        )
+        assertEquals(
+            ChannelContract.VpnConsentCoordinator.ActivityResultDecision.CONSENT_GRANTED_OPEN_SETTINGS,
             coordinator.onActivityResult(
                 requestCode = ChannelContract.REQUEST_CODE_VPN_PREPARE,
                 isResultOk = true,

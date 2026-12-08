@@ -13,6 +13,10 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::runtime::{Builder as RuntimeBuilder, Runtime};
 use tokio::sync::{mpsc, watch, Notify};
 
+use adsinkdns_core::crypto::admin_auth::{
+    derive_strict_device_id, AdminAuthManager, AdminElevationApproval2FA, AdminElevationRequest,
+    AdminRoleLinkMode, ElevationCompletionParams,
+};
 use adsinkdns_core::crypto::{hash_blake3, IdentityKeyPair, KEY_SIZE};
 use adsinkdns_core::dns::{
     format_hms_from_unix_ms, DnsFilterEngine, DnsProxyConfig, DnsProxyServer, DnsQueryLog,
@@ -159,14 +163,15 @@ pub struct StagedTransfer {
 }
 
 pub struct EngineInner {
-    pub dev_id: String,
+    pub dev_id: RwLock<String>,
+    pub device_id: RwLock<String>,
     pub device_name: RwLock<String>,
     pub data_dir: PathBuf,
     pub dns_port: u16,
     pub p2p_port: u16,
     pub started_at_unix_secs: u64,
     pub store: LocalStore,
-    pub identity: IdentityKeyPair,
+    pub identity: RwLock<IdentityKeyPair>,
     pub is_shutdown: AtomicBool,
     pub status: RwLock<ProtectionStatus>,
     pub kill_switch_armed: AtomicBool,
@@ -178,15 +183,19 @@ pub struct EngineInner {
     pub desired_shield_active: AtomicBool,
     pub android_notifications_enabled: AtomicBool,
     pub device_role: RwLock<String>,
+    pub admin_auth: RwLock<AdminAuthManager>,
     pub onboarding_completed: AtomicBool,
     pub last_sync_at_unix: Mutex<Option<u64>>,
     pub last_sync_peer_id: Mutex<Option<String>>,
     pub last_sync_peer_name: Mutex<Option<String>>,
     pub last_synced_config_hash: Mutex<Option<String>>,
     pub lan_discovery: Mutex<Option<LanDiscoveryService>>,
+    pub lan_peer_notify: Arc<Notify>,
+    pub revoked_lan_peer_ids: Mutex<Vec<String>>,
     pub lan_tcp_shutdown_tx: Mutex<Option<watch::Sender<bool>>>,
     pub lan_tcp_port: Mutex<Option<u16>>,
     pub safesearch_enabled: AtomicBool,
+    pub extended_safesearch_enabled: AtomicBool,
     pub pause_until_unix_ms: AtomicU64,
     pub download_mbps_bits: AtomicU64,
     pub upload_mbps_bits: AtomicU64,
@@ -215,6 +224,27 @@ pub struct EngineInner {
 }
 
 impl EngineInner {
+    pub fn dev_id_str(&self) -> String {
+        self.dev_id
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    pub fn device_id_str(&self) -> String {
+        self.device_id
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    pub fn identity_clone(&self) -> IdentityKeyPair {
+        self.identity
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
     pub fn device_name_str(&self) -> String {
         self.device_name
             .read()
@@ -415,9 +445,23 @@ impl EngineInner {
             .filter(|r| r.enabled)
             .map(|r| r.domain.clone())
             .collect();
+        let (user_link_mode, admin_group_pubkeys) = {
+            let auth = self
+                .admin_auth
+                .read()
+                .unwrap_or_else(|p| p.into_inner());
+            let mode = match auth.link_mode {
+                AdminRoleLinkMode::Managed => "managed".to_string(),
+                AdminRoleLinkMode::Standalone => "standalone".to_string(),
+            };
+            (mode, auth.admin_group_pubkeys.clone())
+        };
         PersistedV02Config {
             lan_sync_enabled: self.lan_sync_enabled.load(Ordering::Relaxed),
             safe_search_enabled: safesearch,
+            extended_safesearch_enabled: self
+                .extended_safesearch_enabled
+                .load(Ordering::Relaxed),
             enabled_catalog_ids: guard.enabled_catalog_ids(),
             custom_filter_urls,
             custom_domains,
@@ -434,6 +478,8 @@ impl EngineInner {
                 .read()
                 .unwrap_or_else(|p| p.into_inner())
                 .clone(),
+            user_link_mode,
+            admin_group_pubkeys,
             onboarding_completed: self.onboarding_completed.load(Ordering::Relaxed),
             last_sync_at_unix: *self
                 .last_sync_at_unix
@@ -451,6 +497,11 @@ impl EngineInner {
                 .clone(),
             last_synced_config_hash: self
                 .last_synced_config_hash
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone(),
+            revoked_lan_peer_ids: self
+                .revoked_lan_peer_ids
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .clone(),
@@ -709,8 +760,33 @@ pub async fn init_engine_inner(
         }
     }
 
+    let strict_device_id = derive_strict_device_id(&identity.public_key_bytes());
+    let mut admin_auth_mgr = AdminAuthManager::new();
+    admin_auth_mgr.link_mode = if v02_cfg.user_link_mode.eq_ignore_ascii_case("managed") {
+        AdminRoleLinkMode::Managed
+    } else {
+        AdminRoleLinkMode::Standalone
+    };
+    admin_auth_mgr.admin_group_pubkeys = v02_cfg.admin_group_pubkeys.clone();
+    admin_auth_mgr.is_admin = v02_cfg.device_role.eq_ignore_ascii_case("admin");
+    if admin_auth_mgr.is_admin {
+        if let Ok(Some(_vault)) = store.load_admin_vault() {
+            let unsealed = store
+                .load_admin_session()
+                .ok()
+                .flatten()
+                .is_some_and(|tok| {
+                    admin_auth_mgr
+                        .unseal_session_token(&tok, &identity, &strict_device_id)
+                        .is_ok()
+                });
+            admin_auth_mgr.is_locked = !unsealed;
+        }
+    }
+
     let inner = Arc::new(EngineInner {
-        dev_id: dev_id.clone(),
+        dev_id: RwLock::new(dev_id.clone()),
+        device_id: RwLock::new(strict_device_id),
         device_name: RwLock::new(
             if (settings.device_name.trim().is_empty() || settings.device_name == "AdSinkDNS")
                 && !device_name.trim().is_empty()
@@ -725,7 +801,7 @@ pub async fn init_engine_inner(
         p2p_port,
         started_at_unix_secs: now,
         store,
-        identity,
+        identity: RwLock::new(identity),
         is_shutdown: AtomicBool::new(false),
         status: RwLock::new(ProtectionStatus::Idle),
         kill_switch_armed: AtomicBool::new(settings.kill_switch_enabled),
@@ -741,15 +817,19 @@ pub async fn init_engine_inner(
         ),
         android_notifications_enabled: AtomicBool::new(v02_cfg.android_notifications_enabled),
         device_role: RwLock::new(v02_cfg.device_role.clone()),
+        admin_auth: RwLock::new(admin_auth_mgr),
         onboarding_completed: AtomicBool::new(v02_cfg.onboarding_completed),
         last_sync_at_unix: Mutex::new(v02_cfg.last_sync_at_unix),
         last_sync_peer_id: Mutex::new(v02_cfg.last_sync_peer_id.clone()),
         last_sync_peer_name: Mutex::new(v02_cfg.last_sync_peer_name.clone()),
         last_synced_config_hash: Mutex::new(v02_cfg.last_synced_config_hash.clone()),
         lan_discovery: Mutex::new(None),
+        lan_peer_notify: Arc::new(Notify::new()),
+        revoked_lan_peer_ids: Mutex::new(v02_cfg.revoked_lan_peer_ids.clone()),
         lan_tcp_shutdown_tx: Mutex::new(None),
         lan_tcp_port: Mutex::new(None),
         safesearch_enabled: AtomicBool::new(v02_cfg.safe_search_enabled),
+        extended_safesearch_enabled: AtomicBool::new(v02_cfg.extended_safesearch_enabled),
         pause_until_unix_ms: AtomicU64::new(0),
         download_mbps_bits: AtomicU64::new(0.0f64.to_bits()),
         upload_mbps_bits: AtomicU64::new(0.0f64.to_bits()),
@@ -791,7 +871,7 @@ pub async fn init_engine_inner(
     if dns_port > 0 {
         spawn_background_filter_hydration(&inner);
     }
-    if v02_cfg.lan_sync_enabled {
+    if v02_cfg.lan_sync_enabled && v02_cfg.onboarding_completed {
         let _ = start_lan_sync_services(&inner, 15354);
     }
 
@@ -974,6 +1054,8 @@ pub async fn start_protection_inner(inner: &Arc<EngineInner>) -> Result<EngineSt
         let (dns_log_tx, mut dns_log_rx) = mpsc::channel::<DnsQueryLog>(LOSSY_LOG_CHANNEL_CAPACITY);
         let mut config = DnsProxyConfig::loopback_with_port(inner.dns_port);
         config.safesearch_enabled = inner.safesearch_enabled.load(Ordering::Relaxed);
+        config.extended_safesearch_enabled =
+            inner.extended_safesearch_enabled.load(Ordering::Relaxed);
         let filter_clone = Arc::clone(&inner.dns_filter);
         let dropped_clone = Arc::clone(&inner.dropped_logs_count);
         let metrics_clone = Arc::clone(&inner.dns_metrics);
@@ -1018,6 +1100,8 @@ pub async fn start_protection_inner(inner: &Arc<EngineInner>) -> Result<EngineSt
                 mpsc::channel::<DnsQueryLog>(LOSSY_LOG_CHANNEL_CAPACITY);
             let mut cfg53 = DnsProxyConfig::loopback_with_port(53);
             cfg53.safesearch_enabled = inner.safesearch_enabled.load(Ordering::Relaxed);
+            cfg53.extended_safesearch_enabled =
+                inner.extended_safesearch_enabled.load(Ordering::Relaxed);
             let filter53 = Arc::clone(&inner.dns_filter);
             let dropped53 = Arc::clone(&inner.dropped_logs_count);
             let metrics53 = Arc::clone(&inner.dns_metrics);
@@ -1059,6 +1143,8 @@ pub async fn start_protection_inner(inner: &Arc<EngineInner>) -> Result<EngineSt
             cfg53_v6.udp_bind = v6_addr;
             cfg53_v6.tcp_bind = v6_addr;
             cfg53_v6.safesearch_enabled = inner.safesearch_enabled.load(Ordering::Relaxed);
+            cfg53_v6.extended_safesearch_enabled =
+                inner.extended_safesearch_enabled.load(Ordering::Relaxed);
             let filter53_v6 = Arc::clone(&inner.dns_filter);
             let dropped53_v6 = Arc::clone(&inner.dropped_logs_count);
             let metrics53_v6 = Arc::clone(&inner.dns_metrics);
@@ -1345,7 +1431,7 @@ pub async fn shutdown_inner(inner: &Arc<EngineInner>) -> Result<(), BridgeError>
         let mut reg = engine_registry()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        reg.remove(&inner.dev_id);
+        reg.remove(&inner.dev_id_str());
         reg.remove(&format!("127.0.0.1:{}", inner.p2p_port));
     }
 
@@ -1356,12 +1442,13 @@ pub async fn shutdown_inner(inner: &Arc<EngineInner>) -> Result<(), BridgeError>
 
 pub fn create_qr_payload_inner(inner: &Arc<EngineInner>) -> Result<QrPayloadDto, BridgeError> {
     inner.ensure_not_shutdown()?;
+    let id_snap = inner.identity_clone();
     let payload = QrPairingPayload::create(
-        inner.dev_id.clone(),
+        inner.dev_id_str(),
         inner.device_name_str(),
         "127.0.0.1".to_string(),
         inner.p2p_port,
-        &inner.identity,
+        &id_snap,
         None,
     )?;
     let raw_json = payload.to_json()?;
@@ -1384,7 +1471,7 @@ pub fn import_qr_payload_inner(
     let now = inner.current_unix_secs();
     let payload = QrPairingPayload::parse_and_verify(&raw_json, now)?;
     let peer_pk = decode_hex_fixed::<32>(&payload.pk_hex, "peer public key")?;
-    let local_pk = inner.identity.public_key_bytes();
+    let local_pk = inner.identity_clone().public_key_bytes();
     let nonce_bytes = payload.timestamp.to_le_bytes();
     let sas_code = adsinkdns_core::pairing::compute_sas_code(&local_pk, &peer_pk, &nonce_bytes);
 
@@ -1455,7 +1542,7 @@ pub fn pack_air_gapped_capsule_inner(
     inner.ensure_not_shutdown()?;
     let key = decode_hex_fixed::<KEY_SIZE>(&shared_key_hex, "shared key")?;
     let capsule =
-        QrAirGappedCapsule::pack_encrypted(&capsule_type, &data, &key, &inner.identity)?;
+        QrAirGappedCapsule::pack_encrypted(&capsule_type, &data, &key, &inner.identity_clone())?;
     Ok(capsule.to_json()?)
 }
 
@@ -1487,7 +1574,7 @@ pub async fn connect_peer_manual_inner(
 
     let session = PeerSessionClient::connect_with_timeout(
         addr,
-        inner.identity.clone(),
+        inner.identity_clone(),
         None,
         Duration::from_secs(2),
     )
@@ -1506,7 +1593,7 @@ pub async fn connect_peer_manual_inner(
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(peer_eng) = reg.get(&format!("{parsed_ip}:{port}")) {
-            (peer_eng.dev_id.clone(), peer_eng.device_name_str())
+            (peer_eng.dev_id_str(), peer_eng.device_name_str())
         } else {
             (
                 format!("dev_{}", &peer_pk_hex[..12]),
@@ -1735,7 +1822,7 @@ pub async fn send_file_inner(
 
     let staged = Arc::new(StagedTransfer {
         transfer_id: transfer_id.clone(),
-        sender_dev_id: inner.dev_id.clone(),
+        sender_dev_id: inner.dev_id_str(),
         target_peer_id: peer_id,
         source_path: path,
         manifest: manifest.clone(),
@@ -2273,7 +2360,7 @@ pub fn send_ephemeral_message_inner(
     let expires_at_unix = msg.created_at_unix.saturating_add(msg.ttl_secs);
     let dto = PeerMessageDto {
         message_id: msg.id,
-        sender_dev_id: inner.dev_id.clone(),
+        sender_dev_id: inner.dev_id_str(),
         body: msg.body,
         created_at_unix: msg.created_at_unix,
         ttl_secs: msg.ttl_secs,
@@ -2289,7 +2376,7 @@ pub fn send_ephemeral_message_inner(
         reg.get(&peer_id).cloned()
     };
     if let Some(target) = peer_engine {
-        if target.dev_id != inner.dev_id {
+        if target.dev_id_str() != inner.dev_id_str() {
             target.emit_peer_message(dto.clone());
         }
     }
@@ -2924,6 +3011,21 @@ pub fn get_dashboard_state_inner(
     let config_hash = compute_v02_config_hash(&v02_snapshot);
     let needs_sync = v02_snapshot.last_synced_config_hash.as_deref() != Some(config_hash.as_str());
 
+    let (is_admin_locked, user_link_mode) = {
+        let auth = inner.admin_auth.read().unwrap_or_else(|p| p.into_inner());
+        let mode = match auth.link_mode {
+            AdminRoleLinkMode::Managed => "managed".to_string(),
+            AdminRoleLinkMode::Standalone => "standalone".to_string(),
+        };
+        (auth.is_locked, mode)
+    };
+    let has_admin_vault = inner
+        .store
+        .load_admin_vault()
+        .ok()
+        .flatten()
+        .is_some();
+
     Ok(DashboardStateDto {
         app_version: env!("CARGO_PKG_VERSION").to_string(),
         device_name: inner.device_name_str(),
@@ -2944,6 +3046,10 @@ pub fn get_dashboard_state_inner(
         desired_shield_active: inner.desired_shield_active.load(Ordering::Relaxed),
         android_notifications_enabled: v02_snapshot.android_notifications_enabled,
         device_role: v02_snapshot.device_role,
+        device_id: inner.device_id_str(),
+        user_link_mode,
+        is_admin_locked,
+        has_admin_vault,
         onboarding_completed: v02_snapshot.onboarding_completed,
         last_sync_at_unix: v02_snapshot.last_sync_at_unix,
         last_sync_peer_id: v02_snapshot.last_sync_peer_id,
@@ -2951,6 +3057,7 @@ pub fn get_dashboard_state_inner(
         config_hash,
         needs_sync,
         safesearch_enabled: v02_snapshot.safe_search_enabled,
+        extended_safesearch_enabled: v02_snapshot.extended_safesearch_enabled,
         kill_switch_armed: inner.kill_switch_armed.load(Ordering::Relaxed),
         screen_off_cutoff: inner.screen_off_cutoff.load(Ordering::Relaxed),
         theme,
@@ -3258,8 +3365,9 @@ pub fn config_sync_export_inner(
     };
 
     let dev_name_now = inner.device_name_str();
+    let id_snap = inner.identity_clone();
     let payload = QrConfigSyncPayload::create_signed(
-        &inner.identity,
+        &id_snap,
         &dev_name_now,
         inner.current_unix_secs(),
         flags,
@@ -3395,6 +3503,26 @@ pub fn start_lan_sync_services(inner: &Arc<EngineInner>, tcp_port: u16) -> Resul
                 .unwrap_or_else(|p| p.into_inner())
                 .is_some()
             {
+                let needs_discovery = inner.onboarding_completed.load(Ordering::Relaxed)
+                    && inner
+                        .lan_discovery
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .is_none();
+                if needs_discovery {
+                    let eng = Arc::clone(inner);
+                    let dev_id = inner.dev_id_str();
+                    let device_name = inner.device_name_str();
+                    let identity = inner.identity_clone();
+                    global_runtime().spawn(async move {
+                        let mut disc_cfg = DiscoveryConfig::lan(dev_id, device_name, p, &identity);
+                        disc_cfg.peer_change_notify = Some(Arc::clone(&eng.lan_peer_notify));
+                        if let Ok(disc) = LanDiscoveryService::bind(disc_cfg).await {
+                            *eng.lan_discovery.lock().unwrap_or_else(|p| p.into_inner()) =
+                                Some(disc);
+                        }
+                    });
+                }
                 return Ok(p);
             }
         }
@@ -3419,9 +3547,9 @@ pub fn start_lan_sync_services(inner: &Arc<EngineInner>, tcp_port: u16) -> Resul
     *inner.lan_tcp_port.lock().unwrap_or_else(|p| p.into_inner()) = Some(actual_port);
 
     let eng_weak = Arc::downgrade(inner);
-    let dev_id = inner.dev_id.clone();
+    let dev_id = inner.dev_id_str();
     let device_name = inner.device_name_str();
-    let identity = inner.identity.clone();
+    let identity = inner.identity_clone();
 
     global_runtime().spawn(async move {
         let listener = match TcpListener::from_std(std_listener) {
@@ -3429,12 +3557,16 @@ pub fn start_lan_sync_services(inner: &Arc<EngineInner>, tcp_port: u16) -> Resul
             Err(_) => return,
         };
         if let Some(eng) = eng_weak.upgrade() {
-            let disc_cfg = DiscoveryConfig::lan(dev_id, device_name, actual_port, &identity);
-            tokio::spawn(async move {
-                if let Ok(disc) = LanDiscoveryService::bind(disc_cfg).await {
-                    *eng.lan_discovery.lock().unwrap_or_else(|p| p.into_inner()) = Some(disc);
-                }
-            });
+            if eng.onboarding_completed.load(Ordering::Relaxed) {
+                let mut disc_cfg =
+                    DiscoveryConfig::lan(dev_id, device_name, actual_port, &identity);
+                disc_cfg.peer_change_notify = Some(Arc::clone(&eng.lan_peer_notify));
+                tokio::spawn(async move {
+                    if let Ok(disc) = LanDiscoveryService::bind(disc_cfg).await {
+                        *eng.lan_discovery.lock().unwrap_or_else(|p| p.into_inner()) = Some(disc);
+                    }
+                });
+            }
         }
 
         loop {
@@ -3556,6 +3688,24 @@ pub fn stop_lan_sync_services(inner: &Arc<EngineInner>) {
             d.shutdown().await;
         });
     }
+    inner.lan_peer_notify.notify_waiters();
+}
+
+pub async fn wait_lan_peers_changed_inner(
+    inner: &Arc<EngineInner>,
+    timeout_ms: u64,
+) -> Result<(bool, Vec<LanPeerDto>), BridgeError> {
+    inner.ensure_not_shutdown()?;
+    let clamped_ms = timeout_ms.clamp(500, 60_000);
+    let notified = inner.lan_peer_notify.notified();
+    let changed = tokio::time::timeout(Duration::from_millis(clamped_ms), notified)
+        .await
+        .is_ok();
+    if inner.is_shutdown.load(Ordering::Relaxed) {
+        return Ok((false, Vec::new()));
+    }
+    let peers = list_lan_peers_inner(inner)?;
+    Ok((changed, peers))
 }
 
 pub fn list_lan_peers_inner(inner: &Arc<EngineInner>) -> Result<Vec<LanPeerDto>, BridgeError> {
@@ -3572,6 +3722,10 @@ pub fn list_lan_peers_inner(inner: &Arc<EngineInner>) -> Result<Vec<LanPeerDto>,
         // Privacy & isolation: User devices do not see other devices managed by the Admin.
         return Ok(Vec::new());
     }
+    let onboarding_completed = inner.onboarding_completed.load(Ordering::Relaxed);
+    if !onboarding_completed {
+        return Ok(Vec::new());
+    }
     let _ = start_lan_sync_services(inner, 15354);
     let peers = {
         let guard = inner
@@ -3583,19 +3737,13 @@ pub fn list_lan_peers_inner(inner: &Arc<EngineInner>) -> Result<Vec<LanPeerDto>,
             None => Vec::new(),
         }
     };
+    let revoked = inner
+        .revoked_lan_peer_ids
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
     let now = now_unix_secs();
-    let mut out: Vec<LanPeerDto> = peers
-        .into_iter()
-        .filter(|p| p.dev_id != inner.dev_id)
-        .map(|p| LanPeerDto {
-            dev_id: p.dev_id,
-            dev_name: p.dev_name,
-            role: "user".to_string(),
-            ip: p.ip.to_string(),
-            port: p.port,
-            last_seen_secs_ago: now.saturating_sub(p.last_seen_unix),
-        })
-        .collect();
+    let mut out = filter_lan_peers(peers, &revoked, &inner.dev_id_str(), onboarding_completed, now);
     out.sort_by_key(|p| p.last_seen_secs_ago);
     Ok(out)
 }
@@ -3622,6 +3770,17 @@ pub fn send_config_to_lan_peer_inner(
         return Err(BridgeError::Network(
             "Local Wi-Fi Sync is disabled".to_string(),
         ));
+    }
+    {
+        let revoked = inner
+            .revoked_lan_peer_ids
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if revoked.iter().any(|id| id == &peer_id) {
+            return Err(BridgeError::Crypto(
+                "Device was removed by Admin".to_string(),
+            ));
+        }
     }
     let parsed_ip: IpAddr = peer_ip
         .trim()
@@ -3799,9 +3958,256 @@ pub fn set_device_role_inner(
             "Invalid device role: {role}"
         )));
     }
+    {
+        let mut auth = inner.admin_auth.write().unwrap_or_else(|p| p.into_inner());
+        auth.set_device_role_direct(&normalized)
+            .map_err(BridgeError::from)?;
+    }
     *inner.device_role.write().unwrap_or_else(|p| p.into_inner()) = normalized;
     inner.persist_dns_rules()?;
     get_dashboard_state_inner(inner)
+}
+
+pub fn set_extended_safesearch_enabled_inner(
+    inner: &Arc<EngineInner>,
+    enabled: bool,
+) -> Result<DashboardStateDto, BridgeError> {
+    inner.ensure_not_shutdown()?;
+    inner
+        .extended_safesearch_enabled
+        .store(enabled, Ordering::Relaxed);
+    inner.persist_dns_rules()?;
+    get_dashboard_state_inner(inner)
+}
+
+pub fn setup_admin_account_inner(
+    inner: &Arc<EngineInner>,
+    pseudo: String,
+    email: String,
+    password: String,
+    remember_unlock: bool,
+) -> Result<DashboardStateDto, BridgeError> {
+    inner.ensure_not_shutdown()?;
+    let now_unix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let encrypted = {
+        let id_snap = inner.identity_clone();
+        let dev_id_snap = inner.device_id_str();
+        let mut auth = inner.admin_auth.write().unwrap_or_else(|p| p.into_inner());
+        let enc = auth.setup_admin(
+            &pseudo,
+            &email,
+            &password,
+            &id_snap,
+            remember_unlock,
+            now_unix,
+        )?;
+        if remember_unlock {
+            let vault = adsinkdns_core::crypto::admin_auth::decrypt_admin_vault(
+                &enc,
+                &password,
+                &dev_id_snap,
+            )?;
+            let tok = auth.seal_session_token(&vault, &id_snap)?;
+            inner.store.save_admin_session(&tok)?;
+        } else {
+            inner.store.delete_admin_session()?;
+        }
+        enc
+    };
+    inner.store.save_admin_vault(&encrypted)?;
+    *inner.device_name.write().unwrap_or_else(|p| p.into_inner()) = pseudo.trim().to_string();
+    *inner.device_role.write().unwrap_or_else(|p| p.into_inner()) = "admin".to_string();
+    inner.persist_dns_rules()?;
+    get_dashboard_state_inner(inner)
+}
+
+pub fn unlock_admin_inner(
+    inner: &Arc<EngineInner>,
+    password: String,
+) -> Result<DashboardStateDto, BridgeError> {
+    inner.ensure_not_shutdown()?;
+    let vault = inner
+        .store
+        .load_admin_vault()?
+        .ok_or_else(|| BridgeError::Storage("No encrypted Admin vault found".to_string()))?;
+    let dev_id_snap = inner.device_id_str();
+    let mut auth = inner.admin_auth.write().unwrap_or_else(|p| p.into_inner());
+    auth.unlock_with_password(&vault, &password, &dev_id_snap)?;
+    drop(auth);
+    get_dashboard_state_inner(inner)
+}
+
+pub fn lock_admin_inner(inner: &Arc<EngineInner>) -> Result<DashboardStateDto, BridgeError> {
+    inner.ensure_not_shutdown()?;
+    {
+        let mut auth = inner.admin_auth.write().unwrap_or_else(|p| p.into_inner());
+        auth.is_locked = true;
+    }
+    inner.store.delete_admin_session()?;
+    get_dashboard_state_inner(inner)
+}
+
+pub fn set_admin_remember_unlock_inner(
+    inner: &Arc<EngineInner>,
+    enabled: bool,
+    password: String,
+) -> Result<DashboardStateDto, BridgeError> {
+    inner.ensure_not_shutdown()?;
+    if !enabled {
+        inner.store.delete_admin_session()?;
+        return get_dashboard_state_inner(inner);
+    }
+    let encrypted = inner
+        .store
+        .load_admin_vault()?
+        .ok_or_else(|| BridgeError::Storage("No encrypted Admin vault found".to_string()))?;
+    let dev_id_snap = inner.device_id_str();
+    let id_snap = inner.identity_clone();
+    let mut decrypted = adsinkdns_core::crypto::admin_auth::decrypt_admin_vault(
+        &encrypted,
+        &password,
+        &dev_id_snap,
+    )?;
+    decrypted.remember_unlock = true;
+    let updated = adsinkdns_core::crypto::admin_auth::encrypt_admin_vault(&decrypted, &password)?;
+    inner.store.save_admin_vault(&updated)?;
+    let auth = inner.admin_auth.read().unwrap_or_else(|p| p.into_inner());
+    let tok = auth.seal_session_token(&decrypted, &id_snap)?;
+    drop(auth);
+    inner.store.save_admin_session(&tok)?;
+    get_dashboard_state_inner(inner)
+}
+
+pub fn join_as_managed_user_inner(
+    inner: &Arc<EngineInner>,
+    admin_pubkey_hex: String,
+) -> Result<DashboardStateDto, BridgeError> {
+    inner.ensure_not_shutdown()?;
+    {
+        let dev_id_snap = inner.device_id_str();
+        let mut auth = inner.admin_auth.write().unwrap_or_else(|p| p.into_inner());
+        auth.join_as_managed_user(&admin_pubkey_hex, &dev_id_snap)?;
+    }
+    *inner.device_role.write().unwrap_or_else(|p| p.into_inner()) = "user".to_string();
+    inner.persist_dns_rules()?;
+    get_dashboard_state_inner(inner)
+}
+
+pub fn create_admin_elevation_request_inner(
+    inner: &Arc<EngineInner>,
+    email: String,
+    password: String,
+) -> Result<String, BridgeError> {
+    inner.ensure_not_shutdown()?;
+    let id_snap = inner.identity_clone();
+    let auth = inner.admin_auth.read().unwrap_or_else(|p| p.into_inner());
+    let (req, eph_sk) = auth.create_elevation_request(&id_snap, &email, &password)?;
+    drop(auth);
+    let payload = serde_json::json!({
+        "request": req,
+        "ephemeral_sk": hex_encode_32(&eph_sk),
+    });
+    serde_json::to_string(&payload).map_err(|e| BridgeError::MalformedPayload(e.to_string()))
+}
+
+pub fn approve_admin_elevation_2fa_inner(
+    inner: &Arc<EngineInner>,
+    request_json: String,
+    password: String,
+) -> Result<String, BridgeError> {
+    inner.ensure_not_shutdown()?;
+    let req: AdminElevationRequest = serde_json::from_str(&request_json)
+        .map_err(|e| BridgeError::MalformedPayload(format!("Invalid elevation request: {e}")))?;
+    let encrypted = inner
+        .store
+        .load_admin_vault()?
+        .ok_or_else(|| BridgeError::Storage("No encrypted Admin vault found".to_string()))?;
+    let dev_id_snap = inner.device_id_str();
+    let id_snap = inner.identity_clone();
+    let vault = adsinkdns_core::crypto::admin_auth::decrypt_admin_vault(
+        &encrypted,
+        &password,
+        &dev_id_snap,
+    )?;
+    let now_unix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let auth = inner.admin_auth.read().unwrap_or_else(|p| p.into_inner());
+    let (approval, code_2fa) =
+        auth.approve_elevation_2fa(&id_snap, &req, &vault, now_unix)?;
+    drop(auth);
+    let payload = serde_json::json!({
+        "approval": approval,
+        "code_2fa": code_2fa,
+    });
+    serde_json::to_string(&payload).map_err(|e| BridgeError::MalformedPayload(e.to_string()))
+}
+
+pub fn complete_admin_elevation_2fa_inner(
+    inner: &Arc<EngineInner>,
+    approval_json: String,
+    ephemeral_sk_hex: String,
+    email: String,
+    password: String,
+    code_2fa: String,
+) -> Result<DashboardStateDto, BridgeError> {
+    inner.ensure_not_shutdown()?;
+    let approval: AdminElevationApproval2FA = serde_json::from_str(&approval_json)
+        .map_err(|e| BridgeError::MalformedPayload(format!("Invalid 2FA approval: {e}")))?;
+    let sk_vec = hex_decode_32(&ephemeral_sk_hex)?;
+    let now_unix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let encrypted = {
+        let id_snap = inner.identity_clone();
+        let mut auth = inner.admin_auth.write().unwrap_or_else(|p| p.into_inner());
+        auth.complete_elevation_2fa(
+            &approval,
+            ElevationCompletionParams {
+                requester_identity: &id_snap,
+                requester_ephemeral_sk: &sk_vec,
+                email: &email,
+                password: &password,
+                code_2fa: &code_2fa,
+            },
+            now_unix,
+        )?
+    };
+    inner.store.save_admin_vault(&encrypted)?;
+    *inner.device_role.write().unwrap_or_else(|p| p.into_inner()) = "admin".to_string();
+    inner.persist_dns_rules()?;
+    get_dashboard_state_inner(inner)
+}
+
+fn hex_encode_32(bytes: &[u8; 32]) -> String {
+    use std::fmt::Write;
+    let mut s = String::with_capacity(64);
+    for b in bytes {
+        let _ = write!(&mut s, "{b:02x}");
+    }
+    s
+}
+
+fn hex_decode_32(hex: &str) -> Result<[u8; 32], BridgeError> {
+    let clean = hex.trim();
+    if clean.len() != 64 {
+        return Err(BridgeError::MalformedPayload(
+            "Expected 64-char hex ephemeral key".to_string(),
+        ));
+    }
+    let mut out = [0u8; 32];
+    for (idx, chunk) in clean.as_bytes().as_chunks::<2>().0.iter().enumerate() {
+        let s = std::str::from_utf8(chunk)
+            .map_err(|_| BridgeError::MalformedPayload("Invalid hex UTF-8".to_string()))?;
+        out[idx] = u8::from_str_radix(s, 16)
+            .map_err(|_| BridgeError::MalformedPayload("Invalid hex byte".to_string()))?;
+    }
+    Ok(out)
 }
 
 pub fn set_onboarding_completed_inner(
@@ -3813,6 +4219,10 @@ pub fn set_onboarding_completed_inner(
         .onboarding_completed
         .store(completed, Ordering::Relaxed);
     inner.persist_dns_rules()?;
+    if completed && inner.lan_sync_enabled.load(Ordering::Relaxed) {
+        stop_lan_sync_services(inner);
+        let _ = start_lan_sync_services(inner, 15354);
+    }
     get_dashboard_state_inner(inner)
 }
 
@@ -3837,4 +4247,837 @@ pub fn set_device_name_inner(
         let _ = start_lan_sync_services(inner, 15354);
     }
     get_dashboard_state_inner(inner)
+}
+
+pub fn reset_app_state_inner(inner: &Arc<EngineInner>) -> Result<DashboardStateDto, BridgeError> {
+    inner.ensure_not_shutdown()?;
+    stop_lan_sync_services(inner);
+    inner.lan_sync_enabled.store(false, Ordering::Relaxed);
+    inner.auto_sync_enabled.store(false, Ordering::Relaxed);
+    inner.onboarding_completed.store(false, Ordering::Relaxed);
+    *inner
+        .device_role
+        .write()
+        .unwrap_or_else(|p| p.into_inner()) = "user".to_string();
+    *inner
+        .device_name
+        .write()
+        .unwrap_or_else(|p| p.into_inner()) = "AdSinkDNS".to_string();
+    *inner
+        .last_sync_at_unix
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = None;
+    *inner
+        .last_sync_peer_id
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = None;
+    *inner
+        .last_sync_peer_name
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = None;
+    *inner
+        .last_synced_config_hash
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = None;
+    inner
+        .revoked_lan_peer_ids
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clear();
+    {
+        let mut auth = inner
+            .admin_auth
+            .write()
+            .unwrap_or_else(|p| p.into_inner());
+        *auth = AdminAuthManager::new();
+    }
+    let _ = inner.store.save_trusted_peers(&[]);
+    let _ = inner.store.delete_admin_vault();
+    let _ = inner.store.delete_admin_session();
+    if let Ok(new_identity) = inner.store.rotate_identity() {
+        let new_pk_hex = new_identity.public_key_hex();
+        let new_dev_id = format!("dev_{}", &new_pk_hex[..12]);
+        let new_strict_id = derive_strict_device_id(&new_identity.public_key_bytes());
+        *inner.identity.write().unwrap_or_else(|p| p.into_inner()) = new_identity;
+        *inner.dev_id.write().unwrap_or_else(|p| p.into_inner()) = new_dev_id;
+        *inner.device_id.write().unwrap_or_else(|p| p.into_inner()) = new_strict_id;
+    }
+    {
+        let mut dns = inner
+            .dns_filter
+            .write()
+            .unwrap_or_else(|p| p.into_inner());
+        let _ = dns.apply_config_sync(&[1, 2, 3, 4], &[], &[], true);
+    }
+    inner.persist_dns_rules()?;
+    inner.persist_settings()?;
+    inner.lan_peer_notify.notify_waiters();
+    inner.broadcast_state();
+    get_dashboard_state_inner(inner)
+}
+
+pub fn revoke_lan_peer_inner(
+    inner: &Arc<EngineInner>,
+    peer_dev_id: String,
+) -> Result<Vec<LanPeerDto>, BridgeError> {
+    inner.ensure_not_shutdown()?;
+    let trimmed = peer_dev_id.trim().to_string();
+    if trimmed.is_empty() {
+        return Err(BridgeError::MalformedPayload(
+            "peer_dev_id cannot be empty".to_string(),
+        ));
+    }
+    let _ = inner.store.remove_trusted_peer(&trimmed);
+    {
+        let mut revoked = inner
+            .revoked_lan_peer_ids
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if !revoked.iter().any(|id| id == &trimmed) {
+            revoked.push(trimmed.clone());
+        }
+    }
+    {
+        let mut last_id = inner
+            .last_sync_peer_id
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if last_id.as_deref() == Some(trimmed.as_str()) {
+            *last_id = None;
+            *inner
+                .last_sync_peer_name
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) = None;
+        }
+    }
+    inner.persist_dns_rules()?;
+    inner.lan_peer_notify.notify_waiters();
+    list_lan_peers_inner(inner)
+}
+
+pub fn clear_revoked_lan_peers_inner(
+    inner: &Arc<EngineInner>,
+) -> Result<Vec<LanPeerDto>, BridgeError> {
+    inner.ensure_not_shutdown()?;
+    inner
+        .revoked_lan_peer_ids
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clear();
+    inner.persist_dns_rules()?;
+    inner.lan_peer_notify.notify_waiters();
+    list_lan_peers_inner(inner)
+}
+
+pub(crate) fn filter_lan_peers(
+    peers: Vec<adsinkdns_core::net::DiscoveredPeer>,
+    revoked_ids: &[String],
+    own_dev_id: &str,
+    onboarding_completed: bool,
+    now: u64,
+) -> Vec<LanPeerDto> {
+    if !onboarding_completed {
+        return Vec::new();
+    }
+    peers
+        .into_iter()
+        .filter(|p| p.dev_id != own_dev_id && !revoked_ids.iter().any(|r| r == &p.dev_id))
+        .map(|p| LanPeerDto {
+            dev_id: p.dev_id,
+            dev_name: p.dev_name,
+            role: "user".to_string(),
+            ip: p.ip.to_string(),
+            port: p.port,
+            last_seen_secs_ago: now.saturating_sub(p.last_seen_unix),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod lan_gating_tests {
+    use super::*;
+    use adsinkdns_core::net::DiscoveredPeer;
+
+    fn sample_peer(id: &str, name: &str) -> DiscoveredPeer {
+        DiscoveredPeer {
+            dev_id: id.to_string(),
+            dev_name: name.to_string(),
+            ip: IpAddr::V4(Ipv4Addr::new(192, 168, 1, 42)),
+            port: 15354,
+            pk_hex: "aa".repeat(32),
+            last_seen_unix: 1000,
+        }
+    }
+
+    #[test]
+    fn test_lan_discovery_gated_by_onboarding_only() {
+        let peers = vec![
+            sample_peer("own-pc", "Own-PC"),
+            sample_peer("wifi-phone", "Phone"),
+        ];
+
+        // Before onboarding is finished, ZERO peers may be surfaced
+        let pre_onboarding = filter_lan_peers(peers.clone(), &[], "own-pc", false, 1005);
+        assert!(pre_onboarding.is_empty());
+
+        // After onboarding, Wi-Fi peers appear immediately (excluding own_dev_id) even with empty trusted_peers
+        let post_onboarding = filter_lan_peers(peers, &[], "own-pc", true, 1005);
+        assert_eq!(post_onboarding.len(), 1);
+        assert_eq!(post_onboarding[0].dev_id, "wifi-phone");
+    }
+
+    #[test]
+    fn test_end_to_end_qr_scan_then_admin_tcp_push() {
+        let admin_dir = tempfile::tempdir().expect("admin tempdir");
+        let user_dir = tempfile::tempdir().expect("user tempdir");
+
+        let admin = global_runtime()
+            .block_on(init_engine_inner(
+                admin_dir.path().to_string_lossy().to_string(),
+                "Admin-PC".to_string(),
+                0,
+            ))
+            .expect("init admin");
+        let user = global_runtime()
+            .block_on(init_engine_inner(
+                user_dir.path().to_string_lossy().to_string(),
+                "User-Phone".to_string(),
+                0,
+            ))
+            .expect("init user");
+
+        *admin.device_role.write().unwrap() = "admin".to_string();
+        admin.onboarding_completed.store(true, Ordering::Relaxed);
+        admin.lan_sync_enabled.store(true, Ordering::Relaxed);
+
+        *user.device_role.write().unwrap() = "user".to_string();
+        user.onboarding_completed.store(true, Ordering::Relaxed);
+        user.lan_sync_enabled.store(true, Ordering::Relaxed);
+
+        let user_port = start_lan_sync_services(&user, 0).expect("start user lan tcp");
+        let bound_user_port = user.lan_tcp_port.lock().unwrap().unwrap_or(user_port);
+        assert!(bound_user_port > 0);
+
+        // Before QR scan, Admin push to User must be rejected as unauthorized
+        let unauthorized = send_config_to_lan_peer_inner(
+            &admin,
+            "127.0.0.1".to_string(),
+            bound_user_port,
+            "User-Phone".to_string(),
+            user.dev_id_str(),
+        );
+        assert!(
+            unauthorized.is_err(),
+            "User must reject LAN push before scanning Admin QR code"
+        );
+
+        // User scans & applies Admin PS1 sync code
+        let exported = config_sync_export_inner(&admin, true).expect("export admin PS1");
+        let user_dash = config_sync_apply_inner(&user, exported.sync_code, "Replace".to_string())
+            .expect("apply admin PS1");
+        assert_eq!(user_dash.last_sync_peer_name.as_deref(), Some("Admin-PC"));
+
+        // Admin adds a rule and pushes live over TCP to User -> must succeed with OK:<hash>
+        admin
+            .dns_filter
+            .write()
+            .unwrap()
+            .add_custom_domain("verified-admin-push.example")
+            .expect("add custom domain");
+
+        let push_res = send_config_to_lan_peer_inner(
+            &admin,
+            "127.0.0.1".to_string(),
+            bound_user_port,
+            "User-Phone".to_string(),
+            user.dev_id_str(),
+        )
+        .expect("admin TCP push after QR scan must succeed");
+        assert!(push_res.success);
+
+        let user_dns = user.dns_filter.read().unwrap();
+        assert!(
+            user_dns
+                .custom_domains()
+                .iter()
+                .any(|d| d.domain == "verified-admin-push.example"),
+            "User must receive rule pushed by Admin over TCP"
+        );
+
+        stop_lan_sync_services(&admin);
+        stop_lan_sync_services(&user);
+    }
+
+    #[test]
+    fn test_reset_app_on_user_breaks_admin_sync() {
+        let admin_dir = tempfile::tempdir().expect("admin tempdir");
+        let user_dir = tempfile::tempdir().expect("user tempdir");
+
+        let admin = global_runtime()
+            .block_on(init_engine_inner(
+                admin_dir.path().to_string_lossy().to_string(),
+                "Admin-PC".to_string(),
+                0,
+            ))
+            .expect("init admin");
+        let user = global_runtime()
+            .block_on(init_engine_inner(
+                user_dir.path().to_string_lossy().to_string(),
+                "User-Phone".to_string(),
+                0,
+            ))
+            .expect("init user");
+
+        *admin.device_role.write().unwrap() = "admin".to_string();
+        admin.onboarding_completed.store(true, Ordering::Relaxed);
+        admin.lan_sync_enabled.store(true, Ordering::Relaxed);
+        *user.device_role.write().unwrap() = "user".to_string();
+        user.onboarding_completed.store(true, Ordering::Relaxed);
+        user.lan_sync_enabled.store(true, Ordering::Relaxed);
+
+        let user_port = start_lan_sync_services(&user, 0).expect("start user lan tcp");
+        let bound_user_port = user.lan_tcp_port.lock().unwrap().unwrap_or(user_port);
+
+        // Pair User with Admin via QR sync code and verify initial push succeeds
+        let exported = config_sync_export_inner(&admin, true).expect("export admin PS1");
+        config_sync_apply_inner(&user, exported.sync_code, "Replace".to_string())
+            .expect("apply admin PS1");
+        let ok_res = send_config_to_lan_peer_inner(
+            &admin,
+            "127.0.0.1".to_string(),
+            bound_user_port,
+            "User-Phone".to_string(),
+            user.dev_id_str(),
+        )
+        .expect("initial push must succeed");
+        assert!(ok_res.success);
+
+        // Reset User app -> clears sync auth, onboarding_completed=false, stops LAN sync
+        let reset_dash = reset_app_state_inner(&user).expect("reset user app");
+        assert!(!reset_dash.onboarding_completed);
+        assert!(reset_dash.last_sync_peer_name.is_none());
+        assert!(!reset_dash.lan_sync_enabled);
+        assert!(user.store.load_trusted_peers().unwrap().is_empty());
+
+        // Even if User restarts LAN listener without rescanning Admin QR, Admin push MUST FAIL
+        user.lan_sync_enabled.store(true, Ordering::Relaxed);
+        let new_port = start_lan_sync_services(&user, 0).expect("restart user listener");
+        let bound_new_port = user.lan_tcp_port.lock().unwrap().unwrap_or(new_port);
+        let after_reset = send_config_to_lan_peer_inner(
+            &admin,
+            "127.0.0.1".to_string(),
+            bound_new_port,
+            "User-Phone".to_string(),
+            user.dev_id_str(),
+        );
+        assert!(
+            after_reset.is_err(),
+            "Admin push must fail after User resets app"
+        );
+
+        stop_lan_sync_services(&admin);
+        stop_lan_sync_services(&user);
+    }
+
+    #[test]
+    fn test_reset_app_on_admin_clears_vault_and_breaks_sync() {
+        let admin_dir = tempfile::tempdir().expect("admin tempdir");
+        let admin = global_runtime()
+            .block_on(init_engine_inner(
+                admin_dir.path().to_string_lossy().to_string(),
+                "Admin-PC".to_string(),
+                0,
+            ))
+            .expect("init admin");
+        *admin.device_role.write().unwrap() = "admin".to_string();
+        admin.onboarding_completed.store(true, Ordering::Relaxed);
+        admin.lan_sync_enabled.store(true, Ordering::Relaxed);
+
+        let _ = setup_admin_account_inner(
+            &admin,
+            "Admin-PC".to_string(),
+            "admin@example.com".to_string(),
+            "StrongPass!2026".to_string(),
+            true,
+        )
+        .expect("setup admin vault");
+        assert!(admin.store.load_admin_vault().unwrap().is_some());
+
+        let reset_dash = reset_app_state_inner(&admin).expect("reset admin app");
+        assert!(!reset_dash.onboarding_completed);
+        assert!(!reset_dash.lan_sync_enabled);
+        assert_eq!(reset_dash.device_role, "user");
+        assert!(admin.store.load_admin_vault().unwrap().is_none());
+        assert!(admin.store.load_admin_session().unwrap().is_none());
+        assert!(list_lan_peers_inner(&admin).unwrap().is_empty());
+
+        let push_res = send_config_to_lan_peer_inner(
+            &admin,
+            "127.0.0.1".to_string(),
+            15354,
+            "User-Phone".to_string(),
+            "dev_user123".to_string(),
+        );
+        assert!(push_res.is_err(), "Sync must fail after Admin reset");
+    }
+
+    #[test]
+    fn test_admin_revoke_lan_peer_hides_and_blocks_sync() {
+        let admin_dir = tempfile::tempdir().expect("admin tempdir");
+        let admin = global_runtime()
+            .block_on(init_engine_inner(
+                admin_dir.path().to_string_lossy().to_string(),
+                "Admin-PC".to_string(),
+                0,
+            ))
+            .expect("init admin");
+        *admin.device_role.write().unwrap() = "admin".to_string();
+        admin.onboarding_completed.store(true, Ordering::Relaxed);
+        admin.lan_sync_enabled.store(true, Ordering::Relaxed);
+
+        let peers = vec![
+            sample_peer("phone-keep", "Phone-Keep"),
+            sample_peer("phone-remove", "Phone-Remove"),
+        ];
+        revoke_lan_peer_inner(&admin, "phone-remove".to_string()).expect("revoke peer");
+
+        let revoked = admin
+            .revoked_lan_peer_ids
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        let visible = filter_lan_peers(peers, &revoked, &admin.dev_id_str(), true, 1005);
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].dev_id, "phone-keep");
+
+        // Attempting to push to a revoked peer must be rejected immediately
+        let blocked = send_config_to_lan_peer_inner(
+            &admin,
+            "127.0.0.1".to_string(),
+            15354,
+            "Phone-Remove".to_string(),
+            "phone-remove".to_string(),
+        );
+        assert!(blocked.is_err(), "Push to revoked peer must be rejected");
+        stop_lan_sync_services(&admin);
+    }
+
+    #[test]
+    fn test_reset_app_rotates_identity_so_previously_revoked_device_reappears() {
+        let admin_dir = tempfile::tempdir().expect("admin tempdir");
+        let user_dir = tempfile::tempdir().expect("user tempdir");
+
+        let admin = global_runtime()
+            .block_on(init_engine_inner(
+                admin_dir.path().to_string_lossy().to_string(),
+                "Admin-PC".to_string(),
+                0,
+            ))
+            .expect("init admin");
+        let user = global_runtime()
+            .block_on(init_engine_inner(
+                user_dir.path().to_string_lossy().to_string(),
+                "User-Phone".to_string(),
+                0,
+            ))
+            .expect("init user");
+
+        let old_user_dev_id = user.dev_id_str();
+        revoke_lan_peer_inner(&admin, old_user_dev_id.clone()).expect("revoke old user");
+
+        // User performs Reset App -> must rotate identity.key and generate a new dev_id
+        let _ = reset_app_state_inner(&user).expect("reset user");
+        let new_user_dev_id = user.dev_id_str();
+        assert_ne!(
+            old_user_dev_id, new_user_dev_id,
+            "Reset App must rotate identity.key and dev_id"
+        );
+
+        let revoked = admin
+            .revoked_lan_peer_ids
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        let visible = filter_lan_peers(
+            vec![sample_peer(&new_user_dev_id, "User-Phone")],
+            &revoked,
+            &admin.dev_id_str(),
+            true,
+            1005,
+        );
+        assert_eq!(
+            visible.len(),
+            1,
+            "Reset device with rotated dev_id must reappear on Admin"
+        );
+        assert_eq!(visible[0].dev_id, new_user_dev_id);
+    }
+
+    #[test]
+    fn test_clear_revoked_lan_peers_on_scan_unhides_removed_device() {
+        let admin_dir = tempfile::tempdir().expect("admin tempdir");
+        let admin = global_runtime()
+            .block_on(init_engine_inner(
+                admin_dir.path().to_string_lossy().to_string(),
+                "Admin-Phone".to_string(),
+                0,
+            ))
+            .expect("init admin");
+        *admin.device_role.write().unwrap() = "admin".to_string();
+        admin.onboarding_completed.store(true, Ordering::Relaxed);
+        admin.lan_sync_enabled.store(true, Ordering::Relaxed);
+
+        revoke_lan_peer_inner(&admin, "peer-temp-removed".to_string()).expect("revoke");
+        let revoked_before = admin.revoked_lan_peer_ids.lock().unwrap().clone();
+        assert!(filter_lan_peers(
+            vec![sample_peer("peer-temp-removed", "PC")],
+            &revoked_before,
+            &admin.dev_id_str(),
+            true,
+            1005,
+        )
+        .is_empty());
+
+        // Clicking Scan calls clear_revoked_lan_peers_inner -> removed != banned
+        let _ = clear_revoked_lan_peers_inner(&admin).expect("clear revoked");
+        let revoked_after = admin.revoked_lan_peer_ids.lock().unwrap().clone();
+        assert!(revoked_after.is_empty());
+        let visible = filter_lan_peers(
+            vec![sample_peer("peer-temp-removed", "PC")],
+            &revoked_after,
+            &admin.dev_id_str(),
+            true,
+            1005,
+        );
+        assert_eq!(visible.len(), 1);
+        stop_lan_sync_services(&admin);
+    }
+
+    #[test]
+    fn test_filter_lan_peers_excludes_self_and_computes_last_seen_delta() {
+        let mut stale = sample_peer("stale-peer", "Old-Phone");
+        stale.last_seen_unix = 100;
+        let fresh = sample_peer("fresh-peer", "New-Phone");
+        let own = sample_peer("own-admin", "Own-Admin");
+
+        let filtered = filter_lan_peers(
+            vec![own, stale, fresh],
+            &[],
+            "own-admin",
+            true,
+            1010,
+        );
+        assert!(
+            !filtered.iter().any(|p| p.dev_id == "own-admin"),
+            "own device must never appear in filtered LAN peers"
+        );
+        let fresh_dto = filtered
+            .iter()
+            .find(|p| p.dev_id == "fresh-peer")
+            .expect("fresh peer must be present");
+        assert_eq!(fresh_dto.last_seen_secs_ago, 10);
+    }
+
+    #[test]
+    fn test_wait_lan_peers_changed_times_out_cleanly_and_wakes_on_notify() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let engine = global_runtime()
+            .block_on(init_engine_inner(
+                dir.path().to_string_lossy().to_string(),
+                "Wait-Admin".to_string(),
+                0,
+            ))
+            .expect("init engine");
+        *engine.device_role.write().unwrap() = "admin".to_string();
+        engine.onboarding_completed.store(true, Ordering::Relaxed);
+        engine.lan_sync_enabled.store(false, Ordering::Relaxed);
+
+        // 1) Timeout path returns Ok((false, _)) without hanging
+        let (changed_timeout, peers_timeout) = global_runtime()
+            .block_on(wait_lan_peers_changed_inner(&engine, 500))
+            .expect("wait timeout");
+        assert!(!changed_timeout);
+        assert!(peers_timeout.is_empty());
+
+        // 2) Reactive wakeup path returns Ok((true, _)) immediately when notified
+        let engine_clone = Arc::clone(&engine);
+        let handle = global_runtime().spawn(async move {
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            engine_clone.lan_peer_notify.notify_waiters();
+        });
+        let (changed_woken, _) = global_runtime()
+            .block_on(wait_lan_peers_changed_inner(&engine, 5_000))
+            .expect("wait woken");
+        let _ = global_runtime().block_on(handle);
+        assert!(changed_woken, "wait_lan_peers_changed must wake reactively on notify");
+    }
+
+    #[test]
+    fn test_set_lan_sync_enabled_off_clears_tcp_port_and_re_enables_cleanly() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let engine = global_runtime()
+            .block_on(init_engine_inner(
+                dir.path().to_string_lossy().to_string(),
+                "Toggle-Admin".to_string(),
+                0,
+            ))
+            .expect("init engine");
+        *engine.device_role.write().unwrap() = "admin".to_string();
+        engine.onboarding_completed.store(true, Ordering::Relaxed);
+
+        let dash_on = set_lan_sync_enabled_inner(&engine, true).expect("enable lan sync");
+        assert!(dash_on.lan_sync_enabled);
+        assert!(engine.lan_tcp_port.lock().unwrap().is_some());
+
+        let dash_off = set_lan_sync_enabled_inner(&engine, false).expect("disable lan sync");
+        assert!(!dash_off.lan_sync_enabled);
+        assert!(engine.lan_tcp_port.lock().unwrap().is_none());
+        assert!(list_lan_peers_inner(&engine).expect("list while off").is_empty());
+
+        let push_while_off = send_config_to_lan_peer_inner(
+            &engine,
+            "127.0.0.1".to_string(),
+            15354,
+            "Phone".to_string(),
+            "phone-id".to_string(),
+        );
+        assert!(
+            push_while_off.is_err(),
+            "pushing config while Wi-Fi Sync is OFF must fail explicitly"
+        );
+
+        let dash_re_on = set_lan_sync_enabled_inner(&engine, true).expect("re-enable lan sync");
+        assert!(dash_re_on.lan_sync_enabled);
+        assert!(engine.lan_tcp_port.lock().unwrap().is_some());
+        stop_lan_sync_services(&engine);
+    }
+
+    #[test]
+    fn test_phone_as_admin_pc_as_user_full_lifecycle() {
+        let phone_admin_dir = tempfile::tempdir().expect("phone admin tempdir");
+        let pc_user_dir = tempfile::tempdir().expect("pc user tempdir");
+
+        let phone_admin = global_runtime()
+            .block_on(init_engine_inner(
+                phone_admin_dir.path().to_string_lossy().to_string(),
+                "Android-Admin".to_string(),
+                0,
+            ))
+            .expect("init phone admin");
+        let pc_user = global_runtime()
+            .block_on(init_engine_inner(
+                pc_user_dir.path().to_string_lossy().to_string(),
+                "PC-User".to_string(),
+                0,
+            ))
+            .expect("init pc user");
+
+        *phone_admin.device_role.write().unwrap() = "admin".to_string();
+        phone_admin.onboarding_completed.store(true, Ordering::Relaxed);
+        phone_admin.lan_sync_enabled.store(true, Ordering::Relaxed);
+
+        *pc_user.device_role.write().unwrap() = "user".to_string();
+        pc_user.onboarding_completed.store(true, Ordering::Relaxed);
+        pc_user.lan_sync_enabled.store(true, Ordering::Relaxed);
+
+        let pc_port = start_lan_sync_services(&pc_user, 0).expect("start pc user lan");
+        let bound_pc_port = pc_user.lan_tcp_port.lock().unwrap().unwrap_or(pc_port);
+
+        // Unauthorized push before QR pairing must fail
+        assert!(send_config_to_lan_peer_inner(
+            &phone_admin,
+            "127.0.0.1".to_string(),
+            bound_pc_port,
+            "PC-User".to_string(),
+            pc_user.dev_id_str(),
+        )
+        .is_err());
+
+        // Pair PC-User with Android-Admin QR
+        let exported = config_sync_export_inner(&phone_admin, true).expect("export phone admin");
+        let dash = config_sync_apply_inner(&pc_user, exported.sync_code, "Replace".to_string())
+            .expect("apply phone admin QR on pc");
+        assert_eq!(dash.last_sync_peer_name.as_deref(), Some("Android-Admin"));
+
+        // Live push from Android-Admin -> PC-User succeeds
+        let push1 = send_config_to_lan_peer_inner(
+            &phone_admin,
+            "127.0.0.1".to_string(),
+            bound_pc_port,
+            "PC-User".to_string(),
+            pc_user.dev_id_str(),
+        )
+        .expect("push from phone admin to pc user");
+        assert!(push1.success);
+
+        // Reset App on Android-Admin rotates identity and invalidates trust on PC-User
+        let old_admin_dev_id = phone_admin.dev_id_str();
+        reset_app_state_inner(&phone_admin).expect("reset phone admin");
+        assert_ne!(phone_admin.dev_id_str(), old_admin_dev_id);
+
+        *phone_admin.device_role.write().unwrap() = "admin".to_string();
+        phone_admin.onboarding_completed.store(true, Ordering::Relaxed);
+        phone_admin.lan_sync_enabled.store(true, Ordering::Relaxed);
+
+        assert!(
+            send_config_to_lan_peer_inner(
+                &phone_admin,
+                "127.0.0.1".to_string(),
+                bound_pc_port,
+                "PC-User".to_string(),
+                pc_user.dev_id_str(),
+            )
+            .is_err(),
+            "PC-User must reject push from reset Android-Admin with rotated key"
+        );
+
+        // Re-pair PC-User with rotated Android-Admin QR -> push succeeds again
+        let exported2 = config_sync_export_inner(&phone_admin, true).expect("export rotated");
+        config_sync_apply_inner(&pc_user, exported2.sync_code, "Replace".to_string())
+            .expect("re-pair rotated phone admin");
+        let push2 = send_config_to_lan_peer_inner(
+            &phone_admin,
+            "127.0.0.1".to_string(),
+            bound_pc_port,
+            "PC-User".to_string(),
+            pc_user.dev_id_str(),
+        )
+        .expect("push after re-pairing");
+        assert!(push2.success);
+
+        stop_lan_sync_services(&phone_admin);
+        stop_lan_sync_services(&pc_user);
+    }
+
+    #[test]
+    fn test_removed_peer_unhidden_by_scan_requires_repairing_before_push() {
+        let admin_dir = tempfile::tempdir().expect("admin tempdir");
+        let user_dir = tempfile::tempdir().expect("user tempdir");
+
+        let admin = global_runtime()
+            .block_on(init_engine_inner(
+                admin_dir.path().to_string_lossy().to_string(),
+                "Admin-PC".to_string(),
+                0,
+            ))
+            .expect("init admin");
+        let user = global_runtime()
+            .block_on(init_engine_inner(
+                user_dir.path().to_string_lossy().to_string(),
+                "User-Phone".to_string(),
+                0,
+            ))
+            .expect("init user");
+
+        *admin.device_role.write().unwrap() = "admin".to_string();
+        admin.onboarding_completed.store(true, Ordering::Relaxed);
+        admin.lan_sync_enabled.store(true, Ordering::Relaxed);
+        *user.device_role.write().unwrap() = "user".to_string();
+        user.onboarding_completed.store(true, Ordering::Relaxed);
+        user.lan_sync_enabled.store(true, Ordering::Relaxed);
+
+        let user_port = start_lan_sync_services(&user, 0).expect("start user lan");
+        let bound_user_port = user.lan_tcp_port.lock().unwrap().unwrap_or(user_port);
+
+        let exported = config_sync_export_inner(&admin, true).expect("export");
+        config_sync_apply_inner(&user, exported.sync_code, "Replace".to_string()).expect("apply");
+        assert!(send_config_to_lan_peer_inner(
+            &admin,
+            "127.0.0.1".to_string(),
+            bound_user_port,
+            "User-Phone".to_string(),
+            user.dev_id_str(),
+        )
+        .is_ok());
+
+        // Admin removes peer (x) -> hidden & push blocked
+        let user_dev_id = user.dev_id_str();
+        revoke_lan_peer_inner(&admin, user_dev_id.clone()).expect("revoke");
+        assert!(send_config_to_lan_peer_inner(
+            &admin,
+            "127.0.0.1".to_string(),
+            bound_user_port,
+            "User-Phone".to_string(),
+            user_dev_id.clone(),
+        )
+        .is_err());
+
+        // Clicking Scan clears revoked list -> peer reappears (removed != banned)
+        clear_revoked_lan_peers_inner(&admin).expect("clear revoked on scan");
+        let revoked_after = admin.revoked_lan_peer_ids.lock().unwrap().clone();
+        let visible = filter_lan_peers(
+            vec![sample_peer(&user_dev_id, "User-Phone")],
+            &revoked_after,
+            &admin.dev_id_str(),
+            true,
+            1005,
+        );
+        assert_eq!(visible.len(), 1);
+
+        // User resets and re-pairs -> push works cleanly again
+        reset_app_state_inner(&user).expect("reset user");
+        *user.device_role.write().unwrap() = "user".to_string();
+        user.onboarding_completed.store(true, Ordering::Relaxed);
+        user.lan_sync_enabled.store(true, Ordering::Relaxed);
+        let new_port = start_lan_sync_services(&user, 0).expect("restart user lan");
+        let new_bound_port = user.lan_tcp_port.lock().unwrap().unwrap_or(new_port);
+        assert!(
+            send_config_to_lan_peer_inner(
+                &admin,
+                "127.0.0.1".to_string(),
+                new_bound_port,
+                "User-Phone".to_string(),
+                user.dev_id_str(),
+            )
+            .is_err(),
+            "unpaired device must still require QR scan before accepting push"
+        );
+
+        let exported2 = config_sync_export_inner(&admin, true).expect("export2");
+        config_sync_apply_inner(&user, exported2.sync_code, "Replace".to_string())
+            .expect("re-pair user");
+        let push_repaired = send_config_to_lan_peer_inner(
+            &admin,
+            "127.0.0.1".to_string(),
+            new_bound_port,
+            "User-Phone".to_string(),
+            user.dev_id_str(),
+        )
+        .expect("push after re-pair");
+        assert!(push_repaired.success);
+
+        stop_lan_sync_services(&admin);
+        stop_lan_sync_services(&user);
+    }
+
+    #[test]
+    fn test_config_sync_apply_rejects_corrupt_payload_without_clobbering_state() {
+        let user_dir = tempfile::tempdir().expect("user tempdir");
+        let user = global_runtime()
+            .block_on(init_engine_inner(
+                user_dir.path().to_string_lossy().to_string(),
+                "User-Phone".to_string(),
+                0,
+            ))
+            .expect("init user");
+        user.dns_filter
+            .write()
+            .unwrap()
+            .add_custom_domain("keep-existing.example")
+            .expect("add domain");
+
+        for bad in ["", "NOT_A_PS1_CODE", "PS1:corrupted!!!payload"] {
+            assert!(
+                config_sync_apply_inner(&user, bad.to_string(), "Replace".to_string()).is_err(),
+                "malformed payload '{bad}' must be rejected"
+            );
+        }
+
+        let dns_guard = user.dns_filter.read().unwrap();
+        let domains = dns_guard.custom_domains();
+        assert!(
+            domains.iter().any(|d| d.domain == "keep-existing.example"),
+            "failed sync apply must never clobber existing DNS rules"
+        );
+    }
 }

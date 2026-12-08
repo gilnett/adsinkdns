@@ -4,7 +4,17 @@ pub struct SafeSearchEngine;
 
 impl SafeSearchEngine {
     /// Inspects the requested domain and returns the canonical SafeSearch VIP if matched.
+    /// Standard SafeSearch only rewrites search engines (Google, Bing, DuckDuckGo).
     pub fn rewrite_domain(domain: &str) -> Option<(&'static str, Ipv4Addr)> {
+        Self::rewrite_domain_with_extended(domain, false)
+    }
+
+    /// Inspects the requested domain, optionally including non-search apps and platforms
+    /// (such as YouTube Restricted Mode) when `extended_safesearch` is enabled.
+    pub fn rewrite_domain_with_extended(
+        domain: &str,
+        extended_safesearch: bool,
+    ) -> Option<(&'static str, Ipv4Addr)> {
         let domain_lower = domain.trim_end_matches('.').to_ascii_lowercase();
 
         // Google SafeSearch VIP
@@ -25,6 +35,22 @@ impl SafeSearchEngine {
             return Some(("safe.duckduckgo.com", Ipv4Addr::new(52, 142, 124, 215)));
         }
 
+        if extended_safesearch {
+            return Self::rewrite_app_platform_domain(&domain_lower);
+        }
+
+        None
+    }
+
+    /// Rewrites non-search app and platform domains when Extended SafeSearch is enabled.
+    pub fn rewrite_app_platform_domain(domain_lower: &str) -> Option<(&'static str, Ipv4Addr)> {
+        if domain_lower == "youtube.com"
+            || domain_lower == "www.youtube.com"
+            || domain_lower == "m.youtube.com"
+            || domain_lower == "youtubei.googleapis.com"
+        {
+            return Some(("restrict.youtube.com", Ipv4Addr::new(216, 239, 38, 119)));
+        }
         None
     }
 }
@@ -84,6 +110,10 @@ mod tests {
                 SafeSearchEngine::rewrite_domain(yt),
                 None,
                 "standard SafeSearch must not force restricted mode on {yt}"
+            );
+            assert!(
+                SafeSearchEngine::rewrite_domain_with_extended(yt, true).is_some(),
+                "extended SafeSearch must enforce restricted mode on {yt}"
             );
         }
     }

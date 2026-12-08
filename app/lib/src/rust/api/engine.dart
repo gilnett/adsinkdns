@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import '../frb_generated.dart';
@@ -845,6 +846,65 @@ class AdSinkDnsEngine {
         .toList();
   }
 
+  /// Blocks inside a worker isolate on Rust's `tokio::sync::Notify` until a LAN
+  /// peer is discovered, updated, or expires (zero polling timers).
+  Future<List<LanPeerDto>?> waitLanPeersChanged({int timeoutMs = 25000}) async {
+    if (_isShutdown) return null;
+    final engineId = _engineId;
+    final raw = await Isolate.run<Object?>(() {
+      RustLib.ensureInitialized();
+      return RustLib.instance.callJson(
+        'wait_lan_peers_changed',
+        <String, Object?>{
+          'engine_id': engineId,
+          'timeout_ms': timeoutMs,
+        },
+      );
+    });
+    if (raw is! Map<String, dynamic>) return null;
+    final peersRaw = raw['peers'];
+    if (peersRaw is! List) return const <LanPeerDto>[];
+    return peersRaw
+        .whereType<Map<String, dynamic>>()
+        .map(LanPeerDto.fromJson)
+        .toList();
+  }
+
+  Future<DashboardStateDto> resetAppState() async {
+    final res = RustLib.instance.callJson(
+      'reset_app_state',
+      <String, Object?>{'engine_id': _engineId},
+    ) as Map<String, dynamic>;
+    return DashboardStateDto.fromJson(res);
+  }
+
+  Future<List<LanPeerDto>> revokeLanPeer({required String peerDevId}) async {
+    final res = RustLib.instance.callJson(
+      'revoke_lan_peer',
+      <String, Object?>{
+        'engine_id': _engineId,
+        'peer_dev_id': peerDevId,
+      },
+    );
+    if (res is! List) return const <LanPeerDto>[];
+    return res
+        .whereType<Map<String, dynamic>>()
+        .map(LanPeerDto.fromJson)
+        .toList();
+  }
+
+  Future<List<LanPeerDto>> clearRevokedLanPeers() async {
+    final res = RustLib.instance.callJson(
+      'clear_revoked_lan_peers',
+      <String, Object?>{'engine_id': _engineId},
+    );
+    if (res is! List) return const <LanPeerDto>[];
+    return res
+        .whereType<Map<String, dynamic>>()
+        .map(LanPeerDto.fromJson)
+        .toList();
+  }
+
   Future<LanSyncResultDto> sendConfigToLanPeer({
     required String peerIp,
     required int peerPort,
@@ -951,6 +1011,136 @@ class AdSinkDnsEngine {
       <String, Object?>{
         'engine_id': _engineId,
         'name': name,
+      },
+    ) as Map<String, dynamic>;
+    return DashboardStateDto.fromJson(res);
+  }
+
+  Future<DashboardStateDto> setExtendedSafesearchEnabled({
+    required bool enabled,
+  }) async {
+    final res = RustLib.instance.callJson(
+      'set_extended_safesearch_enabled',
+      <String, Object?>{
+        'engine_id': _engineId,
+        'enabled': enabled,
+      },
+    ) as Map<String, dynamic>;
+    return DashboardStateDto.fromJson(res);
+  }
+
+  Future<DashboardStateDto> setupAdminAccount({
+    required String pseudo,
+    required String email,
+    required String password,
+    required bool rememberUnlock,
+  }) async {
+    final res = RustLib.instance.callJson(
+      'setup_admin_account',
+      <String, Object?>{
+        'engine_id': _engineId,
+        'pseudo': pseudo,
+        'email': email,
+        'password': password,
+        'remember_unlock': rememberUnlock,
+      },
+    ) as Map<String, dynamic>;
+    return DashboardStateDto.fromJson(res);
+  }
+
+  Future<DashboardStateDto> unlockAdmin({required String password}) async {
+    final res = RustLib.instance.callJson(
+      'unlock_admin',
+      <String, Object?>{
+        'engine_id': _engineId,
+        'password': password,
+      },
+    ) as Map<String, dynamic>;
+    return DashboardStateDto.fromJson(res);
+  }
+
+  Future<DashboardStateDto> lockAdmin() async {
+    final res = RustLib.instance.callJson(
+      'lock_admin',
+      <String, Object?>{'engine_id': _engineId},
+    ) as Map<String, dynamic>;
+    return DashboardStateDto.fromJson(res);
+  }
+
+  Future<DashboardStateDto> setAdminRememberUnlock({
+    required bool enabled,
+    required String password,
+  }) async {
+    final res = RustLib.instance.callJson(
+      'set_admin_remember_unlock',
+      <String, Object?>{
+        'engine_id': _engineId,
+        'enabled': enabled,
+        'password': password,
+      },
+    ) as Map<String, dynamic>;
+    return DashboardStateDto.fromJson(res);
+  }
+
+  Future<DashboardStateDto> joinAsManagedUser({
+    required String adminPubkeyHex,
+  }) async {
+    final res = RustLib.instance.callJson(
+      'join_as_managed_user',
+      <String, Object?>{
+        'engine_id': _engineId,
+        'admin_pubkey_hex': adminPubkeyHex,
+      },
+    ) as Map<String, dynamic>;
+    return DashboardStateDto.fromJson(res);
+  }
+
+  Future<String> createAdminElevationRequest({
+    required String email,
+    required String password,
+  }) async {
+    final res = RustLib.instance.callJson(
+      'create_admin_elevation_request',
+      <String, Object?>{
+        'engine_id': _engineId,
+        'email': email,
+        'password': password,
+      },
+    );
+    return res.toString();
+  }
+
+  Future<String> approveAdminElevation2fa({
+    required String requestJson,
+    required String password,
+  }) async {
+    final res = RustLib.instance.callJson(
+      'approve_admin_elevation_2fa',
+      <String, Object?>{
+        'engine_id': _engineId,
+        'request_json': requestJson,
+        'password': password,
+      },
+    );
+    return res.toString();
+  }
+
+  Future<DashboardStateDto> completeAdminElevation2fa({
+    required String approvalJson,
+    required String ephemeralSkHex,
+    required String email,
+    required String password,
+    required String code2fa,
+  }) async {
+    final res = RustLib.instance.callJson(
+      'complete_admin_elevation_2fa',
+      <String, Object?>{
+        'engine_id': _engineId,
+        'approval_json': approvalJson,
+        'ephemeral_sk_hex': ephemeralSkHex,
+        'email': email,
+        'password': password,
+        'code_2fa': code2fa,
       },
     ) as Map<String, dynamic>;
     return DashboardStateDto.fromJson(res);

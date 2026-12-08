@@ -8,6 +8,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tracing::debug;
 
+use crate::crypto::admin_auth::{AdminSessionToken, EncryptedAdminVault};
 use crate::crypto::{encode_hex, hash_blake3, IdentityKeyPair};
 use crate::dns::DnsFilterEngine;
 use crate::error::{Error, Result};
@@ -23,6 +24,8 @@ const DNS_RULES_FILE: &str = "dns_rules.json";
 const FIREWALL_RULES_FILE: &str = "firewall_rules.json";
 const SETTINGS_FILE: &str = "settings.json";
 const V02_CONFIG_FILE: &str = "v02_config.json";
+const ADMIN_VAULT_FILE: &str = "admin_vault.enc";
+const ADMIN_SESSION_FILE: &str = "admin_session.enc";
 const FILTER_CACHE_DIR: &str = "filter_cache";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -232,12 +235,18 @@ fn default_admin_role() -> String {
     "admin".to_string()
 }
 
+fn default_standalone_link_mode() -> String {
+    "standalone".to_string()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PersistedV02Config {
     #[serde(default)]
     pub lan_sync_enabled: bool,
     #[serde(default = "default_true")]
     pub safe_search_enabled: bool,
+    #[serde(default)]
+    pub extended_safesearch_enabled: bool,
     #[serde(default = "default_enabled_catalog_ids")]
     pub enabled_catalog_ids: Vec<u16>,
     #[serde(default)]
@@ -258,6 +267,10 @@ pub struct PersistedV02Config {
     pub android_notifications_enabled: bool,
     #[serde(default = "default_admin_role")]
     pub device_role: String,
+    #[serde(default = "default_standalone_link_mode")]
+    pub user_link_mode: String,
+    #[serde(default)]
+    pub admin_group_pubkeys: Vec<String>,
     #[serde(default)]
     pub onboarding_completed: bool,
     #[serde(default)]
@@ -268,6 +281,8 @@ pub struct PersistedV02Config {
     pub last_sync_peer_name: Option<String>,
     #[serde(default)]
     pub last_synced_config_hash: Option<String>,
+    #[serde(default)]
+    pub revoked_lan_peer_ids: Vec<String>,
 }
 
 impl Default for PersistedV02Config {
@@ -275,6 +290,7 @@ impl Default for PersistedV02Config {
         Self {
             lan_sync_enabled: false,
             safe_search_enabled: true,
+            extended_safesearch_enabled: false,
             enabled_catalog_ids: default_enabled_catalog_ids(),
             custom_filter_urls: Vec::new(),
             custom_domains: Vec::new(),
@@ -285,11 +301,14 @@ impl Default for PersistedV02Config {
             desired_shield_active: None,
             android_notifications_enabled: true,
             device_role: default_admin_role(),
+            user_link_mode: default_standalone_link_mode(),
+            admin_group_pubkeys: Vec::new(),
             onboarding_completed: false,
             last_sync_at_unix: None,
             last_sync_peer_id: None,
             last_sync_peer_name: None,
             last_synced_config_hash: None,
+            revoked_lan_peer_ids: Vec::new(),
         }
     }
 }
@@ -382,6 +401,13 @@ impl LocalStore {
             }
             Err(err) => Err(Error::Io(err)),
         }
+    }
+
+    pub fn rotate_identity(&self) -> Result<IdentityKeyPair> {
+        let path = self.data_dir.join(IDENTITY_FILE);
+        let identity = IdentityKeyPair::generate();
+        atomic_write_bytes(&path, &identity.to_bytes(), true)?;
+        Ok(identity)
     }
 
     // --- 2. Trusted Peers ---
@@ -535,6 +561,58 @@ impl LocalStore {
 
     pub fn save_v02_config(&self, config: &PersistedV02Config) -> Result<()> {
         write_json_atomic(&self.data_dir.join(V02_CONFIG_FILE), config, false)
+    }
+
+    pub fn save_admin_vault(&self, vault: &EncryptedAdminVault) -> Result<()> {
+        write_json_atomic(&self.data_dir.join(ADMIN_VAULT_FILE), vault, true)
+    }
+
+    pub fn load_admin_vault(&self) -> Result<Option<EncryptedAdminVault>> {
+        let path = self.data_dir.join(ADMIN_VAULT_FILE);
+        match fs::read(&path) {
+            Ok(bytes) => {
+                let vault = serde_json::from_slice(&bytes)
+                    .map_err(|e| Error::Storage(format!("Corrupt admin vault: {e}")))?;
+                Ok(Some(vault))
+            }
+            Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(Error::Io(err)),
+        }
+    }
+
+    pub fn save_admin_session(&self, token: &AdminSessionToken) -> Result<()> {
+        write_json_atomic(&self.data_dir.join(ADMIN_SESSION_FILE), token, true)
+    }
+
+    pub fn load_admin_session(&self) -> Result<Option<AdminSessionToken>> {
+        let path = self.data_dir.join(ADMIN_SESSION_FILE);
+        match fs::read(&path) {
+            Ok(bytes) => {
+                let token = serde_json::from_slice(&bytes)
+                    .map_err(|e| Error::Storage(format!("Corrupt admin session: {e}")))?;
+                Ok(Some(token))
+            }
+            Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(Error::Io(err)),
+        }
+    }
+
+    pub fn delete_admin_session(&self) -> Result<()> {
+        let path = self.data_dir.join(ADMIN_SESSION_FILE);
+        match fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(Error::Io(err)),
+        }
+    }
+
+    pub fn delete_admin_vault(&self) -> Result<()> {
+        let path = self.data_dir.join(ADMIN_VAULT_FILE);
+        match fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(Error::Io(err)),
+        }
     }
 
     fn filter_cache_path(&self, cache_key: &str) -> PathBuf {
@@ -1014,6 +1092,7 @@ mod tests {
         let custom = PersistedV02Config {
             lan_sync_enabled: true,
             safe_search_enabled: false,
+            extended_safesearch_enabled: true,
             enabled_catalog_ids: vec![1, 3, 5],
             custom_filter_urls: vec![PersistedCustomFilterUrl {
                 id: 101,
@@ -1030,11 +1109,14 @@ mod tests {
             desired_shield_active: Some(true),
             android_notifications_enabled: false,
             device_role: "user".into(),
+            user_link_mode: "managed".into(),
+            admin_group_pubkeys: vec!["ab".repeat(32)],
             onboarding_completed: true,
             last_sync_at_unix: Some(1_765_000_000),
             last_sync_peer_id: Some("peer-123".into()),
             last_sync_peer_name: Some("Pixel-8".into()),
             last_synced_config_hash: Some("abc123".into()),
+            revoked_lan_peer_ids: vec!["revoked-peer-1".into()],
         };
         store.save_v02_config(&custom).expect("save v02 config");
         let reloaded = store.load_v02_config().expect("reload v02 config");
@@ -1094,5 +1176,34 @@ mod tests {
             store.save_cached_filter_domains("", &domains),
             Err(Error::Storage(_))
         ));
+    }
+
+    #[test]
+    fn test_rotate_identity_generates_distinct_key_and_persists_atomically() {
+        let dir = tempdir().expect("tempdir");
+        let store = LocalStore::open(dir.path()).expect("open store");
+
+        let id1 = store.load_or_create_identity().expect("initial identity");
+        let id2 = store.rotate_identity().expect("first rotation");
+        assert_ne!(id1.public_key_bytes(), id2.public_key_bytes());
+        assert_ne!(id1.to_bytes(), id2.to_bytes());
+
+        // Re-opening LocalStore must load the rotated identity from disk
+        let reopened = LocalStore::open(dir.path()).expect("reopen store");
+        let reloaded = reopened
+            .load_or_create_identity()
+            .expect("reload rotated identity");
+        assert_eq!(reloaded.public_key_bytes(), id2.public_key_bytes());
+        assert_eq!(reloaded.to_bytes(), id2.to_bytes());
+
+        // Consecutive rotation must produce another distinct key with no leftover .tmp file
+        let id3 = reopened.rotate_identity().expect("second rotation");
+        assert_ne!(id3.public_key_bytes(), id2.public_key_bytes());
+        assert_ne!(id3.public_key_bytes(), id1.public_key_bytes());
+        let has_tmp = fs::read_dir(dir.path())
+            .expect("read store dir")
+            .filter_map(|e| e.ok())
+            .any(|e| e.file_name().to_string_lossy().ends_with(".tmp"));
+        assert!(!has_tmp, "atomic write must not leave leftover .tmp files");
     }
 }

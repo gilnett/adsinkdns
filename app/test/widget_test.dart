@@ -227,11 +227,19 @@ void main() {
     expect(exportedCode.contains('SC=0'), isTrue);
     expect(exportedCode.contains('TH=LIGHT'), isTrue);
 
-    // Verify Local Wi-Fi Sync is OFF by default and only shows LAN peer card when toggled ON
-    expect(find.byKey(const Key('lan_nearby_panel')), findsNothing);
+    // Verify Local Wi-Fi Sync is OFF by default (LAN peer card greyed out) and activates when toggled ON
+    expect(find.byKey(const Key('lan_nearby_panel')), findsOneWidget);
+    expect(
+      find.text('Enable Wi-Fi Sync above to discover devices on your network.'),
+      findsOneWidget,
+    );
     await tester.tap(find.byKey(const Key('lan_sync_toggle')));
     await tester.pump();
     expect(find.byKey(const Key('lan_nearby_panel')), findsOneWidget);
+    expect(
+      find.text('Enable Wi-Fi Sync above to discover devices on your network.'),
+      findsNothing,
+    );
 
     // Switch to User role to test pasting Admin sync codes (Admin export is read-only)
     await tester.tap(find.byKey(const Key('nav_pc_settings')));

@@ -745,6 +745,34 @@ fn dispatch_ffi_action(action: &str, args: Value) -> Result<Value, BridgeError> 
             let peers = rt.block_on(engine.list_lan_peers())?;
             ok_json(peers)
         }
+        "wait_lan_peers_changed" => {
+            let engine = get_engine(req_u64(&args, "engine_id")?)?;
+            let timeout_ms = args
+                .get("timeout_ms")
+                .and_then(Value::as_u64)
+                .unwrap_or(25_000);
+            let (changed, peers) = rt.block_on(engine.wait_lan_peers_changed(timeout_ms))?;
+            ok_json(serde_json::json!({
+                "changed": changed,
+                "peers": peers,
+            }))
+        }
+        "reset_app_state" => {
+            let engine = get_engine(req_u64(&args, "engine_id")?)?;
+            let dash = rt.block_on(engine.reset_app_state())?;
+            ok_json(dash)
+        }
+        "revoke_lan_peer" => {
+            let engine = get_engine(req_u64(&args, "engine_id")?)?;
+            let peer_dev_id = req_str(&args, "peer_dev_id")?;
+            let peers = rt.block_on(engine.revoke_lan_peer(peer_dev_id))?;
+            ok_json(peers)
+        }
+        "clear_revoked_lan_peers" => {
+            let engine = get_engine(req_u64(&args, "engine_id")?)?;
+            let peers = rt.block_on(engine.clear_revoked_lan_peers())?;
+            ok_json(peers)
+        }
         "send_config_to_lan_peer" => {
             let engine = get_engine(req_u64(&args, "engine_id")?)?;
             let peer_ip = req_str(&args, "peer_ip")?;
@@ -813,6 +841,80 @@ fn dispatch_ffi_action(action: &str, args: Value) -> Result<Value, BridgeError> 
             let engine = get_engine(req_u64(&args, "engine_id")?)?;
             let name = req_str(&args, "name")?;
             let state = rt.block_on(engine.set_device_name(name))?;
+            ok_json(state)
+        }
+        "set_extended_safesearch_enabled" => {
+            let engine = get_engine(req_u64(&args, "engine_id")?)?;
+            let enabled = req_bool(&args, "enabled")?;
+            let state = rt.block_on(engine.set_extended_safesearch_enabled(enabled))?;
+            ok_json(state)
+        }
+        "setup_admin_account" => {
+            let engine = get_engine(req_u64(&args, "engine_id")?)?;
+            let pseudo = req_str(&args, "pseudo")?;
+            let email = req_str(&args, "email")?;
+            let password = req_str(&args, "password")?;
+            let remember_unlock = req_bool(&args, "remember_unlock")?;
+            let state = rt.block_on(engine.setup_admin_account(
+                pseudo,
+                email,
+                password,
+                remember_unlock,
+            ))?;
+            ok_json(state)
+        }
+        "unlock_admin" => {
+            let engine = get_engine(req_u64(&args, "engine_id")?)?;
+            let password = req_str(&args, "password")?;
+            let state = rt.block_on(engine.unlock_admin(password))?;
+            ok_json(state)
+        }
+        "lock_admin" => {
+            let engine = get_engine(req_u64(&args, "engine_id")?)?;
+            let state = rt.block_on(engine.lock_admin())?;
+            ok_json(state)
+        }
+        "set_admin_remember_unlock" => {
+            let engine = get_engine(req_u64(&args, "engine_id")?)?;
+            let enabled = req_bool(&args, "enabled")?;
+            let password = req_str(&args, "password")?;
+            let state = rt.block_on(engine.set_admin_remember_unlock(enabled, password))?;
+            ok_json(state)
+        }
+        "join_as_managed_user" => {
+            let engine = get_engine(req_u64(&args, "engine_id")?)?;
+            let admin_pubkey_hex = req_str(&args, "admin_pubkey_hex")?;
+            let state = rt.block_on(engine.join_as_managed_user(admin_pubkey_hex))?;
+            ok_json(state)
+        }
+        "create_admin_elevation_request" => {
+            let engine = get_engine(req_u64(&args, "engine_id")?)?;
+            let email = req_str(&args, "email")?;
+            let password = req_str(&args, "password")?;
+            let json = rt.block_on(engine.create_admin_elevation_request(email, password))?;
+            ok_json(json)
+        }
+        "approve_admin_elevation_2fa" => {
+            let engine = get_engine(req_u64(&args, "engine_id")?)?;
+            let request_json = req_str(&args, "request_json")?;
+            let password = req_str(&args, "password")?;
+            let json = rt.block_on(engine.approve_admin_elevation_2fa(request_json, password))?;
+            ok_json(json)
+        }
+        "complete_admin_elevation_2fa" => {
+            let engine = get_engine(req_u64(&args, "engine_id")?)?;
+            let approval_json = req_str(&args, "approval_json")?;
+            let ephemeral_sk_hex = req_str(&args, "ephemeral_sk_hex")?;
+            let email = req_str(&args, "email")?;
+            let password = req_str(&args, "password")?;
+            let code_2fa = req_str(&args, "code_2fa")?;
+            let state = rt.block_on(engine.complete_admin_elevation_2fa(
+                approval_json,
+                ephemeral_sk_hex,
+                email,
+                password,
+                code_2fa,
+            ))?;
             ok_json(state)
         }
         other => Err(BridgeError::MalformedPayload(format!(

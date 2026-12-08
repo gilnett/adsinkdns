@@ -149,8 +149,15 @@ class _AdSinkDnsAppState extends State<AdSinkDnsApp>
   bool _batteryUnrestricted = false;
   bool _androidNotificationsEnabled = true;
   String _deviceRole = 'admin';
+  String _deviceId = '';
+  String _userLinkMode = 'standalone';
+  bool _isAdminLocked = false;
   bool _onboardingCompleted = true;
   int _onboardingStep = 0;
+  String _onboardingRole = 'user';
+  String _onboardingAdminSubMode = 'create';
+  bool _onboardingRememberUnlock = false;
+  bool _extendedSafeSearchEnabled = false;
   bool _showManualSyncCode = false;
   final List<String> _syncActivityLog = <String>[];
   int? _lastSyncAtUnix;
@@ -161,6 +168,7 @@ class _AdSinkDnsAppState extends State<AdSinkDnsApp>
   bool _isSendingLanSync = false;
   bool _isAutoSyncing = false;
   bool _autoDetectLanPeers = true;
+  bool _lanPeerWatcherActive = false;
   String? _lastVpnSyncedConfigHash;
   bool _killSwitchArmed = true;
   bool _screenOffCutoff = true;
@@ -203,6 +211,22 @@ class _AdSinkDnsAppState extends State<AdSinkDnsApp>
   final TextEditingController _pasteSyncCodeController =
       TextEditingController();
   final TextEditingController _deviceNameController = TextEditingController();
+  final TextEditingController _adminEmailController = TextEditingController();
+  final TextEditingController _adminPasswordController =
+      TextEditingController();
+  final TextEditingController _adminPasswordConfirmController =
+      TextEditingController();
+  final TextEditingController _unlockPasswordController =
+      TextEditingController();
+  final TextEditingController _elevEmailController = TextEditingController();
+  final TextEditingController _elevPasswordController = TextEditingController();
+  final TextEditingController _elevCode2faController = TextEditingController();
+  final TextEditingController _elevApprovalJsonController =
+      TextEditingController();
+  final TextEditingController _elevRequestJsonController =
+      TextEditingController();
+  String _pendingElevEphemeralSk = '';
+  String _pendingElevRequestJson = '';
 
   int _sampleBlockedIdx = 0;
   static const List<String> _sampleBlockedDomains = <String>[
@@ -386,6 +410,59 @@ class _AdSinkDnsAppState extends State<AdSinkDnsApp>
     await _reconcilePersistedRuntimeState(eng);
     await _refreshDashboardOnce();
     _attachVpnMetricsStream();
+    _startLanPeerEventLoop();
+  }
+
+  void _selectTab(AdSinkDnsTab tab) {
+    setState(() => _currentTab = tab);
+    if (tab == AdSinkDnsTab.sync &&
+        !_isUserRole &&
+        _lanSyncEnabled &&
+        _autoDetectLanPeers) {
+      unawaited(_refreshLanPeers());
+      _startLanPeerEventLoop();
+    }
+  }
+
+  void _startLanPeerEventLoop() {
+    if (_lanPeerWatcherActive) return;
+    final eng = widget.engine;
+    if (eng == null || _isUserRole || !_lanSyncEnabled || !_autoDetectLanPeers) {
+      return;
+    }
+    _lanPeerWatcherActive = true;
+    unawaited(_runLanPeerEventLoop(eng));
+  }
+
+  Future<void> _runLanPeerEventLoop(AdSinkDnsEngine eng) async {
+    try {
+      while (mounted &&
+          widget.engine == eng &&
+          !_isUserRole &&
+          _lanSyncEnabled &&
+          _autoDetectLanPeers) {
+        final peers = await eng.waitLanPeersChanged(timeoutMs: 25000);
+        if (!mounted || widget.engine != eng) break;
+        if (peers != null) {
+          final changedPeers = peers.length != _lanPeers.length ||
+              peers.asMap().entries.any(
+                    (e) =>
+                        e.value.devId != _lanPeers[e.key].devId ||
+                        e.value.devName != _lanPeers[e.key].devName ||
+                        e.value.ip != _lanPeers[e.key].ip,
+                  );
+          if (changedPeers) {
+            setState(() {
+              _lanPeers = peers;
+            });
+          }
+        }
+      }
+    } catch (_) {
+      // Stop watcher cleanly on engine shutdown or widget disposal.
+    } finally {
+      _lanPeerWatcherActive = false;
+    }
   }
 
   /// Restores the exact persisted enabled/disabled state across normal close,
@@ -649,6 +726,9 @@ ipconfig /flushdns | Out-Null
           dash.needsSync != _needsSync ||
           dash.onboardingCompleted != _onboardingCompleted ||
           dash.deviceRole != _deviceRole ||
+          dash.isAdminLocked != _isAdminLocked ||
+          dash.userLinkMode != _userLinkMode ||
+          dash.extendedSafesearchEnabled != _extendedSafeSearchEnabled ||
           dash.deviceName != _deviceName ||
           dash.customFilterUrls.length != _customFilterUrls.length ||
           dash.customDomains.length != _customDomains.length ||
@@ -788,6 +868,9 @@ ipconfig /flushdns | Out-Null
     _launchAtStartup = dash.launchAtStartup;
     _androidNotificationsEnabled = dash.androidNotificationsEnabled;
     _deviceRole = dash.deviceRole;
+    _deviceId = dash.deviceId;
+    _userLinkMode = dash.userLinkMode;
+    _isAdminLocked = dash.isAdminLocked;
     _onboardingCompleted = dash.onboardingCompleted;
     final prevSyncAt = _lastSyncAtUnix;
     _lastSyncAtUnix = dash.lastSyncAtUnix;
@@ -804,6 +887,7 @@ ipconfig /flushdns | Out-Null
     }
     _needsSync = dash.needsSync;
     _safeSearchEnabled = dash.safesearchEnabled;
+    _extendedSafeSearchEnabled = dash.extendedSafesearchEnabled;
     if (Platform.isWindows || Platform.isMacOS) {
       _trayChannel.invokeMethod<void>(
         'setOpenInBackground',
@@ -842,12 +926,22 @@ ipconfig /flushdns | Out-Null
     _syncCodeController.dispose();
     _pasteSyncCodeController.dispose();
     _deviceNameController.dispose();
+    _adminEmailController.dispose();
+    _adminPasswordController.dispose();
+    _adminPasswordConfirmController.dispose();
+    _unlockPasswordController.dispose();
+    _elevEmailController.dispose();
+    _elevPasswordController.dispose();
+    _elevCode2faController.dispose();
+    _elevApprovalJsonController.dispose();
+    _elevRequestJsonController.dispose();
     super.dispose();
   }
 
   bool get _isDark => _theme == ThemeModePreference.dark;
   bool get _isUserRole => _deviceRole == 'user';
   bool get _isAndroid => !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+  bool get _isIOS => !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
 
   String _formatTimeHHMM(int unixSecs) {
     final dt = DateTime.fromMillisecondsSinceEpoch(unixSecs * 1000).toLocal();
@@ -872,6 +966,14 @@ ipconfig /flushdns | Out-Null
 
   Future<void> _setDeviceRole(String role) async {
     final normalized = role.toLowerCase() == 'user' ? 'user' : 'admin';
+    if (normalized == 'admin' && _isUserRole) {
+      await _openAdmin2faElevationDialog();
+      return;
+    }
+    if (_isAdminLocked && normalized == 'user') {
+      _showStatusBanner('Unlock Admin before changing device role.', isError: true);
+      return;
+    }
     setState(() {
       _deviceRole = normalized;
       if (normalized == 'user') {
@@ -884,8 +986,146 @@ ipconfig /flushdns | Out-Null
         final dash = await eng.setDeviceRole(role: normalized);
         if (!mounted) return;
         setState(() => _applyDashboardDto(dash));
-      } catch (_) {}
+      } catch (e) {
+        if (!mounted) return;
+        _showStatusBanner('Role change failed: $e', isError: true);
+      }
     }
+  }
+
+  Future<void> _openAdmin2faElevationDialog() async {
+    final ctx = _navigatorKey.currentContext;
+    if (ctx == null) return;
+    await showDialog<void>(
+      context: ctx,
+      builder: (BuildContext dialogCtx) {
+        return AlertDialog(
+          key: const Key('admin_2fa_elevation_dialog'),
+          backgroundColor: _bgCard,
+          title: Text(
+            'Admin 2FA Verification Required',
+            style: TextStyle(color: _textMain, fontSize: 16, fontWeight: FontWeight.w700),
+          ),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                Text(
+                  'A User device cannot become Admin without Email + Password + encrypted 2FA approval from a current Admin.',
+                  style: TextStyle(color: _textSub, fontSize: 12),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  key: const Key('elev_email_input'),
+                  controller: _elevEmailController,
+                  style: TextStyle(color: _textMain, fontSize: 12.5),
+                  decoration: InputDecoration(
+                    labelText: 'Admin Email',
+                    labelStyle: TextStyle(color: _textSub, fontSize: 12),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  key: const Key('elev_password_input'),
+                  controller: _elevPasswordController,
+                  obscureText: true,
+                  style: TextStyle(color: _textMain, fontSize: 12.5),
+                  decoration: InputDecoration(
+                    labelText: 'Admin Password',
+                    labelStyle: TextStyle(color: _textSub, fontSize: 12),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  key: const Key('elev_approval_input'),
+                  controller: _elevApprovalJsonController,
+                  style: TextStyle(color: _textMain, fontSize: 11.5),
+                  decoration: InputDecoration(
+                    labelText: 'Encrypted 2FA Approval Payload',
+                    labelStyle: TextStyle(color: _textSub, fontSize: 12),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  key: const Key('elev_code_2fa_input'),
+                  controller: _elevCode2faController,
+                  style: TextStyle(color: _textMain, fontSize: 12.5),
+                  decoration: InputDecoration(
+                    labelText: '6-digit 2FA Code',
+                    labelStyle: TextStyle(color: _textSub, fontSize: 12),
+                  ),
+                ),
+                if (_pendingElevRequestJson.isNotEmpty) ...<Widget>[
+                  const SizedBox(height: 8),
+                  SelectableText(
+                    'Request: $_pendingElevRequestJson',
+                    style: const TextStyle(color: _greenMain, fontSize: 10.5),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          actions: <Widget>[
+            TextButton(
+              onPressed: () => Navigator.of(dialogCtx).pop(),
+              child: const Text('Cancel'),
+            ),
+            TextButton(
+              onPressed: () async {
+                final eng = widget.engine;
+                if (eng == null) return;
+                try {
+                  final raw = await eng.createAdminElevationRequest(
+                    email: _elevEmailController.text.trim(),
+                    password: _elevPasswordController.text,
+                  );
+                  if (!mounted) return;
+                  final decoded = jsonDecode(raw) as Map<String, dynamic>;
+                  setState(() {
+                    _pendingElevRequestJson = jsonEncode(decoded['request']);
+                    _pendingElevEphemeralSk =
+                        (decoded['ephemeral_sk'] ?? '').toString();
+                  });
+                } catch (e) {
+                  if (mounted) {
+                    _showStatusBanner('2FA request failed: $e', isError: true);
+                  }
+                }
+              },
+              child: const Text('Generate Request'),
+            ),
+            ElevatedButton(
+              onPressed: () async {
+                final eng = widget.engine;
+                if (eng == null) {
+                  Navigator.of(dialogCtx).pop();
+                  return;
+                }
+                try {
+                  final dash = await eng.completeAdminElevation2fa(
+                    approvalJson: _elevApprovalJsonController.text.trim(),
+                    ephemeralSkHex: _pendingElevEphemeralSk,
+                    email: _elevEmailController.text.trim(),
+                    password: _elevPasswordController.text,
+                    code2fa: _elevCode2faController.text.trim(),
+                  );
+                  if (!mounted) return;
+                  setState(() => _applyDashboardDto(dash));
+                  if (dialogCtx.mounted) Navigator.of(dialogCtx).pop();
+                  _showStatusBanner('Device elevated to Admin via 2FA');
+                } catch (e) {
+                  if (mounted) {
+                    _showStatusBanner('2FA verification failed: $e', isError: true);
+                  }
+                }
+              },
+              child: const Text('Verify 2FA'),
+            ),
+          ],
+        );
+      },
+    );
   }
 
   Future<void> _saveDeviceName(String rawName) async {
@@ -1308,6 +1548,20 @@ ipconfig /flushdns | Out-Null
     }
   }
 
+  Future<void> _manualScanLanPeers() async {
+    final eng = widget.engine;
+    if (eng == null || !_lanSyncEnabled) return;
+    try {
+      final peers = await eng.clearRevokedLanPeers();
+      if (!mounted) return;
+      setState(() {
+        _lanPeers = peers;
+      });
+    } catch (_) {
+      await _refreshLanPeers();
+    }
+  }
+
   Future<void> _refreshLanPeers() async {
     final eng = widget.engine;
     if (eng == null || !_lanSyncEnabled) return;
@@ -1352,6 +1606,110 @@ ipconfig /flushdns | Out-Null
     } finally {
       _isAutoSyncing = false;
     }
+  }
+
+  Future<void> _confirmResetApp() async {
+    final dialogContext = _navigatorKey.currentContext ?? context;
+    final confirmed = await showDialog<bool>(
+      context: dialogContext,
+      builder: (BuildContext ctx) => AlertDialog(
+        title: const Text('Reset App'),
+        content: const Text(
+          'This will clear local settings, admin credentials, and paired sync devices, then return to First Setup. Sync with previously linked devices will stop working until re-paired.',
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            key: const Key('confirm_reset_app_btn'),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Confirm'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    final eng = widget.engine;
+    if (eng != null) {
+      try {
+        final dash = await eng.resetAppState();
+        if (!mounted) return;
+        setState(() {
+          _applyDashboardDto(dash);
+          _lanPeers = <LanPeerDto>[];
+          _peerLastSyncAtUnix.clear();
+          _syncActivityLog.clear();
+          _deviceNameController.clear();
+          _pasteSyncCodeController.clear();
+          _onboardingStep = 0;
+          _onboardingCompleted = false;
+        });
+        _showStatusBanner('App reset complete.');
+        return;
+      } catch (e) {
+        if (mounted) {
+          _showStatusBanner(e.toString(), isError: true);
+        }
+        return;
+      }
+    }
+    setState(() {
+      _lanPeers = <LanPeerDto>[];
+      _lastSyncPeerName = null;
+      _lastSyncAtUnix = null;
+      _deviceNameController.clear();
+      _onboardingStep = 0;
+      _onboardingCompleted = false;
+    });
+  }
+
+  Future<void> _confirmRemoveLanPeer(LanPeerDto peer) async {
+    final dialogContext = _navigatorKey.currentContext ?? context;
+    final confirmed = await showDialog<bool>(
+      context: dialogContext,
+      builder: (BuildContext ctx) => AlertDialog(
+        title: const Text('Remove Device'),
+        content: Text(
+          'Remove "${peer.devName}" (${peer.ip}) from synced devices? You will need to re-pair to sync with it again.',
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            key: const Key('confirm_remove_peer_btn'),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Confirm'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    final eng = widget.engine;
+    if (eng != null) {
+      try {
+        final peers = await eng.revokeLanPeer(peerDevId: peer.devId);
+        if (!mounted) return;
+        setState(() {
+          _lanPeers = peers;
+          _peerLastSyncAtUnix.remove(peer.devId);
+          _peerLastSyncAtUnix.remove(peer.devName);
+        });
+        _showStatusBanner('Removed ${peer.devName}.');
+        return;
+      } catch (e) {
+        if (mounted) {
+          _showStatusBanner(e.toString(), isError: true);
+        }
+        return;
+      }
+    }
+    setState(() {
+      _lanPeers = _lanPeers.where((p) => p.devId != peer.devId).toList();
+    });
   }
 
   Future<void> _sendToActiveLanPeer([LanPeerDto? specificPeer]) async {
@@ -1526,7 +1884,9 @@ ipconfig /flushdns | Out-Null
         : _isSendingLanSync
             ? 'Syncing...'
             : _isUserRole
-                ? 'Waiting for Admin'
+                ? ((_lastSyncPeerName != null && _lastSyncPeerName!.isNotEmpty)
+                    ? 'Synced with Admin'
+                    : 'Waiting for Admin')
                 : 'Listening on Wi-Fi';
 
     return Container(
@@ -1663,11 +2023,10 @@ ipconfig /flushdns | Out-Null
                     ],
                   ),
                 ),
-                Switch(
+                _buildPillToggle(
                   key: const Key('auto_sync_switch'),
                   value: _autoSyncEnabled,
                   onChanged: (_) => _toggleAutoSync(),
-                  activeThumbColor: _greenMain,
                 ),
               ],
             ),
@@ -1702,7 +2061,13 @@ ipconfig /flushdns | Out-Null
   }
 
   Widget _buildOnboardingWizard(bool isDesktop) {
-    final steps = <String>['Your Name & Role', 'OS Experience', 'Support & Ready'];
+    final isAdminRole = _onboardingRole == 'admin';
+    final stepTitles = isAdminRole
+        ? <String>['Identity & Role', 'Admin Entity', 'OS Experience', 'Ready & Support']
+        : <String>['Identity & Role', 'OS Experience', 'Ready & Support'];
+    final totalSteps = stepTitles.length;
+    final currentTitle = stepTitles[_onboardingStep.clamp(0, totalSteps - 1)];
+
     return Center(
       child: ConstrainedBox(
         constraints: BoxConstraints(maxWidth: isDesktop ? 560 : 440),
@@ -1718,41 +2083,35 @@ ipconfig /flushdns | Out-Null
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: <Widget>[
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: <Widget>[
-                          Text(
-                            'Welcome to AdSinkDNS',
-                            style: TextStyle(
-                              fontSize: 20,
-                              fontWeight: FontWeight.w700,
-                              color: _textMain,
-                            ),
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            'Step ${_onboardingStep + 1} of 3: ${steps[_onboardingStep]}',
-                            style: const TextStyle(fontSize: 12.5, color: _greenMain),
-                          ),
-                        ],
+                    Text(
+                      'Welcome to AdSinkDNS',
+                      style: TextStyle(
+                        fontSize: 20,
+                        fontWeight: FontWeight.w700,
+                        color: _textMain,
                       ),
                     ),
-                    _buildActionButton(
-                      key: const Key('onboarding_skip_btn'),
-                      label: 'Skip',
-                      primary: false,
-                      onTap: _completeOnboarding,
+                    const SizedBox(height: 4),
+                    Text(
+                      'Step ${_onboardingStep + 1} of $totalSteps: $currentTitle',
+                      style: const TextStyle(fontSize: 12.5, color: _greenMain),
                     ),
+                    if (_deviceId.isNotEmpty) ...<Widget>[
+                      const SizedBox(height: 4),
+                      Text(
+                        'Device ID: $_deviceId',
+                        style: TextStyle(fontSize: 11, color: _textSub),
+                      ),
+                    ],
                   ],
                 ),
                 const SizedBox(height: 16),
                 if (_onboardingStep == 0) ...<Widget>[
                   Text(
-                    'Your Name / Device Name',
+                    'Unique Pseudo / Device Name',
                     style: TextStyle(
                       fontSize: 13,
                       fontWeight: FontWeight.w600,
@@ -1765,7 +2124,7 @@ ipconfig /flushdns | Out-Null
                     controller: _deviceNameController,
                     style: TextStyle(fontSize: 13, color: _textMain),
                     decoration: InputDecoration(
-                      hintText: 'Enter name',
+                      hintText: 'Enter unique pseudo',
                       hintStyle: TextStyle(fontSize: 12, color: _textSub),
                       filled: true,
                       fillColor: _bgInput,
@@ -1784,14 +2143,131 @@ ipconfig /flushdns | Out-Null
                     ),
                   ),
                   const SizedBox(height: 12),
-                  _buildRoleSelectorCard(),
-                ] else if (_onboardingStep == 1) ...<Widget>[
+                  _buildOnboardingOptionCard(
+                    optionKey: const Key('onboarding_role_user_btn'),
+                    selected: _onboardingRole == 'user',
+                    title: 'User',
+                    subtitle:
+                        'Standard local DNS protection. You can optionally join an organization later in Sync.',
+                    onTap: () => setState(() => _onboardingRole = 'user'),
+                  ),
+                  _buildOnboardingOptionCard(
+                    optionKey: const Key('onboarding_role_admin_btn'),
+                    selected: _onboardingRole == 'admin',
+                    title: 'Admin',
+                    subtitle:
+                        'Create or join an Admin entity with encrypted credentials and 2FA.',
+                    onTap: () => setState(() => _onboardingRole = 'admin'),
+                  ),
+                ] else if (isAdminRole && _onboardingStep == 1) ...<Widget>[
+                  _buildOnboardingOptionCard(
+                    optionKey: const Key('onboarding_admin_create_entity_btn'),
+                    selected: _onboardingAdminSubMode == 'create',
+                    title: 'Create an Entity',
+                    subtitle:
+                        'Set up a new encrypted Admin space (Email + Password)',
+                    onTap: () =>
+                        setState(() => _onboardingAdminSubMode = 'create'),
+                  ),
+                  _buildOnboardingOptionCard(
+                    optionKey: const Key('onboarding_admin_join_entity_btn'),
+                    selected: _onboardingAdminSubMode == 'join',
+                    title: 'Join an Existing Entity',
+                    subtitle:
+                        'You must be connected to the same Wi-Fi network as a current Admin',
+                    onTap: () =>
+                        setState(() => _onboardingAdminSubMode = 'join'),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    key: const Key('onboarding_admin_email_input'),
+                    controller: _adminEmailController,
+                    style: TextStyle(fontSize: 13, color: _textMain),
+                    decoration: InputDecoration(
+                      labelText: 'Admin Email (required)',
+                      labelStyle: TextStyle(fontSize: 12, color: _textSub),
+                      filled: true,
+                      fillColor: _bgInput,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    key: const Key('onboarding_admin_password_input'),
+                    controller: _adminPasswordController,
+                    obscureText: true,
+                    style: TextStyle(fontSize: 13, color: _textMain),
+                    decoration: InputDecoration(
+                      labelText: 'Password (min 8 chars)',
+                      labelStyle: TextStyle(fontSize: 12, color: _textSub),
+                      filled: true,
+                      fillColor: _bgInput,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  if (_onboardingAdminSubMode == 'create') ...<Widget>[
+                    TextField(
+                      key: const Key('onboarding_admin_confirm_input'),
+                      controller: _adminPasswordConfirmController,
+                      obscureText: true,
+                      style: TextStyle(fontSize: 13, color: _textMain),
+                      decoration: InputDecoration(
+                        labelText: 'Confirm Password',
+                        labelStyle: TextStyle(fontSize: 12, color: _textSub),
+                        filled: true,
+                        fillColor: _bgInput,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    _buildSettingToggleCard(
+                      toggleKey: const Key('onboarding_remember_unlock_toggle'),
+                      title: 'Do not ask for password at startup',
+                      subtitle:
+                          'Seals a local unlock token to this device ID (unchecked by default)',
+                      value: _onboardingRememberUnlock,
+                      onChanged: (v) =>
+                          setState(() => _onboardingRememberUnlock = v),
+                    ),
+                  ] else ...<Widget>[
+                    TextField(
+                      key: const Key('onboarding_2fa_approval_input'),
+                      controller: _elevApprovalJsonController,
+                      style: TextStyle(fontSize: 12, color: _textMain),
+                      decoration: InputDecoration(
+                        labelText: 'Encrypted 2FA Approval Payload',
+                        labelStyle: TextStyle(fontSize: 12, color: _textSub),
+                        filled: true,
+                        fillColor: _bgInput,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    TextField(
+                      key: const Key('onboarding_2fa_code_input'),
+                      controller: _elevCode2faController,
+                      style: TextStyle(fontSize: 13, color: _textMain),
+                      decoration: InputDecoration(
+                        labelText: '6-digit 2FA Code from Current Admin',
+                        labelStyle: TextStyle(fontSize: 12, color: _textSub),
+                        filled: true,
+                        fillColor: _bgInput,
+                      ),
+                    ),
+                  ],
+                ] else if ((isAdminRole && _onboardingStep == 2) ||
+                    (!isAdminRole && _onboardingStep == 1)) ...<Widget>[
                   Text(
-                    'Recommended setup for this device:',
+                    'Recommended OS setup for this device:',
                     style: TextStyle(fontSize: 13, color: _textMain),
                   ),
                   const SizedBox(height: 10),
                   if (_isAndroid) ...<Widget>[
+                    _buildSettingToggleCard(
+                      toggleKey: const Key('onboarding_startup_toggle'),
+                      title: 'Launch at Startup (Start on Boot)',
+                      subtitle:
+                          'Resume VPN DNS protection automatically after device reboot',
+                      value: _launchAtStartup,
+                      onChanged: (_) => _toggleLaunchAtStartup(),
+                    ),
                     _buildSettingToggleCard(
                       toggleKey: const Key('onboarding_notif_toggle'),
                       title: 'Notifications',
@@ -1800,24 +2276,29 @@ ipconfig /flushdns | Out-Null
                       value: _androidNotificationsEnabled,
                       onChanged: (_) => _toggleAndroidNotifications(),
                     ),
+                    _buildAndroidKeepAliveCard(),
+                  ] else if (_isIOS) ...<Widget>[
                     _buildSettingToggleCard(
                       toggleKey: const Key('onboarding_startup_toggle'),
-                      title: 'Start on Boot',
+                      title: 'Launch at Startup (Auto-Reconnect)',
                       subtitle:
-                          'Resume VPN DNS protection automatically after device reboot',
+                          'Keep DNS protection active automatically on device start',
                       value: _launchAtStartup,
                       onChanged: (_) => _toggleLaunchAtStartup(),
                     ),
-                    _buildAndroidKeepAliveCard(),
-                  ] else ...<Widget>[
                     _buildSettingToggleCard(
-                      toggleKey: const Key('onboarding_tray_toggle'),
-                      title: 'Open in Background (System Tray)',
+                      toggleKey: const Key('onboarding_notif_toggle'),
+                      title: 'iOS Notifications',
                       subtitle:
-                          'Keep DNS filtering running in tray when closing window',
-                      value: _openInBackground,
-                      onChanged: (_) => _toggleOpenInBackground(),
+                          'Show DNS shield alerts and VPN status notifications',
+                      value: _androidNotificationsEnabled,
+                      onChanged: (_) => _toggleAndroidNotifications(),
                     ),
+                    Text(
+                      'iOS VPN Profile: allow local DNS NetworkExtension when prompted.',
+                      style: TextStyle(fontSize: 12, color: _textSub),
+                    ),
+                  ] else ...<Widget>[
                     _buildSettingToggleCard(
                       toggleKey: const Key('onboarding_startup_toggle'),
                       title: 'Launch at Startup',
@@ -1826,10 +2307,20 @@ ipconfig /flushdns | Out-Null
                       value: _launchAtStartup,
                       onChanged: (_) => _toggleLaunchAtStartup(),
                     ),
+                    _buildSettingToggleCard(
+                      toggleKey: const Key('onboarding_tray_toggle'),
+                      title: 'Open in Background (System Tray)',
+                      subtitle:
+                          'Keep DNS filtering running in tray when closing window',
+                      value: _openInBackground,
+                      onChanged: (_) => _toggleOpenInBackground(),
+                    ),
                   ],
                 ] else ...<Widget>[
                   Text(
-                    'AdSinkDNS is 100% free, open-source, and zero-telemetry. If it helps you, consider supporting development or reporting bugs:',
+                    isAdminRole
+                        ? 'AdSinkDNS is ready in Admin mode.'
+                        : 'AdSinkDNS is ready in User mode. You can join an organization anytime from the Sync tab.',
                     style: TextStyle(fontSize: 12.5, color: _textSub, height: 1.4),
                   ),
                   const SizedBox(height: 12),
@@ -1850,24 +2341,184 @@ ipconfig /flushdns | Out-Null
                       const SizedBox.shrink(),
                     _buildActionButton(
                       key: const Key('onboarding_next_btn'),
-                      label: _onboardingStep == 2 ? 'Finish Setup' : 'Next',
+                      label: _onboardingStep == totalSteps - 1
+                          ? 'Finish Setup'
+                          : 'Next',
                       primary: true,
                       onTap: () async {
                         if (_onboardingStep == 0) {
-                          await _saveDeviceName(_deviceNameController.text);
+                          final pseudo = _deviceNameController.text.trim();
+                          if (pseudo.isEmpty) {
+                            _showStatusBanner('Enter a unique pseudo first.',
+                                isError: true);
+                            return;
+                          }
+                          await _saveDeviceName(pseudo);
+                          if (!mounted) return;
+                          setState(() => _onboardingStep = 1);
+                          return;
                         }
-                        if (!mounted) return;
-                        if (_onboardingStep < 2) {
+                        if (isAdminRole && _onboardingStep == 1) {
+                          final eng = widget.engine;
+                          if (_onboardingAdminSubMode == 'create') {
+                            if (_adminPasswordController.text !=
+                                _adminPasswordConfirmController.text) {
+                              _showStatusBanner('Passwords do not match.',
+                                  isError: true);
+                              return;
+                            }
+                            if (eng != null) {
+                              try {
+                                final dash = await eng.setupAdminAccount(
+                                  pseudo: _deviceNameController.text.trim(),
+                                  email: _adminEmailController.text.trim(),
+                                  password: _adminPasswordController.text,
+                                  rememberUnlock: _onboardingRememberUnlock,
+                                );
+                                if (!mounted) return;
+                                setState(() => _applyDashboardDto(dash));
+                              } catch (e) {
+                                if (mounted) {
+                                  _showStatusBanner('Admin setup error: $e',
+                                      isError: true);
+                                }
+                                return;
+                              }
+                            }
+                          }
+                          if (!mounted) return;
+                          setState(() => _onboardingStep = 2);
+                          return;
+                        }
+                        if (_onboardingStep < totalSteps - 1) {
                           setState(() => _onboardingStep += 1);
-                        } else {
-                          await _completeOnboarding();
+                          return;
                         }
+                        if (!isAdminRole) {
+                          await _setDeviceRole('user');
+                        }
+                        await _completeOnboarding();
                       },
                     ),
                   ],
                 ),
               ],
             ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildOnboardingOptionCard({
+    required Key optionKey,
+    required bool selected,
+    required String title,
+    required String subtitle,
+    required VoidCallback onTap,
+  }) {
+    return GestureDetector(
+      key: optionKey,
+      onTap: onTap,
+      child: Container(
+        margin: const EdgeInsets.only(bottom: 7),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+        decoration: BoxDecoration(
+          color: selected ? _greenMain.withValues(alpha: 0.14) : _bgInput,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(
+            color: selected ? _greenMain : _borderSubtle,
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Text(
+              title,
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+                color: _textMain,
+              ),
+            ),
+            Text(
+              subtitle,
+              style: TextStyle(fontSize: 11, color: _textSub),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildAdminLockScreen(bool isDesktop) {
+    return Center(
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: isDesktop ? 440 : 380),
+        child: Container(
+          margin: const EdgeInsets.all(20),
+          padding: const EdgeInsets.all(20),
+          decoration: BoxDecoration(
+            color: _bgCard,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: _borderSubtle),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Text(
+                'Admin Locked',
+                style: TextStyle(
+                  fontSize: 19,
+                  fontWeight: FontWeight.w700,
+                  color: _textMain,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'DNS protection remains active in the background. Enter your Admin password to unlock.',
+                style: TextStyle(fontSize: 12, color: _textSub),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                key: const Key('admin_unlock_password_input'),
+                controller: _unlockPasswordController,
+                obscureText: true,
+                style: TextStyle(fontSize: 13, color: _textMain),
+                decoration: InputDecoration(
+                  labelText: 'Admin Password',
+                  labelStyle: TextStyle(fontSize: 12, color: _textSub),
+                  filled: true,
+                  fillColor: _bgInput,
+                ),
+              ),
+              const SizedBox(height: 14),
+              _buildActionButton(
+                key: const Key('admin_unlock_submit_btn'),
+                label: 'Unlock Admin',
+                primary: true,
+                onTap: () async {
+                  final eng = widget.engine;
+                  if (eng == null) {
+                    setState(() => _isAdminLocked = false);
+                    return;
+                  }
+                  try {
+                    final dash = await eng.unlockAdmin(
+                      password: _unlockPasswordController.text,
+                    );
+                    if (!mounted) return;
+                    _unlockPasswordController.clear();
+                    setState(() => _applyDashboardDto(dash));
+                  } catch (e) {
+                    if (mounted) {
+                      _showStatusBanner('Unlock failed: $e', isError: true);
+                    }
+                  }
+                },
+              ),
+            ],
           ),
         ),
       ),
@@ -2298,7 +2949,10 @@ ipconfig /flushdns | Out-Null
       return;
     }
 
-    await _applyStagedSyncPayload(SyncApplyMode.replace);
+    await _applyStagedSyncPayload(
+      SyncApplyMode.replace,
+      rawPayload: rawPayload,
+    );
     final eng = widget.engine;
     if (eng != null) {
       try {
@@ -2423,8 +3077,15 @@ ipconfig /flushdns | Out-Null
     await _promptAcceptAdminSyncDialog(fallbackInspected, trimmed);
   }
 
-  Future<void> _applyStagedSyncPayload(SyncApplyMode mode) async {
-    final raw = _syncCodeController.text.trim();
+  Future<void> _applyStagedSyncPayload(
+    SyncApplyMode mode, {
+    String? rawPayload,
+  }) async {
+    final candidate = (rawPayload ?? '').trim();
+    final pasted = _pasteSyncCodeController.text.trim();
+    final raw = candidate.isNotEmpty
+        ? candidate
+        : (pasted.isNotEmpty ? pasted : _syncCodeController.text.trim());
     final modeStr = mode == SyncApplyMode.replace ? 'Replace' : 'Merge';
 
     final eng = widget.engine;
@@ -2524,16 +3185,32 @@ ipconfig /flushdns | Out-Null
       try {
         final rawBytes =
             await _qrCameraChannel.invokeMethod<Uint8List>('captureQrFrame');
-        if (rawBytes != null && rawBytes.isNotEmpty && widget.engine != null) {
-          final decoded =
-              await widget.engine!.decodeQrImageBytes(bytes: rawBytes);
-          _syncCodeController.text = decoded;
-          await _inspectAndStageSyncCode(decoded);
+        if (rawBytes == null || rawBytes.isEmpty) {
           return;
         }
-      } catch (_) {}
+        final eng = widget.engine;
+        if (eng == null) {
+          _showStatusBanner(
+            'Sync engine is not ready yet. Please retry.',
+            isError: true,
+          );
+          return;
+        }
+        final decoded = await eng.decodeQrImageBytes(bytes: rawBytes);
+        await _inspectAndStageSyncCode(decoded);
+        return;
+      } catch (_) {
+        _showStatusBanner(
+          'Could not read QR code. Hold steady and try again.',
+          isError: true,
+        );
+        return;
+      }
     }
-    await _inspectAndStageSyncCode(_syncCodeController.text);
+    _showStatusBanner(
+      'Camera QR scanning is available on Android. Paste the Admin sync code below.',
+      isError: true,
+    );
   }
 
   Future<void> _toggleTheme() async {
@@ -2606,6 +3283,27 @@ ipconfig /flushdns | Out-Null
     }
   }
 
+  Future<void> _toggleExtendedSafeSearch() async {
+    if (_isUserRole) {
+      _showStatusBanner('Managed by Admin. Switch role in Settings to edit.');
+      return;
+    }
+    if (!_safeSearchEnabled) {
+      _showStatusBanner('Enable Strict SafeSearch DNS first.');
+      return;
+    }
+    final next = !_extendedSafeSearchEnabled;
+    setState(() {
+      _extendedSafeSearchEnabled = next;
+    });
+    final eng = widget.engine;
+    if (eng != null) {
+      try {
+        await eng.setExtendedSafesearchEnabled(enabled: next);
+      } catch (_) {}
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
@@ -2626,9 +3324,11 @@ ipconfig /flushdns | Out-Null
             body: SafeArea(
               child: !_onboardingCompleted
                   ? _buildOnboardingWizard(isDesktop)
-                  : (isDesktop
-                      ? _buildDesktopLayout(context)
-                      : _buildMobileLayout(context)),
+                  : (_deviceRole == 'admin' && _isAdminLocked)
+                      ? _buildAdminLockScreen(isDesktop)
+                      : (isDesktop
+                          ? _buildDesktopLayout(context)
+                          : _buildMobileLayout(context)),
             ),
           );
         },
@@ -3645,7 +4345,7 @@ ipconfig /flushdns | Out-Null
   }
 
   Widget _buildNearbyDevicesCard({required Key sendKey, required Key scanKey}) {
-    if (!_lanSyncEnabled || _isUserRole) {
+    if (_isUserRole) {
       return const SizedBox.shrink();
     }
     return Container(
@@ -3660,51 +4360,64 @@ ipconfig /flushdns | Out-Null
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            runSpacing: 8,
             children: <Widget>[
-              Expanded(
-                child: Text(
-                  'Devices on Same Wi-Fi',
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w700,
-                    color: _textMain,
-                  ),
+              Text(
+                'Devices on Same Wi-Fi',
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w700,
+                  color: _textMain,
                 ),
               ),
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: <Widget>[
-                  Text(
-                    'Auto-detect',
-                    style: TextStyle(fontSize: 11, color: _textSub),
+              IgnorePointer(
+                ignoring: !_lanSyncEnabled,
+                child: Opacity(
+                  opacity: _lanSyncEnabled ? 1.0 : 0.45,
+                  child: Wrap(
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: <Widget>[
+                      Text(
+                        'Auto-detect',
+                        style: TextStyle(fontSize: 11, color: _textSub),
+                      ),
+                      _buildPillToggle(
+                        key: const Key('auto_detect_peers_switch'),
+                        value: _autoDetectLanPeers,
+                        onChanged: (val) {
+                          setState(() => _autoDetectLanPeers = val);
+                          if (val) {
+                            unawaited(_refreshLanPeers());
+                            _startLanPeerEventLoop();
+                          }
+                        },
+                      ),
+                      _buildActionButton(
+                        key: scanKey,
+                        label: 'Scan',
+                        primary: false,
+                        onTap: _manualScanLanPeers,
+                      ),
+                    ],
                   ),
-                  const SizedBox(width: 6),
-                  _buildPillToggle(
-                    key: const Key('auto_detect_peers_switch'),
-                    value: _autoDetectLanPeers,
-                    onChanged: (val) {
-                      setState(() => _autoDetectLanPeers = val);
-                      if (val) {
-                        unawaited(_refreshLanPeers());
-                      }
-                    },
-                  ),
-                  const SizedBox(width: 8),
-                  _buildActionButton(
-                    key: scanKey,
-                    label: 'Scan',
-                    primary: false,
-                    onTap: _refreshLanPeers,
-                  ),
-                ],
+                ),
               ),
             ],
           ),
           const SizedBox(height: 8),
-          if (_lanPeers.isEmpty)
+          if (!_lanSyncEnabled)
+            Text(
+              'Enable Wi-Fi Sync above to discover devices on your network.',
+              style: TextStyle(fontSize: 11.5, color: _textSub),
+            )
+          else if (_lanPeers.isEmpty)
             Text(
               _autoDetectLanPeers
                   ? 'Listening for AdSinkDNS devices on Wi-Fi...'
@@ -3768,6 +4481,27 @@ ipconfig /flushdns | Out-Null
                       onTap: _isSendingLanSync
                           ? () {}
                           : () => _sendToActiveLanPeer(peer),
+                    ),
+                    const SizedBox(width: 6),
+                    InkWell(
+                      key: Key('remove_lan_peer_btn_${peer.devId}'),
+                      borderRadius: BorderRadius.circular(8),
+                      onTap: () => _confirmRemoveLanPeer(peer),
+                      child: Container(
+                        padding: const EdgeInsets.all(7),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFF87171).withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(
+                            color: const Color(0xFFF87171).withValues(alpha: 0.35),
+                          ),
+                        ),
+                        child: const Icon(
+                          Icons.close_rounded,
+                          size: 16,
+                          color: Color(0xFFF87171),
+                        ),
+                      ),
                     ),
                   ],
                 ),
@@ -4137,6 +4871,14 @@ ipconfig /flushdns | Out-Null
           value: _safeSearchEnabled,
           onChanged: (_) => _toggleSafeSearch(),
         ),
+        _buildSettingToggleCard(
+          toggleKey: const Key('setting_extended_safesearch_toggle'),
+          title: 'Extended SafeSearch (Apps & Platforms)',
+          subtitle:
+              'Also enforce restricted mode on apps/platforms (e.g. YouTube)',
+          value: _extendedSafeSearchEnabled,
+          onChanged: (_) => _toggleExtendedSafeSearch(),
+        ),
         if (_isAndroid)
           _buildSettingToggleCard(
             toggleKey: const Key('setting_android_notifications_toggle'),
@@ -4190,13 +4932,10 @@ ipconfig /flushdns | Out-Null
           child: SizedBox(
             width: double.infinity,
             child: _buildActionButton(
-              key: const Key('run_setup_guide_btn'),
-              label: 'Run Setup Guide',
+              key: const Key('setting_reset_app_btn'),
+              label: 'Reset App',
               primary: false,
-              onTap: () => setState(() {
-                _onboardingStep = 0;
-                _onboardingCompleted = false;
-              }),
+              onTap: _confirmResetApp,
             ),
           ),
         ),
@@ -4457,7 +5196,7 @@ ipconfig /flushdns | Out-Null
     final active = _currentTab == tab;
     return GestureDetector(
       key: key,
-      onTap: () => setState(() => _currentTab = tab),
+      onTap: () => _selectTab(tab),
       child: Tooltip(
         message: tooltip,
         child: Container(
@@ -4678,7 +5417,7 @@ ipconfig /flushdns | Out-Null
     final active = _currentTab == tab;
     return GestureDetector(
       key: key,
-      onTap: () => setState(() => _currentTab = tab),
+      onTap: () => _selectTab(tab),
       child: Tooltip(
         message: label,
         child: Container(
@@ -5718,6 +6457,15 @@ ipconfig /flushdns | Out-Null
                         value: _safeSearchEnabled,
                         onChanged: (_) => _toggleSafeSearch(),
                       ),
+                      _buildSettingToggleCard(
+                        toggleKey:
+                            const Key('setting_extended_safesearch_toggle'),
+                        title: 'Extended SafeSearch (Apps & Platforms)',
+                        subtitle:
+                            'Also enforce restricted mode on apps/platforms (e.g. YouTube)',
+                        value: _extendedSafeSearchEnabled,
+                        onChanged: (_) => _toggleExtendedSafeSearch(),
+                      ),
                       if (Platform.isWindows || Platform.isMacOS)
                         _buildSettingToggleCard(
                           toggleKey:
@@ -5757,13 +6505,10 @@ ipconfig /flushdns | Out-Null
                         child: SizedBox(
                           width: double.infinity,
                           child: _buildActionButton(
-                            key: const Key('run_setup_guide_btn'),
-                            label: 'Run Setup Guide',
+                            key: const Key('setting_reset_app_btn'),
+                            label: 'Reset App',
                             primary: false,
-                            onTap: () => setState(() {
-                              _onboardingStep = 0;
-                              _onboardingCompleted = false;
-                            }),
+                            onTap: _confirmResetApp,
                           ),
                         ),
                       ),

@@ -491,6 +491,7 @@ async fn safesearch_duckduckgo_a_rewrites_to_strict_vip() {
 async fn safesearch_youtube_a_rewrites_to_restricted_vip() {
     // Arrange
     let mut c = Ctx::off(true);
+    c.config.extended_safesearch_enabled = true;
     let p = q(0x4104, "www.youtube.com", A);
     // Act
     let (r, l) = c.send_log(&p).await;
