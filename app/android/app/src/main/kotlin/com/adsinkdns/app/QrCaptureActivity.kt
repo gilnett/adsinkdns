@@ -62,12 +62,15 @@ class QrCaptureActivity : Activity() {
 
     private var backgroundThread: HandlerThread? = null
     private var backgroundHandler: Handler? = null
+    private var encoderThread: HandlerThread? = null
+    private var encoderHandler: Handler? = null
     private var cameraDevice: CameraDevice? = null
     private var captureSession: CameraCaptureSession? = null
     private var imageReader: ImageReader? = null
 
     private var lastFrameEmitMs: Long = 0L
     private val captureNowRequested = AtomicBoolean(false)
+    private val isEncodingFrame = AtomicBoolean(false)
     private val completionDispatched = AtomicBoolean(false)
     private val closedByUser = AtomicBoolean(false)
 
@@ -268,9 +271,22 @@ class QrCaptureActivity : Activity() {
         val thread = HandlerThread("AdSinkDNSQrCamera").apply { start() }
         backgroundThread = thread
         backgroundHandler = Handler(thread.looper)
+
+        val encThread = HandlerThread("AdSinkDNSQrEncoder").apply { start() }
+        encoderThread = encThread
+        encoderHandler = Handler(encThread.looper)
     }
 
     private fun stopBackgroundThread() {
+        encoderThread?.quitSafely()
+        try {
+            encoderThread?.join(500)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
+        encoderThread = null
+        encoderHandler = null
+
         backgroundThread?.quitSafely()
         try {
             backgroundThread?.join(500)
@@ -315,7 +331,7 @@ class QrCaptureActivity : Activity() {
                 previewSize.width,
                 previewSize.height,
                 ImageFormat.YUV_420_888,
-                2,
+                3,
             )
             reader.setOnImageAvailableListener(onImageAvailableListener, backgroundHandler)
             imageReader = reader
@@ -431,6 +447,9 @@ class QrCaptureActivity : Activity() {
             null
         } ?: return@OnImageAvailableListener
 
+        var nv21Buffer: ByteArray? = null
+        val imgWidth = image.width
+        val imgHeight = image.height
         try {
             val forceCapture = captureNowRequested.getAndSet(false)
             val nowMs = SystemClock.elapsedRealtime()
@@ -442,30 +461,49 @@ class QrCaptureActivity : Activity() {
             if (!shouldProcess) {
                 return@OnImageAvailableListener
             }
-            lastFrameEmitMs = nowMs
-
-            val jpegBytes = encodeLumaOnlyJpeg(image, quality = 90) ?: return@OnImageAvailableListener
-            if (mode == ChannelContract.MODE_SINGLE) {
-                if (!completionDispatched.getAndSet(true)) {
-                    QrCameraSessionBridge.setSingleCaptureBytes(jpegBytes)
-                    runOnUiThread {
-                        setResult(RESULT_OK)
-                        finish()
-                    }
-                }
-            } else {
-                QrCameraSessionBridge.emitFrame(jpegBytes, image.width, image.height)
+            if (!isEncodingFrame.compareAndSet(false, true)) {
+                return@OnImageAvailableListener
             }
+            lastFrameEmitMs = nowMs
+            nv21Buffer = extractLumaNv21(image)
         } finally {
+            // Always release the Camera2 Image buffer immediately so preview stays smooth.
             image.close()
+        }
+
+        val nv21 = nv21Buffer
+        val handler = encoderHandler
+        if (nv21 == null || handler == null) {
+            isEncodingFrame.set(false)
+            return@OnImageAvailableListener
+        }
+
+        handler.post {
+            try {
+                val jpegBytes = compressNv21ToJpeg(nv21, imgWidth, imgHeight, quality = 90)
+                    ?: return@post
+                if (mode == ChannelContract.MODE_SINGLE) {
+                    if (!completionDispatched.getAndSet(true)) {
+                        QrCameraSessionBridge.setSingleCaptureBytes(jpegBytes)
+                        runOnUiThread {
+                            setResult(RESULT_OK)
+                            finish()
+                        }
+                    }
+                } else {
+                    QrCameraSessionBridge.emitFrame(jpegBytes, imgWidth, imgHeight)
+                }
+            } finally {
+                isEncodingFrame.set(false)
+            }
         }
     }
 
     /**
-     * Extracts luminance (Y plane) into an NV21 buffer with neutral chroma (`0x80`)
-     * to avoid vendor-specific U/V `pixelStride` discrepancies, then compresses to JPEG.
+     * Copies luminance (Y plane) into an NV21 buffer with neutral chroma (`0x80`)
+     * using fast row-wise `System.arraycopy` when `pixelStride == 1`.
      */
-    private fun encodeLumaOnlyJpeg(image: Image, quality: Int): ByteArray? {
+    private fun extractLumaNv21(image: Image): ByteArray? {
         val width = image.width
         val height = image.height
         if (width <= 0 || height <= 0 || image.planes.isEmpty()) return null
@@ -481,6 +519,18 @@ class QrCaptureActivity : Activity() {
 
         if (pixelStride == 1 && rowStride == width) {
             yBuffer.get(nv21, 0, minOf(ySize, yBuffer.remaining()))
+        } else if (pixelStride == 1) {
+            val rowBuffer = ByteArray(rowStride)
+            var outIdx = 0
+            for (row in 0 until height) {
+                val remaining = yBuffer.remaining()
+                if (remaining <= 0) break
+                val toRead = minOf(rowStride, remaining)
+                yBuffer.get(rowBuffer, 0, toRead)
+                val copyLen = minOf(width, toRead)
+                System.arraycopy(rowBuffer, 0, nv21, outIdx, copyLen)
+                outIdx += width
+            }
         } else {
             val rowBuffer = ByteArray(rowStride)
             var outIdx = 0
@@ -498,10 +548,16 @@ class QrCaptureActivity : Activity() {
         }
 
         // Fill UV chroma plane with neutral gray (128).
-        for (i in ySize until nv21.size) {
-            nv21[i] = 0x80.toByte()
-        }
+        java.util.Arrays.fill(nv21, ySize, nv21.size, 0x80.toByte())
+        return nv21
+    }
 
+    private fun compressNv21ToJpeg(
+        nv21: ByteArray,
+        width: Int,
+        height: Int,
+        quality: Int,
+    ): ByteArray? {
         val baos = ByteArrayOutputStream()
         val yuvImage = YuvImage(nv21, ImageFormat.NV21, width, height, null)
         val ok = yuvImage.compressToJpeg(Rect(0, 0, width, height), quality, baos)

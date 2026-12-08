@@ -15,6 +15,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
+import android.util.Log
 import com.adsinkdns.app.AdSinkDnsVpnService
 import com.adsinkdns.app.BootAutoStartHelper
 import com.adsinkdns.app.ChannelContract
@@ -520,6 +521,7 @@ class MainActivity : FlutterActivity() {
                     result.success(null)
                 }
                 .addOnFailureListener { e ->
+                    Log.w("AdSinkDNSQr", "GmsBarcodeScanning unavailable, falling back to AOSP live scan", e)
                     result.error(
                         "SCANNER_UNAVAILABLE",
                         e.message ?: "Android native QR scanner unavailable",
@@ -527,6 +529,7 @@ class MainActivity : FlutterActivity() {
                     )
                 }
         } catch (e: Exception) {
+            Log.w("AdSinkDNSQr", "GmsBarcodeScanning exception, falling back to AOSP live scan", e)
             result.error(
                 "SCANNER_UNAVAILABLE",
                 e.message ?: "Android native QR scanner unavailable",
