@@ -1548,6 +1548,20 @@ ipconfig /flushdns | Out-Null
     }
   }
 
+  Future<void> _manualScanLanPeers() async {
+    final eng = widget.engine;
+    if (eng == null || !_lanSyncEnabled) return;
+    try {
+      final peers = await eng.clearRevokedLanPeers();
+      if (!mounted) return;
+      setState(() {
+        _lanPeers = peers;
+      });
+    } catch (_) {
+      await _refreshLanPeers();
+    }
+  }
+
   Future<void> _refreshLanPeers() async {
     final eng = widget.engine;
     if (eng == null || !_lanSyncEnabled) return;
@@ -4360,38 +4374,49 @@ ipconfig /flushdns | Out-Null
                   ),
                 ),
               ),
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: <Widget>[
-                  Text(
-                    'Auto-detect',
-                    style: TextStyle(fontSize: 11, color: _textSub),
+              IgnorePointer(
+                ignoring: !_lanSyncEnabled,
+                child: Opacity(
+                  opacity: _lanSyncEnabled ? 1.0 : 0.45,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      Text(
+                        'Auto-detect',
+                        style: TextStyle(fontSize: 11, color: _textSub),
+                      ),
+                      const SizedBox(width: 6),
+                      _buildPillToggle(
+                        key: const Key('auto_detect_peers_switch'),
+                        value: _autoDetectLanPeers,
+                        onChanged: (val) {
+                          setState(() => _autoDetectLanPeers = val);
+                          if (val) {
+                            unawaited(_refreshLanPeers());
+                            _startLanPeerEventLoop();
+                          }
+                        },
+                      ),
+                      const SizedBox(width: 8),
+                      _buildActionButton(
+                        key: scanKey,
+                        label: 'Scan',
+                        primary: false,
+                        onTap: _manualScanLanPeers,
+                      ),
+                    ],
                   ),
-                  const SizedBox(width: 6),
-                  _buildPillToggle(
-                    key: const Key('auto_detect_peers_switch'),
-                    value: _autoDetectLanPeers,
-                    onChanged: (val) {
-                      setState(() => _autoDetectLanPeers = val);
-                      if (val) {
-                        unawaited(_refreshLanPeers());
-                        _startLanPeerEventLoop();
-                      }
-                    },
-                  ),
-                  const SizedBox(width: 8),
-                  _buildActionButton(
-                    key: scanKey,
-                    label: 'Scan',
-                    primary: false,
-                    onTap: _refreshLanPeers,
-                  ),
-                ],
+                ),
               ),
             ],
           ),
           const SizedBox(height: 8),
-          if (_lanPeers.isEmpty)
+          if (!_lanSyncEnabled)
+            Text(
+              'Enable Wi-Fi Sync above to discover devices on your network.',
+              style: TextStyle(fontSize: 11.5, color: _textSub),
+            )
+          else if (_lanPeers.isEmpty)
             Text(
               _autoDetectLanPeers
                   ? 'Listening for AdSinkDNS devices on Wi-Fi...'

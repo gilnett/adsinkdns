@@ -768,6 +768,11 @@ fn dispatch_ffi_action(action: &str, args: Value) -> Result<Value, BridgeError> 
             let peers = rt.block_on(engine.revoke_lan_peer(peer_dev_id))?;
             ok_json(peers)
         }
+        "clear_revoked_lan_peers" => {
+            let engine = get_engine(req_u64(&args, "engine_id")?)?;
+            let peers = rt.block_on(engine.clear_revoked_lan_peers())?;
+            ok_json(peers)
+        }
         "send_config_to_lan_peer" => {
             let engine = get_engine(req_u64(&args, "engine_id")?)?;
             let peer_ip = req_str(&args, "peer_ip")?;

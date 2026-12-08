@@ -108,4 +108,14 @@ void main() {
     expect(mainDart.contains('remove_lan_peer_btn_'), isTrue);
     expect(mainDart.contains('confirm_remove_peer_btn'), isTrue);
   });
+
+  test('Devices on Same Wi-Fi greys out when Wi-Fi Sync is off and Scan clears dismissed peers', () {
+    final mainDart = File('lib/main.dart').readAsStringSync();
+    expect(mainDart.contains('ignoring: !_lanSyncEnabled'), isTrue);
+    expect(
+      mainDart.contains('Enable Wi-Fi Sync above to discover devices on your network.'),
+      isTrue,
+    );
+    expect(mainDart.contains('clearRevokedLanPeers'), isTrue);
+  });
 }

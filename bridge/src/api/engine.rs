@@ -47,7 +47,7 @@ pub struct AdSinkDnsEngine {
 impl std::fmt::Debug for AdSinkDnsEngine {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AdSinkDnsEngine")
-            .field("dev_id", &self.inner.dev_id)
+            .field("dev_id", &self.inner.dev_id_str())
             .field("device_name", &self.inner.device_name_str())
             .field("dns_port", &self.inner.dns_port)
             .field("p2p_port", &self.inner.p2p_port)
@@ -444,6 +444,10 @@ impl AdSinkDnsEngine {
 
     pub async fn revoke_lan_peer(&self, peer_dev_id: String) -> Result<Vec<LanPeerDto>, BridgeError> {
         crate::internal_helpers::revoke_lan_peer_inner(&self.inner, peer_dev_id)
+    }
+
+    pub async fn clear_revoked_lan_peers(&self) -> Result<Vec<LanPeerDto>, BridgeError> {
+        crate::internal_helpers::clear_revoked_lan_peers_inner(&self.inner)
     }
 
     pub async fn send_config_to_lan_peer(

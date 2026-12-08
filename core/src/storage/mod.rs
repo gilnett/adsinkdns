@@ -403,6 +403,13 @@ impl LocalStore {
         }
     }
 
+    pub fn rotate_identity(&self) -> Result<IdentityKeyPair> {
+        let path = self.data_dir.join(IDENTITY_FILE);
+        let identity = IdentityKeyPair::generate();
+        atomic_write_bytes(&path, &identity.to_bytes(), true)?;
+        Ok(identity)
+    }
+
     // --- 2. Trusted Peers ---
 
     pub fn load_trusted_peers(&self) -> Result<Vec<TrustedPeer>> {

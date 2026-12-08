@@ -893,6 +893,18 @@ class AdSinkDnsEngine {
         .toList();
   }
 
+  Future<List<LanPeerDto>> clearRevokedLanPeers() async {
+    final res = RustLib.instance.callJson(
+      'clear_revoked_lan_peers',
+      <String, Object?>{'engine_id': _engineId},
+    );
+    if (res is! List) return const <LanPeerDto>[];
+    return res
+        .whereType<Map<String, dynamic>>()
+        .map(LanPeerDto.fromJson)
+        .toList();
+  }
+
   Future<LanSyncResultDto> sendConfigToLanPeer({
     required String peerIp,
     required int peerPort,
