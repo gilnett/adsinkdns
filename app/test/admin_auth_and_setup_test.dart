@@ -98,4 +98,14 @@ void main() {
       isFalse,
     );
   });
+
+  test('Run Setup Guide is replaced by Reset App with confirmation and Admin peer rows have remove button', () {
+    final mainDart = File('lib/main.dart').readAsStringSync();
+    expect(mainDart.contains('run_setup_guide_btn'), isFalse);
+    expect(mainDart.contains('Run Setup Guide'), isFalse);
+    expect(mainDart.contains('setting_reset_app_btn'), isTrue);
+    expect(mainDart.contains('confirm_reset_app_btn'), isTrue);
+    expect(mainDart.contains('remove_lan_peer_btn_'), isTrue);
+    expect(mainDart.contains('confirm_remove_peer_btn'), isTrue);
+  });
 }

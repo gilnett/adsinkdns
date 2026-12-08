@@ -191,6 +191,7 @@ pub struct EngineInner {
     pub last_synced_config_hash: Mutex<Option<String>>,
     pub lan_discovery: Mutex<Option<LanDiscoveryService>>,
     pub lan_peer_notify: Arc<Notify>,
+    pub revoked_lan_peer_ids: Mutex<Vec<String>>,
     pub lan_tcp_shutdown_tx: Mutex<Option<watch::Sender<bool>>>,
     pub lan_tcp_port: Mutex<Option<u16>>,
     pub safesearch_enabled: AtomicBool,
@@ -475,6 +476,11 @@ impl EngineInner {
                 .clone(),
             last_synced_config_hash: self
                 .last_synced_config_hash
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone(),
+            revoked_lan_peer_ids: self
+                .revoked_lan_peer_ids
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .clone(),
@@ -798,6 +804,7 @@ pub async fn init_engine_inner(
         last_synced_config_hash: Mutex::new(v02_cfg.last_synced_config_hash.clone()),
         lan_discovery: Mutex::new(None),
         lan_peer_notify: Arc::new(Notify::new()),
+        revoked_lan_peer_ids: Mutex::new(v02_cfg.revoked_lan_peer_ids.clone()),
         lan_tcp_shutdown_tx: Mutex::new(None),
         lan_tcp_port: Mutex::new(None),
         safesearch_enabled: AtomicBool::new(v02_cfg.safe_search_enabled),
@@ -3707,8 +3714,13 @@ pub fn list_lan_peers_inner(inner: &Arc<EngineInner>) -> Result<Vec<LanPeerDto>,
             None => Vec::new(),
         }
     };
+    let revoked = inner
+        .revoked_lan_peer_ids
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
     let now = now_unix_secs();
-    let mut out = filter_lan_peers(peers, &inner.dev_id, onboarding_completed, now);
+    let mut out = filter_lan_peers(peers, &revoked, &inner.dev_id, onboarding_completed, now);
     out.sort_by_key(|p| p.last_seen_secs_ago);
     Ok(out)
 }
@@ -3735,6 +3747,17 @@ pub fn send_config_to_lan_peer_inner(
         return Err(BridgeError::Network(
             "Local Wi-Fi Sync is disabled".to_string(),
         ));
+    }
+    {
+        let revoked = inner
+            .revoked_lan_peer_ids
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if revoked.iter().any(|id| id == &peer_id) {
+            return Err(BridgeError::Crypto(
+                "Device was removed by Admin".to_string(),
+            ));
+        }
     }
     let parsed_ip: IpAddr = peer_ip
         .trim()
@@ -4193,8 +4216,107 @@ pub fn set_device_name_inner(
     get_dashboard_state_inner(inner)
 }
 
+pub fn reset_app_state_inner(inner: &Arc<EngineInner>) -> Result<DashboardStateDto, BridgeError> {
+    inner.ensure_not_shutdown()?;
+    stop_lan_sync_services(inner);
+    inner.lan_sync_enabled.store(false, Ordering::Relaxed);
+    inner.auto_sync_enabled.store(false, Ordering::Relaxed);
+    inner.onboarding_completed.store(false, Ordering::Relaxed);
+    *inner
+        .device_role
+        .write()
+        .unwrap_or_else(|p| p.into_inner()) = "user".to_string();
+    *inner
+        .device_name
+        .write()
+        .unwrap_or_else(|p| p.into_inner()) = "AdSinkDNS".to_string();
+    *inner
+        .last_sync_at_unix
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = None;
+    *inner
+        .last_sync_peer_id
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = None;
+    *inner
+        .last_sync_peer_name
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = None;
+    *inner
+        .last_synced_config_hash
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = None;
+    inner
+        .revoked_lan_peer_ids
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clear();
+    {
+        let mut auth = inner
+            .admin_auth
+            .write()
+            .unwrap_or_else(|p| p.into_inner());
+        *auth = AdminAuthManager::new();
+    }
+    let _ = inner.store.save_trusted_peers(&[]);
+    let _ = inner.store.delete_admin_vault();
+    let _ = inner.store.delete_admin_session();
+    {
+        let mut dns = inner
+            .dns_filter
+            .write()
+            .unwrap_or_else(|p| p.into_inner());
+        let _ = dns.apply_config_sync(&[1, 2, 3, 4], &[], &[], true);
+    }
+    inner.persist_dns_rules()?;
+    inner.persist_settings()?;
+    inner.lan_peer_notify.notify_waiters();
+    inner.broadcast_state();
+    get_dashboard_state_inner(inner)
+}
+
+pub fn revoke_lan_peer_inner(
+    inner: &Arc<EngineInner>,
+    peer_dev_id: String,
+) -> Result<Vec<LanPeerDto>, BridgeError> {
+    inner.ensure_not_shutdown()?;
+    let trimmed = peer_dev_id.trim().to_string();
+    if trimmed.is_empty() {
+        return Err(BridgeError::MalformedPayload(
+            "peer_dev_id cannot be empty".to_string(),
+        ));
+    }
+    let _ = inner.store.remove_trusted_peer(&trimmed);
+    {
+        let mut revoked = inner
+            .revoked_lan_peer_ids
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if !revoked.iter().any(|id| id == &trimmed) {
+            revoked.push(trimmed.clone());
+        }
+    }
+    {
+        let mut last_id = inner
+            .last_sync_peer_id
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if last_id.as_deref() == Some(trimmed.as_str()) {
+            *last_id = None;
+            *inner
+                .last_sync_peer_name
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) = None;
+        }
+    }
+    inner.persist_dns_rules()?;
+    inner.lan_peer_notify.notify_waiters();
+    list_lan_peers_inner(inner)
+}
+
 pub(crate) fn filter_lan_peers(
     peers: Vec<adsinkdns_core::net::DiscoveredPeer>,
+    revoked_ids: &[String],
     own_dev_id: &str,
     onboarding_completed: bool,
     now: u64,
@@ -4204,7 +4326,7 @@ pub(crate) fn filter_lan_peers(
     }
     peers
         .into_iter()
-        .filter(|p| p.dev_id != own_dev_id)
+        .filter(|p| p.dev_id != own_dev_id && !revoked_ids.iter().any(|r| r == &p.dev_id))
         .map(|p| LanPeerDto {
             dev_id: p.dev_id,
             dev_name: p.dev_name,
@@ -4240,11 +4362,11 @@ mod lan_gating_tests {
         ];
 
         // Before onboarding is finished, ZERO peers may be surfaced
-        let pre_onboarding = filter_lan_peers(peers.clone(), "own-pc", false, 1005);
+        let pre_onboarding = filter_lan_peers(peers.clone(), &[], "own-pc", false, 1005);
         assert!(pre_onboarding.is_empty());
 
         // After onboarding, Wi-Fi peers appear immediately (excluding own_dev_id) even with empty trusted_peers
-        let post_onboarding = filter_lan_peers(peers, "own-pc", true, 1005);
+        let post_onboarding = filter_lan_peers(peers, &[], "own-pc", true, 1005);
         assert_eq!(post_onboarding.len(), 1);
         assert_eq!(post_onboarding[0].dev_id, "wifi-phone");
     }
@@ -4329,5 +4451,159 @@ mod lan_gating_tests {
 
         stop_lan_sync_services(&admin);
         stop_lan_sync_services(&user);
+    }
+
+    #[test]
+    fn test_reset_app_on_user_breaks_admin_sync() {
+        let admin_dir = tempfile::tempdir().expect("admin tempdir");
+        let user_dir = tempfile::tempdir().expect("user tempdir");
+
+        let admin = global_runtime()
+            .block_on(init_engine_inner(
+                admin_dir.path().to_string_lossy().to_string(),
+                "Admin-PC".to_string(),
+                0,
+            ))
+            .expect("init admin");
+        let user = global_runtime()
+            .block_on(init_engine_inner(
+                user_dir.path().to_string_lossy().to_string(),
+                "User-Phone".to_string(),
+                0,
+            ))
+            .expect("init user");
+
+        *admin.device_role.write().unwrap() = "admin".to_string();
+        admin.onboarding_completed.store(true, Ordering::Relaxed);
+        admin.lan_sync_enabled.store(true, Ordering::Relaxed);
+        *user.device_role.write().unwrap() = "user".to_string();
+        user.onboarding_completed.store(true, Ordering::Relaxed);
+        user.lan_sync_enabled.store(true, Ordering::Relaxed);
+
+        let user_port = start_lan_sync_services(&user, 0).expect("start user lan tcp");
+        let bound_user_port = user.lan_tcp_port.lock().unwrap().unwrap_or(user_port);
+
+        // Pair User with Admin via QR sync code and verify initial push succeeds
+        let exported = config_sync_export_inner(&admin, true).expect("export admin PS1");
+        config_sync_apply_inner(&user, exported.sync_code, "Replace".to_string())
+            .expect("apply admin PS1");
+        let ok_res = send_config_to_lan_peer_inner(
+            &admin,
+            "127.0.0.1".to_string(),
+            bound_user_port,
+            "User-Phone".to_string(),
+            user.dev_id.clone(),
+        )
+        .expect("initial push must succeed");
+        assert!(ok_res.success);
+
+        // Reset User app -> clears sync auth, onboarding_completed=false, stops LAN sync
+        let reset_dash = reset_app_state_inner(&user).expect("reset user app");
+        assert!(!reset_dash.onboarding_completed);
+        assert!(reset_dash.last_sync_peer_name.is_none());
+        assert!(!reset_dash.lan_sync_enabled);
+        assert!(user.store.load_trusted_peers().unwrap().is_empty());
+
+        // Even if User restarts LAN listener without rescanning Admin QR, Admin push MUST FAIL
+        user.lan_sync_enabled.store(true, Ordering::Relaxed);
+        let new_port = start_lan_sync_services(&user, 0).expect("restart user listener");
+        let bound_new_port = user.lan_tcp_port.lock().unwrap().unwrap_or(new_port);
+        let after_reset = send_config_to_lan_peer_inner(
+            &admin,
+            "127.0.0.1".to_string(),
+            bound_new_port,
+            "User-Phone".to_string(),
+            user.dev_id.clone(),
+        );
+        assert!(
+            after_reset.is_err(),
+            "Admin push must fail after User resets app"
+        );
+
+        stop_lan_sync_services(&admin);
+        stop_lan_sync_services(&user);
+    }
+
+    #[test]
+    fn test_reset_app_on_admin_clears_vault_and_breaks_sync() {
+        let admin_dir = tempfile::tempdir().expect("admin tempdir");
+        let admin = global_runtime()
+            .block_on(init_engine_inner(
+                admin_dir.path().to_string_lossy().to_string(),
+                "Admin-PC".to_string(),
+                0,
+            ))
+            .expect("init admin");
+        *admin.device_role.write().unwrap() = "admin".to_string();
+        admin.onboarding_completed.store(true, Ordering::Relaxed);
+        admin.lan_sync_enabled.store(true, Ordering::Relaxed);
+
+        let _ = setup_admin_account_inner(
+            &admin,
+            "Admin-PC".to_string(),
+            "admin@example.com".to_string(),
+            "StrongPass!2026".to_string(),
+            true,
+        )
+        .expect("setup admin vault");
+        assert!(admin.store.load_admin_vault().unwrap().is_some());
+
+        let reset_dash = reset_app_state_inner(&admin).expect("reset admin app");
+        assert!(!reset_dash.onboarding_completed);
+        assert!(!reset_dash.lan_sync_enabled);
+        assert_eq!(reset_dash.device_role, "user");
+        assert!(admin.store.load_admin_vault().unwrap().is_none());
+        assert!(admin.store.load_admin_session().unwrap().is_none());
+        assert!(list_lan_peers_inner(&admin).unwrap().is_empty());
+
+        let push_res = send_config_to_lan_peer_inner(
+            &admin,
+            "127.0.0.1".to_string(),
+            15354,
+            "User-Phone".to_string(),
+            "dev_user123".to_string(),
+        );
+        assert!(push_res.is_err(), "Sync must fail after Admin reset");
+    }
+
+    #[test]
+    fn test_admin_revoke_lan_peer_hides_and_blocks_sync() {
+        let admin_dir = tempfile::tempdir().expect("admin tempdir");
+        let admin = global_runtime()
+            .block_on(init_engine_inner(
+                admin_dir.path().to_string_lossy().to_string(),
+                "Admin-PC".to_string(),
+                0,
+            ))
+            .expect("init admin");
+        *admin.device_role.write().unwrap() = "admin".to_string();
+        admin.onboarding_completed.store(true, Ordering::Relaxed);
+        admin.lan_sync_enabled.store(true, Ordering::Relaxed);
+
+        let peers = vec![
+            sample_peer("phone-keep", "Phone-Keep"),
+            sample_peer("phone-remove", "Phone-Remove"),
+        ];
+        revoke_lan_peer_inner(&admin, "phone-remove".to_string()).expect("revoke peer");
+
+        let revoked = admin
+            .revoked_lan_peer_ids
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        let visible = filter_lan_peers(peers, &revoked, &admin.dev_id, true, 1005);
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].dev_id, "phone-keep");
+
+        // Attempting to push to a revoked peer must be rejected immediately
+        let blocked = send_config_to_lan_peer_inner(
+            &admin,
+            "127.0.0.1".to_string(),
+            15354,
+            "Phone-Remove".to_string(),
+            "phone-remove".to_string(),
+        );
+        assert!(blocked.is_err(), "Push to revoked peer must be rejected");
+        stop_lan_sync_services(&admin);
     }
 }

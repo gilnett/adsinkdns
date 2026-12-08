@@ -1594,6 +1594,110 @@ ipconfig /flushdns | Out-Null
     }
   }
 
+  Future<void> _confirmResetApp() async {
+    final dialogContext = _navigatorKey.currentContext ?? context;
+    final confirmed = await showDialog<bool>(
+      context: dialogContext,
+      builder: (BuildContext ctx) => AlertDialog(
+        title: const Text('Reset App'),
+        content: const Text(
+          'This will clear local settings, admin credentials, and paired sync devices, then return to First Setup. Sync with previously linked devices will stop working until re-paired.',
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            key: const Key('confirm_reset_app_btn'),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Confirm'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    final eng = widget.engine;
+    if (eng != null) {
+      try {
+        final dash = await eng.resetAppState();
+        if (!mounted) return;
+        setState(() {
+          _applyDashboardDto(dash);
+          _lanPeers = <LanPeerDto>[];
+          _peerLastSyncAtUnix.clear();
+          _syncActivityLog.clear();
+          _deviceNameController.clear();
+          _pasteSyncCodeController.clear();
+          _onboardingStep = 0;
+          _onboardingCompleted = false;
+        });
+        _showStatusBanner('App reset complete.');
+        return;
+      } catch (e) {
+        if (mounted) {
+          _showStatusBanner(e.toString(), isError: true);
+        }
+        return;
+      }
+    }
+    setState(() {
+      _lanPeers = <LanPeerDto>[];
+      _lastSyncPeerName = null;
+      _lastSyncAtUnix = null;
+      _deviceNameController.clear();
+      _onboardingStep = 0;
+      _onboardingCompleted = false;
+    });
+  }
+
+  Future<void> _confirmRemoveLanPeer(LanPeerDto peer) async {
+    final dialogContext = _navigatorKey.currentContext ?? context;
+    final confirmed = await showDialog<bool>(
+      context: dialogContext,
+      builder: (BuildContext ctx) => AlertDialog(
+        title: const Text('Remove Device'),
+        content: Text(
+          'Remove "${peer.devName}" (${peer.ip}) from synced devices? You will need to re-pair to sync with it again.',
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            key: const Key('confirm_remove_peer_btn'),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Confirm'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    final eng = widget.engine;
+    if (eng != null) {
+      try {
+        final peers = await eng.revokeLanPeer(peerDevId: peer.devId);
+        if (!mounted) return;
+        setState(() {
+          _lanPeers = peers;
+          _peerLastSyncAtUnix.remove(peer.devId);
+          _peerLastSyncAtUnix.remove(peer.devName);
+        });
+        _showStatusBanner('Removed ${peer.devName}.');
+        return;
+      } catch (e) {
+        if (mounted) {
+          _showStatusBanner(e.toString(), isError: true);
+        }
+        return;
+      }
+    }
+    setState(() {
+      _lanPeers = _lanPeers.where((p) => p.devId != peer.devId).toList();
+    });
+  }
+
   Future<void> _sendToActiveLanPeer([LanPeerDto? specificPeer]) async {
     if (!_lanSyncEnabled) {
       _showStatusBanner('Enable Local Wi-Fi Sync first.');
@@ -4352,6 +4456,27 @@ ipconfig /flushdns | Out-Null
                           ? () {}
                           : () => _sendToActiveLanPeer(peer),
                     ),
+                    const SizedBox(width: 6),
+                    InkWell(
+                      key: Key('remove_lan_peer_btn_${peer.devId}'),
+                      borderRadius: BorderRadius.circular(8),
+                      onTap: () => _confirmRemoveLanPeer(peer),
+                      child: Container(
+                        padding: const EdgeInsets.all(7),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFF87171).withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(
+                            color: const Color(0xFFF87171).withValues(alpha: 0.35),
+                          ),
+                        ),
+                        child: const Icon(
+                          Icons.close_rounded,
+                          size: 16,
+                          color: Color(0xFFF87171),
+                        ),
+                      ),
+                    ),
                   ],
                 ),
               ),
@@ -4781,13 +4906,10 @@ ipconfig /flushdns | Out-Null
           child: SizedBox(
             width: double.infinity,
             child: _buildActionButton(
-              key: const Key('run_setup_guide_btn'),
-              label: 'Run Setup Guide',
+              key: const Key('setting_reset_app_btn'),
+              label: 'Reset App',
               primary: false,
-              onTap: () => setState(() {
-                _onboardingStep = 0;
-                _onboardingCompleted = false;
-              }),
+              onTap: _confirmResetApp,
             ),
           ),
         ),
@@ -6357,13 +6479,10 @@ ipconfig /flushdns | Out-Null
                         child: SizedBox(
                           width: double.infinity,
                           child: _buildActionButton(
-                            key: const Key('run_setup_guide_btn'),
-                            label: 'Run Setup Guide',
+                            key: const Key('setting_reset_app_btn'),
+                            label: 'Reset App',
                             primary: false,
-                            onTap: () => setState(() {
-                              _onboardingStep = 0;
-                              _onboardingCompleted = false;
-                            }),
+                            onTap: _confirmResetApp,
                           ),
                         ),
                       ),

@@ -281,6 +281,8 @@ pub struct PersistedV02Config {
     pub last_sync_peer_name: Option<String>,
     #[serde(default)]
     pub last_synced_config_hash: Option<String>,
+    #[serde(default)]
+    pub revoked_lan_peer_ids: Vec<String>,
 }
 
 impl Default for PersistedV02Config {
@@ -306,6 +308,7 @@ impl Default for PersistedV02Config {
             last_sync_peer_id: None,
             last_sync_peer_name: None,
             last_synced_config_hash: None,
+            revoked_lan_peer_ids: Vec::new(),
         }
     }
 }
@@ -589,6 +592,15 @@ impl LocalStore {
 
     pub fn delete_admin_session(&self) -> Result<()> {
         let path = self.data_dir.join(ADMIN_SESSION_FILE);
+        match fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(Error::Io(err)),
+        }
+    }
+
+    pub fn delete_admin_vault(&self) -> Result<()> {
+        let path = self.data_dir.join(ADMIN_VAULT_FILE);
         match fs::remove_file(&path) {
             Ok(()) => Ok(()),
             Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
@@ -1097,6 +1109,7 @@ mod tests {
             last_sync_peer_id: Some("peer-123".into()),
             last_sync_peer_name: Some("Pixel-8".into()),
             last_synced_config_hash: Some("abc123".into()),
+            revoked_lan_peer_ids: vec!["revoked-peer-1".into()],
         };
         store.save_v02_config(&custom).expect("save v02 config");
         let reloaded = store.load_v02_config().expect("reload v02 config");

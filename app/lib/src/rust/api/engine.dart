@@ -870,6 +870,29 @@ class AdSinkDnsEngine {
         .toList();
   }
 
+  Future<DashboardStateDto> resetAppState() async {
+    final res = RustLib.instance.callJson(
+      'reset_app_state',
+      <String, Object?>{'engine_id': _engineId},
+    ) as Map<String, dynamic>;
+    return DashboardStateDto.fromJson(res);
+  }
+
+  Future<List<LanPeerDto>> revokeLanPeer({required String peerDevId}) async {
+    final res = RustLib.instance.callJson(
+      'revoke_lan_peer',
+      <String, Object?>{
+        'engine_id': _engineId,
+        'peer_dev_id': peerDevId,
+      },
+    );
+    if (res is! List) return const <LanPeerDto>[];
+    return res
+        .whereType<Map<String, dynamic>>()
+        .map(LanPeerDto.fromJson)
+        .toList();
+  }
+
   Future<LanSyncResultDto> sendConfigToLanPeer({
     required String peerIp,
     required int peerPort,

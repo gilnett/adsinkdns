@@ -757,6 +757,17 @@ fn dispatch_ffi_action(action: &str, args: Value) -> Result<Value, BridgeError> 
                 "peers": peers,
             }))
         }
+        "reset_app_state" => {
+            let engine = get_engine(req_u64(&args, "engine_id")?)?;
+            let dash = rt.block_on(engine.reset_app_state())?;
+            ok_json(dash)
+        }
+        "revoke_lan_peer" => {
+            let engine = get_engine(req_u64(&args, "engine_id")?)?;
+            let peer_dev_id = req_str(&args, "peer_dev_id")?;
+            let peers = rt.block_on(engine.revoke_lan_peer(peer_dev_id))?;
+            ok_json(peers)
+        }
         "send_config_to_lan_peer" => {
             let engine = get_engine(req_u64(&args, "engine_id")?)?;
             let peer_ip = req_str(&args, "peer_ip")?;
