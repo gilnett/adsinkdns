@@ -3471,6 +3471,25 @@ pub fn start_lan_sync_services(inner: &Arc<EngineInner>, tcp_port: u16) -> Resul
                 .unwrap_or_else(|p| p.into_inner())
                 .is_some()
             {
+                let needs_discovery = inner.onboarding_completed.load(Ordering::Relaxed)
+                    && inner
+                        .lan_discovery
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .is_none();
+                if needs_discovery {
+                    let eng = Arc::clone(inner);
+                    let dev_id = inner.dev_id.clone();
+                    let device_name = inner.device_name_str();
+                    let identity = inner.identity.clone();
+                    global_runtime().spawn(async move {
+                        let disc_cfg = DiscoveryConfig::lan(dev_id, device_name, p, &identity);
+                        if let Ok(disc) = LanDiscoveryService::bind(disc_cfg).await {
+                            *eng.lan_discovery.lock().unwrap_or_else(|p| p.into_inner()) =
+                                Some(disc);
+                        }
+                    });
+                }
                 return Ok(p);
             }
         }
@@ -3665,15 +3684,8 @@ pub fn list_lan_peers_inner(inner: &Arc<EngineInner>) -> Result<Vec<LanPeerDto>,
             None => Vec::new(),
         }
     };
-    let trusted_peers = inner.store.load_trusted_peers().unwrap_or_default();
     let now = now_unix_secs();
-    let mut out = filter_trusted_lan_peers(
-        peers,
-        &trusted_peers,
-        &inner.dev_id,
-        onboarding_completed,
-        now,
-    );
+    let mut out = filter_lan_peers(peers, &inner.dev_id, onboarding_completed, now);
     out.sort_by_key(|p| p.last_seen_secs_ago);
     Ok(out)
 }
@@ -4158,9 +4170,8 @@ pub fn set_device_name_inner(
     get_dashboard_state_inner(inner)
 }
 
-pub(crate) fn filter_trusted_lan_peers(
+pub(crate) fn filter_lan_peers(
     peers: Vec<adsinkdns_core::net::DiscoveredPeer>,
-    trusted_peers: &[TrustedPeer],
     own_dev_id: &str,
     onboarding_completed: bool,
     now: u64,
@@ -4170,7 +4181,7 @@ pub(crate) fn filter_trusted_lan_peers(
     }
     peers
         .into_iter()
-        .filter(|p| p.dev_id != own_dev_id && trusted_peers.iter().any(|tp| tp.dev_id == p.dev_id))
+        .filter(|p| p.dev_id != own_dev_id)
         .map(|p| LanPeerDto {
             dev_id: p.dev_id,
             dev_name: p.dev_name,
@@ -4199,28 +4210,101 @@ mod lan_gating_tests {
     }
 
     #[test]
-    fn test_lan_discovery_requires_onboarding_and_trusted_peer_pairing() {
+    fn test_lan_discovery_gated_by_onboarding_only() {
         let peers = vec![
-            sample_peer("unpaired-phone", "Phone"),
-            sample_peer("paired-phone", "Paired-Phone"),
+            sample_peer("own-pc", "Own-PC"),
+            sample_peer("wifi-phone", "Phone"),
         ];
-        let trusted = vec![TrustedPeer {
-            dev_id: "paired-phone".to_string(),
-            dev_name: "Paired-Phone".to_string(),
-            last_ip: "192.168.1.42".to_string(),
-            last_port: 15354,
-            pk_hex: "aa".repeat(32),
-            paired_at_unix: 900,
-        }];
 
         // Before onboarding is finished, ZERO peers may be surfaced
-        let pre_onboarding =
-            filter_trusted_lan_peers(peers.clone(), &trusted, "own-pc", false, 1005);
+        let pre_onboarding = filter_lan_peers(peers.clone(), "own-pc", false, 1005);
         assert!(pre_onboarding.is_empty());
 
-        // After onboarding, ONLY peers paired via QR/URL in trusted_peers may appear
-        let post_onboarding = filter_trusted_lan_peers(peers, &trusted, "own-pc", true, 1005);
+        // After onboarding, Wi-Fi peers appear immediately (excluding own_dev_id) even with empty trusted_peers
+        let post_onboarding = filter_lan_peers(peers, "own-pc", true, 1005);
         assert_eq!(post_onboarding.len(), 1);
-        assert_eq!(post_onboarding[0].dev_id, "paired-phone");
+        assert_eq!(post_onboarding[0].dev_id, "wifi-phone");
+    }
+
+    #[test]
+    fn test_end_to_end_qr_scan_then_admin_tcp_push() {
+        let admin_dir = tempfile::tempdir().expect("admin tempdir");
+        let user_dir = tempfile::tempdir().expect("user tempdir");
+
+        let admin = global_runtime()
+            .block_on(init_engine_inner(
+                admin_dir.path().to_string_lossy().to_string(),
+                "Admin-PC".to_string(),
+                0,
+            ))
+            .expect("init admin");
+        let user = global_runtime()
+            .block_on(init_engine_inner(
+                user_dir.path().to_string_lossy().to_string(),
+                "User-Phone".to_string(),
+                0,
+            ))
+            .expect("init user");
+
+        *admin.device_role.write().unwrap() = "admin".to_string();
+        admin.onboarding_completed.store(true, Ordering::Relaxed);
+        admin.lan_sync_enabled.store(true, Ordering::Relaxed);
+
+        *user.device_role.write().unwrap() = "user".to_string();
+        user.onboarding_completed.store(true, Ordering::Relaxed);
+        user.lan_sync_enabled.store(true, Ordering::Relaxed);
+
+        let user_port = start_lan_sync_services(&user, 0).expect("start user lan tcp");
+        let bound_user_port = user.lan_tcp_port.lock().unwrap().unwrap_or(user_port);
+        assert!(bound_user_port > 0);
+
+        // Before QR scan, Admin push to User must be rejected as unauthorized
+        let unauthorized = send_config_to_lan_peer_inner(
+            &admin,
+            "127.0.0.1".to_string(),
+            bound_user_port,
+            "User-Phone".to_string(),
+            user.dev_id.clone(),
+        );
+        assert!(
+            unauthorized.is_err(),
+            "User must reject LAN push before scanning Admin QR code"
+        );
+
+        // User scans & applies Admin PS1 sync code
+        let exported = config_sync_export_inner(&admin, true).expect("export admin PS1");
+        let user_dash = config_sync_apply_inner(&user, exported.sync_code, "Replace".to_string())
+            .expect("apply admin PS1");
+        assert_eq!(user_dash.last_sync_peer_name.as_deref(), Some("Admin-PC"));
+
+        // Admin adds a rule and pushes live over TCP to User -> must succeed with OK:<hash>
+        admin
+            .dns_filter
+            .write()
+            .unwrap()
+            .add_custom_domain("verified-admin-push.example")
+            .expect("add custom domain");
+
+        let push_res = send_config_to_lan_peer_inner(
+            &admin,
+            "127.0.0.1".to_string(),
+            bound_user_port,
+            "User-Phone".to_string(),
+            user.dev_id.clone(),
+        )
+        .expect("admin TCP push after QR scan must succeed");
+        assert!(push_res.success);
+
+        let user_dns = user.dns_filter.read().unwrap();
+        assert!(
+            user_dns
+                .custom_domains()
+                .iter()
+                .any(|d| d.domain == "verified-admin-push.example"),
+            "User must receive rule pushed by Admin over TCP"
+        );
+
+        stop_lan_sync_services(&admin);
+        stop_lan_sync_services(&user);
     }
 }
