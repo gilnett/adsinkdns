@@ -228,6 +228,10 @@ pub struct PersistedCustomFilterUrl {
     pub rules_count: usize,
 }
 
+fn default_admin_role() -> String {
+    "admin".to_string()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PersistedV02Config {
     #[serde(default)]
@@ -246,8 +250,16 @@ pub struct PersistedV02Config {
     pub auto_sync_enabled: bool,
     #[serde(default)]
     pub open_in_background: bool,
+    #[serde(default)]
+    pub launch_at_startup: bool,
+    #[serde(default)]
+    pub desired_shield_active: Option<bool>,
     #[serde(default = "default_true")]
     pub android_notifications_enabled: bool,
+    #[serde(default = "default_admin_role")]
+    pub device_role: String,
+    #[serde(default)]
+    pub onboarding_completed: bool,
     #[serde(default)]
     pub last_sync_at_unix: Option<u64>,
     #[serde(default)]
@@ -269,7 +281,11 @@ impl Default for PersistedV02Config {
             allowlist: Vec::new(),
             auto_sync_enabled: false,
             open_in_background: false,
+            launch_at_startup: false,
+            desired_shield_active: None,
             android_notifications_enabled: true,
+            device_role: default_admin_role(),
+            onboarding_completed: false,
             last_sync_at_unix: None,
             last_sync_peer_id: None,
             last_sync_peer_name: None,
@@ -1010,7 +1026,11 @@ mod tests {
             allowlist: vec!["safe.example.com".into()],
             auto_sync_enabled: true,
             open_in_background: true,
+            launch_at_startup: true,
+            desired_shield_active: Some(true),
             android_notifications_enabled: false,
+            device_role: "user".into(),
+            onboarding_completed: true,
             last_sync_at_unix: Some(1_765_000_000),
             last_sync_peer_id: Some("peer-123".into()),
             last_sync_peer_name: Some("Pixel-8".into()),

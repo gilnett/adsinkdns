@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -9,24 +10,80 @@ import 'src/rust/api/dto.dart';
 import 'src/rust/api/engine.dart';
 import 'src/rust/frb_generated.dart';
 
-Future<void> main() async {
+Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
+  final startedAtBoot = args.contains('--startup');
   AdSinkDnsEngine? engine;
+  String? resolvedBaseDir;
   try {
     await RustLib.init();
-    final dataDir =
-        '${Directory.systemTemp.path}${Platform.pathSeparator}adsinkdns_runtime';
-    Directory(dataDir).createSync(recursive: true);
+    var baseDir = Directory.systemTemp.path;
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      try {
+        final filesPath = await const MethodChannel('com.adsinkdns.app/vpn')
+            .invokeMethod<String>('getDataDir');
+        if (filesPath != null && filesPath.trim().isNotEmpty) {
+          baseDir = filesPath.trim();
+        }
+      } catch (_) {}
+    } else if (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows) {
+      final localAppData = Platform.environment['LOCALAPPDATA'];
+      if (localAppData != null && localAppData.trim().isNotEmpty) {
+        baseDir = '${localAppData.trim()}${Platform.pathSeparator}AdSinkDNS';
+      }
+    } else if (!kIsWeb && defaultTargetPlatform == TargetPlatform.macOS) {
+      try {
+        final supportPath =
+            await const MethodChannel('com.adsinkdns.app/startup')
+                .invokeMethod<String>('getDataDir');
+        if (supportPath != null && supportPath.trim().isNotEmpty) {
+          baseDir = supportPath.trim();
+        }
+      } catch (_) {}
+    }
+    resolvedBaseDir = baseDir;
+    final dataDir = '$baseDir${Platform.pathSeparator}adsinkdns_runtime';
+    final targetDir = Directory(dataDir);
+    targetDir.createSync(recursive: true);
+    final legacyDir = Directory(
+      '${Directory.systemTemp.path}${Platform.pathSeparator}adsinkdns_runtime',
+    );
+    if (legacyDir.path != targetDir.path &&
+        legacyDir.existsSync() &&
+        !File('$dataDir${Platform.pathSeparator}v02_config.json').existsSync()) {
+      try {
+        for (final entity in legacyDir.listSync(recursive: false)) {
+          if (entity is File) {
+            final fileName =
+                entity.uri.pathSegments.isNotEmpty ? entity.uri.pathSegments.last : '';
+            if (fileName.isNotEmpty) {
+              final dest = File('$dataDir${Platform.pathSeparator}$fileName');
+              if (!dest.existsSync()) {
+                entity.copySync(dest.path);
+              }
+            }
+          }
+        }
+      } catch (_) {}
+    }
+    // On Android, the isolated :vpn process hosts the Rust DNS server on 127.0.0.1:15353
+    // via JNI (VpnRustBridge), so the Flutter UI engine uses dnsPort: 0 (config/sync only).
+    final isAndroid = !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
     engine = await AdSinkDnsEngine.init(
       dataDir: dataDir,
       deviceName: 'AdSinkDNS-Local',
-      dnsPort: 15353,
+      dnsPort: isAndroid ? 0 : 15353,
     );
-    await engine.startProtection();
   } catch (_) {
     engine = null;
   }
-  runApp(AdSinkDnsApp(engine: engine));
+  runApp(
+    AdSinkDnsApp(
+      engine: engine,
+      filesDir: resolvedBaseDir,
+      startedAtBoot: startedAtBoot,
+    ),
+  );
 }
 
 enum AdSinkDnsTab {
@@ -52,25 +109,34 @@ class AdSinkDnsApp extends StatefulWidget {
   const AdSinkDnsApp({
     super.key,
     this.engine,
+    this.filesDir,
+    this.startedAtBoot = false,
   });
 
   final AdSinkDnsEngine? engine;
+  final String? filesDir;
+  final bool startedAtBoot;
 
   @override
   State<AdSinkDnsApp> createState() => _AdSinkDnsAppState();
 }
 
-class _AdSinkDnsAppState extends State<AdSinkDnsApp> {
+class _AdSinkDnsAppState extends State<AdSinkDnsApp>
+    with WidgetsBindingObserver {
   static const MethodChannel _vpnChannel =
       MethodChannel('com.adsinkdns.app/vpn');
+  static const EventChannel _vpnMetricsChannel =
+      EventChannel('com.adsinkdns.app/vpn_metrics');
   static const MethodChannel _qrCameraChannel =
       MethodChannel('com.adsinkdns.app/qr_camera');
   static const MethodChannel _trayChannel =
       MethodChannel('com.adsinkdns.app/tray');
+  static const MethodChannel _startupChannel =
+      MethodChannel('com.adsinkdns.app/startup');
 
+  final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
   AdSinkDnsTab _currentTab = AdSinkDnsTab.home;
   LogFilterMode _logFilter = LogFilterMode.all;
-  SyncApplyMode _syncApplyMode = SyncApplyMode.merge;
   bool _sidebarCollapsed = false;
 
   ThemeModePreference _theme = ThemeModePreference.dark;
@@ -78,13 +144,24 @@ class _AdSinkDnsAppState extends State<AdSinkDnsApp> {
   bool _lanSyncEnabled = false;
   bool _autoSyncEnabled = false;
   bool _openInBackground = false;
+  bool _launchAtStartup = false;
+  bool _alwaysOnVpnEnabled = false;
+  bool _batteryUnrestricted = false;
   bool _androidNotificationsEnabled = true;
+  String _deviceRole = 'admin';
+  bool _onboardingCompleted = true;
+  int _onboardingStep = 0;
+  bool _showManualSyncCode = false;
+  final List<String> _syncActivityLog = <String>[];
   int? _lastSyncAtUnix;
-  String? _lastSyncPeerId;
   String? _lastSyncPeerName;
   bool _needsSync = false;
   List<LanPeerDto> _lanPeers = const <LanPeerDto>[];
+  final Map<String, int> _peerLastSyncAtUnix = <String, int>{};
   bool _isSendingLanSync = false;
+  bool _isAutoSyncing = false;
+  bool _autoDetectLanPeers = true;
+  String? _lastVpnSyncedConfigHash;
   bool _killSwitchArmed = true;
   bool _screenOffCutoff = true;
   bool _safeSearchEnabled = true;
@@ -92,6 +169,7 @@ class _AdSinkDnsAppState extends State<AdSinkDnsApp> {
   bool _pcQrCodeAuthorized = false;
 
   String _appVersion = '0.2.2';
+  String _deviceName = 'AdSinkDNS';
   String _dnsListenAddr = '127.0.0.1:15353';
   int _totalQueries = 485;
   int _blockedQueries = 142;
@@ -112,8 +190,8 @@ class _AdSinkDnsAppState extends State<AdSinkDnsApp> {
   ConfigSyncInspectDto? _inspectedSyncPayload;
   String? _statusBannerMessage;
   bool _statusBannerIsError = false;
-  Timer? _liveDashboardTimer;
-  bool _isPollingDashboard = false;
+  StreamSubscription<dynamic>? _vpnMetricsSub;
+  bool _isRefreshingDashboard = false;
 
   final TextEditingController _customFilterInputController =
       TextEditingController(text: 'https://adaway.org/hosts.txt');
@@ -122,6 +200,9 @@ class _AdSinkDnsAppState extends State<AdSinkDnsApp> {
   final TextEditingController _dnsLookupController =
       TextEditingController(text: 'doubleclick.net');
   final TextEditingController _syncCodeController = TextEditingController();
+  final TextEditingController _pasteSyncCodeController =
+      TextEditingController();
+  final TextEditingController _deviceNameController = TextEditingController();
 
   int _sampleBlockedIdx = 0;
   static const List<String> _sampleBlockedDomains = <String>[
@@ -151,9 +232,37 @@ class _AdSinkDnsAppState extends State<AdSinkDnsApp> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _initDefaultCatalogAndLogs();
     _syncCodeController.text = _syncCodePs1;
     _bindEngine(widget.engine);
+    unawaited(_refreshAndroidKeepAliveStatus());
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _attachVpnMetricsStream();
+      unawaited(_refreshAndroidKeepAliveStatus());
+      unawaited(_syncAndroidVpnActiveState());
+      unawaited(_refreshDashboardOnce());
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      _detachVpnMetricsStream();
+    }
+  }
+
+  Future<void> _syncAndroidVpnActiveState() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    try {
+      final active =
+          await _vpnChannel.invokeMethod<bool>('isVpnActive') ?? false;
+      if (mounted && active != _shieldActive) {
+        setState(() => _shieldActive = active);
+      }
+    } catch (_) {}
   }
 
   void _initDefaultCatalogAndLogs() {
@@ -258,13 +367,13 @@ class _AdSinkDnsAppState extends State<AdSinkDnsApp> {
   void didUpdateWidget(covariant AdSinkDnsApp oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.engine != widget.engine) {
-      _liveDashboardTimer?.cancel();
+      _detachVpnMetricsStream();
       _bindEngine(widget.engine);
     }
   }
 
   Future<void> _bindEngine(AdSinkDnsEngine? eng) async {
-    _liveDashboardTimer?.cancel();
+    _detachVpnMetricsStream();
     if (eng == null) return;
 
     // When attached to a real native engine, start counters at 0 (0.0% block rate)
@@ -274,30 +383,133 @@ class _AdSinkDnsAppState extends State<AdSinkDnsApp> {
       _recentLogs = <RecentDnsQueryDto>[];
     });
 
-    try {
-      await eng.startProtection();
-    } catch (_) {}
+    await _reconcilePersistedRuntimeState(eng);
+    await _refreshDashboardOnce();
+    _attachVpnMetricsStream();
+  }
 
-    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+  /// Restores the exact persisted enabled/disabled state across normal close,
+  /// OS boot/reboot, and abrupt crash/kill recovery.
+  Future<void> _reconcilePersistedRuntimeState(AdSinkDnsEngine eng) async {
+    DashboardStateDto? dash;
+    try {
+      dash = await eng.getDashboardState();
+    } catch (_) {
+      return;
+    }
+    if (!mounted) return;
+
+    setState(() {
+      _applyDashboardDto(dash!);
+    });
+
+    final isAndroid = !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+    final isWindows = !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
+    final isMacOS = !kIsWeb && defaultTargetPlatform == TargetPlatform.macOS;
+
+    bool desiredActive = dash.desiredShieldActive;
+
+    if (isAndroid) {
       try {
         final vpnActive =
             await _vpnChannel.invokeMethod<bool>('isVpnActive') ?? false;
-        if (mounted) {
-          setState(() {
-            _shieldActive = vpnActive;
-          });
+        final nativeDesired = await _vpnChannel
+                .invokeMethod<bool>('getNativeDesiredShieldState') ??
+            desiredActive;
+
+        // If user explicitly tapped Stop in the notification while UI was closed,
+        // honor that explicit stop and keep Rust desired state in sync.
+        if (!nativeDesired && desiredActive) {
+          desiredActive = false;
+          await eng.stopProtection();
+        }
+
+        await _vpnChannel.invokeMethod<bool>(
+          'setLaunchAtStartup',
+          <String, Object?>{'enabled': dash.launchAtStartup},
+        );
+        await _vpnChannel.invokeMethod<bool>(
+          'setNotificationsEnabled',
+          <String, Object?>{'enabled': dash.androidNotificationsEnabled},
+        );
+
+        final pendingInterruption = await _vpnChannel
+            .invokeMethod<String>('getPendingInterruptionCause');
+
+        if (desiredActive) {
+          await eng.startProtection();
+          bool shieldNowActive = vpnActive;
+          bool startFailed = false;
+          if (!vpnActive) {
+            try {
+              shieldNowActive = await _vpnChannel.invokeMethod<bool>(
+                    'startVpn',
+                    <String, Object?>{'dnsPort': 15353},
+                  ) ??
+                  false;
+              if (!shieldNowActive) startFailed = true;
+            } catch (_) {
+              shieldNowActive = false;
+              startFailed = true;
+            }
+          }
+          if (mounted) {
+            setState(() {
+              _shieldActive = shieldNowActive;
+              if (shieldNowActive) {
+                _statusBannerMessage = null;
+                _statusBannerIsError = false;
+              }
+            });
+            if (startFailed) {
+              final fallbackMsg = (pendingInterruption != null &&
+                      pendingInterruption.isNotEmpty)
+                  ? pendingInterruption
+                  : 'VPN permission was not granted';
+              _showStatusBanner(fallbackMsg, isError: true);
+            }
+          }
+        } else {
+          await eng.stopProtection();
+          if (vpnActive) {
+            await _vpnChannel.invokeMethod<bool>('stopVpn');
+          }
+          if (mounted) {
+            setState(() {
+              _shieldActive = false;
+              _statusBannerMessage = null;
+              _statusBannerIsError = false;
+            });
+          }
         }
       } catch (_) {}
-    } else if (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows) {
-      unawaited(_checkWindowsSystemDnsState());
+    } else if (isWindows || isMacOS) {
+      try {
+        if (desiredActive) {
+          await eng.startProtection();
+        } else {
+          await eng.stopProtection();
+        }
+        if (mounted) {
+          setState(() => _shieldActive = desiredActive);
+        }
+        await _trayChannel.invokeMethod<void>(
+          'setOpenInBackground',
+          <String, Object?>{'enabled': dash.openInBackground},
+        );
+        final startupChan = isMacOS ? _startupChannel : _trayChannel;
+        await startupChan.invokeMethod<void>(
+          'setLaunchAtStartup',
+          <String, Object?>{'enabled': dash.launchAtStartup},
+        );
+        if (widget.startedAtBoot && !dash.openInBackground) {
+          await _trayChannel.invokeMethod<void>('restoreFromTray');
+        }
+        if (isWindows) {
+          unawaited(_checkWindowsSystemDnsState());
+        }
+      } catch (_) {}
     }
-
-    await _pollLiveDashboard();
-
-    _liveDashboardTimer = Timer.periodic(
-      const Duration(milliseconds: 600),
-      (_) => _pollLiveDashboard(),
-    );
   }
 
   Future<void> _checkWindowsSystemDnsState() async {
@@ -384,10 +596,30 @@ ipconfig /flushdns | Out-Null
     }
   }
 
-  Future<void> _pollLiveDashboard() async {
+  void _attachVpnMetricsStream() {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    if (widget.engine == null || _vpnMetricsSub != null) return;
+    try {
+      _vpnMetricsSub = _vpnMetricsChannel.receiveBroadcastStream().listen(
+        (dynamic event) {
+          if (event is String) {
+            _applyAndroidVpnMetricsJson(event);
+          }
+        },
+        onError: (_) {},
+      );
+    } catch (_) {}
+  }
+
+  void _detachVpnMetricsStream() {
+    _vpnMetricsSub?.cancel();
+    _vpnMetricsSub = null;
+  }
+
+  Future<void> _refreshDashboardOnce() async {
     final eng = widget.engine;
-    if (eng == null || _isPollingDashboard || !mounted) return;
-    _isPollingDashboard = true;
+    if (eng == null || _isRefreshingDashboard || !mounted) return;
+    _isRefreshingDashboard = true;
     try {
       final dash = await eng.getDashboardState();
       if (!mounted) return;
@@ -412,11 +644,54 @@ ipconfig /flushdns | Out-Null
           dash.activeListsCount != _activeListsCount ||
           dash.uptimeSecs != _uptimeSecs ||
           dash.dnsListenAddr != _dnsListenAddr ||
+          dash.lastSyncAtUnix != _lastSyncAtUnix ||
+          dash.lastSyncPeerName != _lastSyncPeerName ||
+          dash.needsSync != _needsSync ||
+          dash.onboardingCompleted != _onboardingCompleted ||
+          dash.deviceRole != _deviceRole ||
+          dash.deviceName != _deviceName ||
+          dash.customFilterUrls.length != _customFilterUrls.length ||
+          dash.customDomains.length != _customDomains.length ||
           catalogRulesSum != currentRulesSum;
       if (changed) {
         setState(() {
           _applyDashboardDto(dash);
         });
+      }
+      if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+        if (dash.configHash.isNotEmpty) {
+          if (_lastVpnSyncedConfigHash != null &&
+              _lastVpnSyncedConfigHash != dash.configHash &&
+              _shieldActive) {
+            _vpnChannel.invokeMethod<bool>('reloadVpnConfig').ignore();
+          }
+          _lastVpnSyncedConfigHash = dash.configHash;
+        }
+      }
+      if (!_isUserRole && _lanSyncEnabled && _autoDetectLanPeers) {
+        final peers = await eng.listLanPeers();
+        if (mounted) {
+          final changedPeers = peers.length != _lanPeers.length ||
+              peers.asMap().entries.any(
+                    (e) =>
+                        e.value.devId != _lanPeers[e.key].devId ||
+                        e.value.devName != _lanPeers[e.key].devName ||
+                        e.value.ip != _lanPeers[e.key].ip,
+                  );
+          if (changedPeers) {
+            setState(() {
+              _lanPeers = peers;
+            });
+          }
+        }
+      }
+      if (!_isUserRole &&
+          _autoSyncEnabled &&
+          _lanSyncEnabled &&
+          _needsSync &&
+          !_isAutoSyncing &&
+          !_isSendingLanSync) {
+        unawaited(_triggerAutoSyncIfNeeded());
       }
       if (_qrMatrixWidth == 0) {
         final exported = await eng.configSyncExport();
@@ -428,35 +703,108 @@ ipconfig /flushdns | Out-Null
       }
     } catch (_) {
     } finally {
-      _isPollingDashboard = false;
+      _isRefreshingDashboard = false;
     }
   }
 
+  void _applyAndroidVpnMetricsJson(String raw) {
+    if (!mounted || raw.length < 4) return;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map<String, dynamic>) return;
+
+      final total = (decoded['total_queries'] as num?)?.toInt() ?? _totalQueries;
+      final blocked = (decoded['blocked_queries'] as num?)?.toInt() ?? _blockedQueries;
+      final avgLatency = (decoded['avg_latency_ms'] as num?)?.toDouble() ?? _avgLatencyMs;
+      final uptime = (decoded['uptime_secs'] as num?)?.toInt() ?? _uptimeSecs;
+      final rawLogs = decoded['recent_logs'];
+      final parsedLogs = <RecentDnsQueryDto>[];
+      if (rawLogs is List) {
+        for (final item in rawLogs) {
+          if (item is Map<String, dynamic>) {
+            parsedLogs.add(
+              RecentDnsQueryDto(
+                timestampMs: (item['timestamp_ms'] as num?)?.toInt() ?? 0,
+                timestampHms: (item['timestamp_hms'] as String?) ?? '',
+                qtype: (item['qtype'] as String?) ?? 'A',
+                domain: (item['domain'] as String?) ?? '',
+                latencyMs: (item['latency_ms'] as num?)?.toInt() ?? 0,
+                blocked: (item['blocked'] as bool?) ?? false,
+                ruleTag: (item['rule_tag'] as String?) ?? '',
+                resolvedIp: (item['resolved_ip'] as String?) ?? '',
+              ),
+            );
+          }
+        }
+      }
+
+      final topTs = parsedLogs.isNotEmpty ? parsedLogs.first.timestampMs : 0;
+      final curTs = _recentLogs.isNotEmpty ? _recentLogs.first.timestampMs : 0;
+      if (total != _totalQueries ||
+          blocked != _blockedQueries ||
+          parsedLogs.length != _recentLogs.length ||
+          topTs != curTs ||
+          uptime != _uptimeSecs) {
+        setState(() {
+          _totalQueries = total;
+          _blockedQueries = blocked;
+          _avgLatencyMs = avgLatency;
+          if (uptime > 0) _uptimeSecs = uptime;
+          _recentLogs = parsedLogs;
+        });
+      }
+    } catch (_) {}
+  }
+
   void _applyDashboardDto(DashboardStateDto dash) {
-    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+    final isAndroid = !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+    if (isAndroid) {
       // On Android, _shieldActive reflects the VPN tunnel state toggled by the user
     } else {
       _shieldActive =
           dash.shieldActive || dash.status == ProtectionStatus.active;
     }
     _appVersion = dash.appVersion.isNotEmpty ? dash.appVersion : _appVersion;
-    _dnsListenAddr = dash.dnsListenAddr;
-    _totalQueries = dash.totalQueries;
-    _blockedQueries = dash.blockedQueries;
-    _avgLatencyMs = dash.avgLatencyMs;
-    if (dash.uptimeSecs > 0) {
-      _uptimeSecs = dash.uptimeSecs;
+    if (dash.deviceName.isNotEmpty) {
+      _deviceName = dash.deviceName;
+      final isDefaultPlaceholder =
+          _deviceName == 'AdSinkDNS' || _deviceName == 'AdSinkDNS-Local';
+      if (!isDefaultPlaceholder && _deviceNameController.text.isEmpty) {
+        _deviceNameController.text = _deviceName;
+      }
+    }
+    _dnsListenAddr = isAndroid ? '127.0.0.1:15353' : dash.dnsListenAddr;
+    if (!isAndroid) {
+      _totalQueries = dash.totalQueries;
+      _blockedQueries = dash.blockedQueries;
+      _avgLatencyMs = dash.avgLatencyMs;
+      if (dash.uptimeSecs > 0) {
+        _uptimeSecs = dash.uptimeSecs;
+      }
     }
     _lanSyncEnabled = dash.lanSyncEnabled;
     _autoSyncEnabled = dash.autoSyncEnabled;
     _openInBackground = dash.openInBackground;
+    _launchAtStartup = dash.launchAtStartup;
     _androidNotificationsEnabled = dash.androidNotificationsEnabled;
+    _deviceRole = dash.deviceRole;
+    _onboardingCompleted = dash.onboardingCompleted;
+    final prevSyncAt = _lastSyncAtUnix;
     _lastSyncAtUnix = dash.lastSyncAtUnix;
-    _lastSyncPeerId = dash.lastSyncPeerId;
     _lastSyncPeerName = dash.lastSyncPeerName;
+    if (dash.lastSyncAtUnix != null &&
+        dash.lastSyncAtUnix! > 0 &&
+        dash.lastSyncAtUnix != prevSyncAt &&
+        _isUserRole) {
+      final adminLabel =
+          (dash.lastSyncPeerName != null && dash.lastSyncPeerName!.isNotEmpty)
+              ? dash.lastSyncPeerName!
+              : 'Admin';
+      _recordSyncActivityAt(dash.lastSyncAtUnix!, 'Synced from $adminLabel');
+    }
     _needsSync = dash.needsSync;
     _safeSearchEnabled = dash.safesearchEnabled;
-    if (Platform.isWindows) {
+    if (Platform.isWindows || Platform.isMacOS) {
       _trayChannel.invokeMethod<void>(
         'setOpenInBackground',
         <String, Object?>{'enabled': _openInBackground},
@@ -470,7 +818,9 @@ ipconfig /flushdns | Out-Null
     }
     _customFilterUrls = List<CustomFilterUrlDto>.from(dash.customFilterUrls);
     _customDomains = List<CustomDomainRuleDto>.from(dash.customDomains);
-    _recentLogs = List<RecentDnsQueryDto>.from(dash.recentLogs);
+    if (!isAndroid) {
+      _recentLogs = List<RecentDnsQueryDto>.from(dash.recentLogs);
+    }
   }
 
   void _applyExportDto(ConfigSyncExportDto exported) {
@@ -484,15 +834,114 @@ ipconfig /flushdns | Out-Null
 
   @override
   void dispose() {
-    _liveDashboardTimer?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    _detachVpnMetricsStream();
     _customFilterInputController.dispose();
     _pcCustomRuleController.dispose();
     _dnsLookupController.dispose();
     _syncCodeController.dispose();
+    _pasteSyncCodeController.dispose();
+    _deviceNameController.dispose();
     super.dispose();
   }
 
   bool get _isDark => _theme == ThemeModePreference.dark;
+  bool get _isUserRole => _deviceRole == 'user';
+  bool get _isAndroid => !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+
+  String _formatTimeHHMM(int unixSecs) {
+    final dt = DateTime.fromMillisecondsSinceEpoch(unixSecs * 1000).toLocal();
+    final hh = dt.hour.toString().padLeft(2, '0');
+    final mm = dt.minute.toString().padLeft(2, '0');
+    return '$hh:$mm';
+  }
+
+  void _recordSyncActivityAt(int unixSecs, String text) {
+    final entry = '${_formatTimeHHMM(unixSecs)} - $text';
+    if (_syncActivityLog.isNotEmpty && _syncActivityLog.first == entry) return;
+    _syncActivityLog.insert(0, entry);
+    if (_syncActivityLog.length > 3) {
+      _syncActivityLog.removeRange(3, _syncActivityLog.length);
+    }
+  }
+
+  void _recordSyncActivity(String text) {
+    final nowSecs = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    _recordSyncActivityAt(nowSecs, text);
+  }
+
+  Future<void> _setDeviceRole(String role) async {
+    final normalized = role.toLowerCase() == 'user' ? 'user' : 'admin';
+    setState(() {
+      _deviceRole = normalized;
+      if (normalized == 'user') {
+        _lanPeers = const <LanPeerDto>[];
+      }
+    });
+    final eng = widget.engine;
+    if (eng != null) {
+      try {
+        final dash = await eng.setDeviceRole(role: normalized);
+        if (!mounted) return;
+        setState(() => _applyDashboardDto(dash));
+      } catch (_) {}
+    }
+  }
+
+  Future<void> _saveDeviceName(String rawName) async {
+    final trimmed = rawName.trim();
+    if (trimmed.isEmpty) return;
+    setState(() => _deviceName = trimmed);
+    final eng = widget.engine;
+    if (eng != null) {
+      try {
+        final dash = await eng.setDeviceName(name: trimmed);
+        if (!mounted) return;
+        setState(() => _applyDashboardDto(dash));
+      } catch (_) {}
+    }
+    if (mounted) {
+      _showStatusBanner('Device name saved: $trimmed');
+    }
+  }
+
+  Future<void> _completeOnboarding() async {
+    final pendingName = _deviceNameController.text.trim();
+    if (pendingName.isNotEmpty && pendingName != _deviceName) {
+      await _saveDeviceName(pendingName);
+    }
+    if (!mounted) return;
+    setState(() {
+      _onboardingCompleted = true;
+      _onboardingStep = 0;
+    });
+    final eng = widget.engine;
+    if (eng != null) {
+      try {
+        final dash = await eng.setOnboardingCompleted(completed: true);
+        if (!mounted) return;
+        setState(() => _applyDashboardDto(dash));
+      } catch (_) {}
+    }
+  }
+
+  Future<void> _openExternalUrl(String url) async {
+    try {
+      if (_isAndroid) {
+        await _vpnChannel.invokeMethod<void>(
+          'openExternalUrl',
+          <String, Object?>{'url': url},
+        );
+      } else if (Platform.isWindows) {
+        await _trayChannel.invokeMethod<void>(
+          'openExternalUrl',
+          <String, Object?>{'url': url},
+        );
+      }
+    } catch (_) {
+      _showStatusBanner('Open in browser: $url');
+    }
+  }
 
   Color get _bgApp =>
       _isDark ? const Color(0xFF0C0E11) : const Color(0xFFF3F5F8);
@@ -589,7 +1038,7 @@ ipconfig /flushdns | Out-Null
         if (nextState) {
           final granted = await _vpnChannel.invokeMethod<bool>(
                 'startVpn',
-                <String, Object?>{'dns_port': 15353},
+                <String, Object?>{'dnsPort': 15353},
               ) ??
               false;
           if (!granted && mounted) {
@@ -876,16 +1325,33 @@ ipconfig /flushdns | Out-Null
 
   Future<void> _triggerAutoSyncIfNeeded() async {
     final eng = widget.engine;
-    if (eng == null || !_autoSyncEnabled || !_lanSyncEnabled) return;
+    if (eng == null ||
+        !_autoSyncEnabled ||
+        !_lanSyncEnabled ||
+        _isUserRole ||
+        _isAutoSyncing) {
+      return;
+    }
+    _isAutoSyncing = true;
     try {
       final res = await eng.syncIfNeeded();
       if (res != null && mounted) {
         final dash = await eng.getDashboardState();
         if (!mounted) return;
-        setState(() => _applyDashboardDto(dash));
+        setState(() {
+          _peerLastSyncAtUnix[res.peerName] = res.syncedAtUnix;
+          _applyDashboardDto(dash);
+          _recordSyncActivityAt(
+            res.syncedAtUnix,
+            'Auto-synced to ${res.peerName} (ACK OK)',
+          );
+        });
         _showStatusBanner(res.message);
       }
-    } catch (_) {}
+    } catch (_) {
+    } finally {
+      _isAutoSyncing = false;
+    }
   }
 
   Future<void> _sendToActiveLanPeer([LanPeerDto? specificPeer]) async {
@@ -917,11 +1383,18 @@ ipconfig /flushdns | Out-Null
       final dash = await eng.getDashboardState();
       if (!mounted) return;
       setState(() {
+        _peerLastSyncAtUnix[target.devId] = res.syncedAtUnix;
+        _peerLastSyncAtUnix[res.peerName] = res.syncedAtUnix;
         _applyDashboardDto(dash);
+        _recordSyncActivityAt(
+          res.syncedAtUnix,
+          'Pushed to ${res.peerName} (ACK OK)',
+        );
       });
       _showStatusBanner(res.message);
     } catch (e) {
       if (!mounted) return;
+      setState(() => _recordSyncActivity('Sync failed: ${target.devName}'));
       _showStatusBanner('Sync failed: $e');
     } finally {
       if (mounted) {
@@ -949,7 +1422,7 @@ ipconfig /flushdns | Out-Null
   Future<void> _toggleOpenInBackground() async {
     final next = !_openInBackground;
     setState(() => _openInBackground = next);
-    if (Platform.isWindows) {
+    if (Platform.isWindows || Platform.isMacOS) {
       try {
         await _trayChannel.invokeMethod<void>(
           'setOpenInBackground',
@@ -967,9 +1440,42 @@ ipconfig /flushdns | Out-Null
     }
   }
 
+  Future<void> _toggleLaunchAtStartup() async {
+    final next = !_launchAtStartup;
+    setState(() => _launchAtStartup = next);
+    if (!kIsWeb) {
+      try {
+        if (defaultTargetPlatform == TargetPlatform.windows) {
+          await _trayChannel.invokeMethod<bool>(
+            'setLaunchAtStartup',
+            <String, Object?>{'enabled': next},
+          );
+        } else if (defaultTargetPlatform == TargetPlatform.android) {
+          await _vpnChannel.invokeMethod<bool>(
+            'setLaunchAtStartup',
+            <String, Object?>{'enabled': next},
+          );
+        } else if (defaultTargetPlatform == TargetPlatform.macOS) {
+          await _startupChannel.invokeMethod<bool>(
+            'setLaunchAtStartup',
+            <String, Object?>{'enabled': next},
+          );
+        }
+      } catch (_) {}
+    }
+    final eng = widget.engine;
+    if (eng != null) {
+      try {
+        final dash = await eng.setLaunchAtStartup(enabled: next);
+        if (!mounted) return;
+        setState(() => _applyDashboardDto(dash));
+      } catch (_) {}
+    }
+  }
+
   Future<void> _toggleAndroidNotifications() async {
     final next = !_androidNotificationsEnabled;
-    if (next && Platform.isAndroid) {
+    if (next && _isAndroid) {
       try {
         final granted = await _vpnChannel.invokeMethod<bool>(
           'requestNotificationPermission',
@@ -981,7 +1487,7 @@ ipconfig /flushdns | Out-Null
       } catch (_) {}
     }
     setState(() => _androidNotificationsEnabled = next);
-    if (Platform.isAndroid) {
+    if (_isAndroid) {
       try {
         await _vpnChannel.invokeMethod<void>(
           'setNotificationsEnabled',
@@ -1007,33 +1513,103 @@ ipconfig /flushdns | Out-Null
   }
 
   Widget _buildSyncStatusMetadataCard() {
-    final peerLabel = (_lastSyncPeerName != null && _lastSyncPeerName!.isNotEmpty)
-        ? (_lastSyncPeerId != null && _lastSyncPeerId!.isNotEmpty
-            ? '$_lastSyncPeerName (${_lastSyncPeerId!.substring(0, _lastSyncPeerId!.length > 8 ? 8 : _lastSyncPeerId!.length)})'
-            : _lastSyncPeerName!)
-        : 'None';
+    final peerLabel = _isUserRole
+        ? ((_lastSyncPeerName != null && _lastSyncPeerName!.isNotEmpty)
+            ? '$_lastSyncPeerName (Admin)'
+            : 'Waiting for Admin')
+        : ((_lastSyncPeerName != null && _lastSyncPeerName!.isNotEmpty)
+            ? _lastSyncPeerName!
+            : 'None');
+
+    final liveStatusLabel = !_lanSyncEnabled
+        ? 'Wi-Fi Sync Off'
+        : _isSendingLanSync
+            ? 'Syncing...'
+            : _isUserRole
+                ? 'Waiting for Admin'
+                : 'Listening on Wi-Fi';
 
     return Container(
       margin: const EdgeInsets.only(bottom: 10),
-      padding: const EdgeInsets.all(12),
+      padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
         color: _bgCard,
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(14),
         border: Border.all(color: _borderSubtle),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            runSpacing: 6,
+            children: <Widget>[
+              Text(
+                'Sync Status',
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w700,
+                  color: _textMain,
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 8,
+                  vertical: 2,
+                ),
+                decoration: BoxDecoration(
+                  color: _isUserRole
+                      ? _borderSubtle
+                      : _greenMain.withValues(alpha: 0.16),
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: Text(
+                  _isUserRole ? 'User' : 'Admin',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    color: _isUserRole ? _textSub : _greenMain,
+                  ),
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: _lanSyncEnabled
+                      ? _greenMain.withValues(alpha: 0.14)
+                      : _bgInput,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Text(
+                  liveStatusLabel,
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    color: _lanSyncEnabled ? _greenMain : _textSub,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
           _buildDiagRow('Last Sync', _formatLastSyncDate(_lastSyncAtUnix), _textMain),
           const SizedBox(height: 6),
-          _buildDiagRow('Synced Device', peerLabel, _textMain),
-          const SizedBox(height: 6),
           _buildDiagRow(
-            'Sync Status',
-            _needsSync ? 'Changes pending sync' : 'Up to date',
-            _needsSync ? const Color(0xFFE3B341) : _greenMain,
+            _isUserRole ? 'Managed By' : 'Synced Device',
+            peerLabel,
+            _textMain,
           ),
-          const SizedBox(height: 8),
+          if (!_isUserRole) ...<Widget>[
+            const SizedBox(height: 6),
+            _buildDiagRow(
+              'Config State',
+              _needsSync ? 'Changes pending sync' : 'Up to date',
+              _needsSync ? const Color(0xFFE3B341) : _greenMain,
+            ),
+          ],
+          const Divider(height: 18),
           Row(
             children: <Widget>[
               Expanded(
@@ -1041,7 +1617,7 @@ ipconfig /flushdns | Out-Null
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
                     Text(
-                      'Auto-Sync (On Change)',
+                      'Wi-Fi Sync',
                       style: TextStyle(
                         fontSize: 12.5,
                         fontWeight: FontWeight.w600,
@@ -1049,17 +1625,578 @@ ipconfig /flushdns | Out-Null
                       ),
                     ),
                     Text(
-                      'Syncs automatically only when rules or lists change on Wi-Fi',
+                      _isUserRole
+                          ? 'Allow Admin on the same Wi-Fi to push updates'
+                          : 'Discover and sync User devices on the same Wi-Fi',
                       style: TextStyle(fontSize: 11, color: _textSub),
                     ),
                   ],
                 ),
               ),
-              Switch(
-                key: const Key('auto_sync_switch'),
-                value: _autoSyncEnabled,
-                onChanged: (_) => _toggleAutoSync(),
-                activeThumbColor: _greenMain,
+              _buildPillToggle(
+                key: const Key('lan_sync_toggle'),
+                value: _lanSyncEnabled,
+                onChanged: (_) => _toggleLanSync(),
+              ),
+            ],
+          ),
+          if (!_isUserRole) ...<Widget>[
+            const SizedBox(height: 8),
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        'Auto-Sync (On Change)',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                          color: _textMain,
+                        ),
+                      ),
+                      Text(
+                        'Pushes updates only when rules or lists change',
+                        style: TextStyle(fontSize: 11, color: _textSub),
+                      ),
+                    ],
+                  ),
+                ),
+                Switch(
+                  key: const Key('auto_sync_switch'),
+                  value: _autoSyncEnabled,
+                  onChanged: (_) => _toggleAutoSync(),
+                  activeThumbColor: _greenMain,
+                ),
+              ],
+            ),
+          ],
+          if (_syncActivityLog.isNotEmpty) ...<Widget>[
+            const Divider(height: 16),
+            Text(
+              'Live Activity',
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                color: _textSub,
+              ),
+            ),
+            const SizedBox(height: 4),
+            for (final item in _syncActivityLog)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 2),
+                child: Text(
+                  item,
+                  style: const TextStyle(
+                    fontSize: 11,
+                    fontFamily: 'Consolas',
+                    color: _greenMain,
+                  ),
+                ),
+              ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildOnboardingWizard(bool isDesktop) {
+    final steps = <String>['Your Name & Role', 'OS Experience', 'Support & Ready'];
+    return Center(
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: isDesktop ? 560 : 440),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(20),
+          child: Container(
+            padding: const EdgeInsets.all(20),
+            decoration: BoxDecoration(
+              color: _bgCard,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: _borderSubtle),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: <Widget>[
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Text(
+                            'Welcome to AdSinkDNS',
+                            style: TextStyle(
+                              fontSize: 20,
+                              fontWeight: FontWeight.w700,
+                              color: _textMain,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            'Step ${_onboardingStep + 1} of 3: ${steps[_onboardingStep]}',
+                            style: const TextStyle(fontSize: 12.5, color: _greenMain),
+                          ),
+                        ],
+                      ),
+                    ),
+                    _buildActionButton(
+                      key: const Key('onboarding_skip_btn'),
+                      label: 'Skip',
+                      primary: false,
+                      onTap: _completeOnboarding,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                if (_onboardingStep == 0) ...<Widget>[
+                  Text(
+                    'Your Name / Device Name',
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      color: _textMain,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  TextField(
+                    key: const Key('onboarding_device_name_input'),
+                    controller: _deviceNameController,
+                    style: TextStyle(fontSize: 13, color: _textMain),
+                    decoration: InputDecoration(
+                      hintText: 'Enter name',
+                      hintStyle: TextStyle(fontSize: 12, color: _textSub),
+                      filled: true,
+                      fillColor: _bgInput,
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 10,
+                      ),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(8),
+                        borderSide: BorderSide(color: _borderSubtle),
+                      ),
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(8),
+                        borderSide: BorderSide(color: _borderSubtle),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  _buildRoleSelectorCard(),
+                ] else if (_onboardingStep == 1) ...<Widget>[
+                  Text(
+                    'Recommended setup for this device:',
+                    style: TextStyle(fontSize: 13, color: _textMain),
+                  ),
+                  const SizedBox(height: 10),
+                  if (_isAndroid) ...<Widget>[
+                    _buildSettingToggleCard(
+                      toggleKey: const Key('onboarding_notif_toggle'),
+                      title: 'Notifications',
+                      subtitle:
+                          'Show live VPN status notification (interruption alerts remain active)',
+                      value: _androidNotificationsEnabled,
+                      onChanged: (_) => _toggleAndroidNotifications(),
+                    ),
+                    _buildSettingToggleCard(
+                      toggleKey: const Key('onboarding_startup_toggle'),
+                      title: 'Start on Boot',
+                      subtitle:
+                          'Resume VPN DNS protection automatically after device reboot',
+                      value: _launchAtStartup,
+                      onChanged: (_) => _toggleLaunchAtStartup(),
+                    ),
+                    _buildAndroidKeepAliveCard(),
+                  ] else ...<Widget>[
+                    _buildSettingToggleCard(
+                      toggleKey: const Key('onboarding_tray_toggle'),
+                      title: 'Open in Background (System Tray)',
+                      subtitle:
+                          'Keep DNS filtering running in tray when closing window',
+                      value: _openInBackground,
+                      onChanged: (_) => _toggleOpenInBackground(),
+                    ),
+                    _buildSettingToggleCard(
+                      toggleKey: const Key('onboarding_startup_toggle'),
+                      title: 'Launch at Startup',
+                      subtitle:
+                          'Start AdSinkDNS automatically on login with saved settings',
+                      value: _launchAtStartup,
+                      onChanged: (_) => _toggleLaunchAtStartup(),
+                    ),
+                  ],
+                ] else ...<Widget>[
+                  Text(
+                    'AdSinkDNS is 100% free, open-source, and zero-telemetry. If it helps you, consider supporting development or reporting bugs:',
+                    style: TextStyle(fontSize: 12.5, color: _textSub, height: 1.4),
+                  ),
+                  const SizedBox(height: 12),
+                  _buildSupportCard(),
+                ],
+                const SizedBox(height: 18),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: <Widget>[
+                    if (_onboardingStep > 0)
+                      _buildActionButton(
+                        key: const Key('onboarding_back_btn'),
+                        label: 'Back',
+                        primary: false,
+                        onTap: () => setState(() => _onboardingStep -= 1),
+                      )
+                    else
+                      const SizedBox.shrink(),
+                    _buildActionButton(
+                      key: const Key('onboarding_next_btn'),
+                      label: _onboardingStep == 2 ? 'Finish Setup' : 'Next',
+                      primary: true,
+                      onTap: () async {
+                        if (_onboardingStep == 0) {
+                          await _saveDeviceName(_deviceNameController.text);
+                        }
+                        if (!mounted) return;
+                        if (_onboardingStep < 2) {
+                          setState(() => _onboardingStep += 1);
+                        } else {
+                          await _completeOnboarding();
+                        }
+                      },
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _refreshAndroidKeepAliveStatus() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    try {
+      final raw = await _vpnChannel
+          .invokeMapMethod<String, dynamic>('getKeepAliveStatus');
+      if (raw == null || !mounted) return;
+      final alwaysOn = raw['alwaysOnVpn'] == true;
+      final batteryOk = raw['batteryUnrestricted'] == true;
+      if (alwaysOn != _alwaysOnVpnEnabled ||
+          batteryOk != _batteryUnrestricted) {
+        setState(() {
+          _alwaysOnVpnEnabled = alwaysOn;
+          _batteryUnrestricted = batteryOk;
+        });
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _openAndroidVpnSettings() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    try {
+      await _vpnChannel.invokeMethod<bool>('openVpnSettings');
+    } catch (_) {
+      _showStatusBanner('Could not open Android VPN settings.', isError: true);
+    }
+  }
+
+  Future<void> _openAndroidBatterySettings() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    try {
+      await _vpnChannel.invokeMethod<bool>('openBatterySettings');
+    } catch (_) {
+      _showStatusBanner('Could not open Android App settings.', isError: true);
+    }
+  }
+
+  Widget _buildKeepAliveSettingButton({
+    required Key buttonKey,
+    required String label,
+    required bool configured,
+    required VoidCallback onTap,
+  }) {
+    final bgColor = configured
+        ? _bgInput.withValues(alpha: 0.55)
+        : _greenMain.withValues(alpha: 0.14);
+    final borderColor = configured
+        ? _borderSubtle
+        : _greenMain.withValues(alpha: 0.45);
+    final textColor = configured ? _textSub : _textMain;
+
+    return Expanded(
+      child: SizedBox(
+        height: 42,
+        child: Material(
+          color: bgColor,
+          borderRadius: BorderRadius.circular(10),
+          child: InkWell(
+            key: buttonKey,
+            borderRadius: BorderRadius.circular(10),
+            onTap: configured ? null : onTap,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: borderColor),
+              ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: <Widget>[
+                  if (configured) ...<Widget>[
+                    const Icon(
+                      Icons.check_circle_outline,
+                      size: 16,
+                      color: _greenMain,
+                    ),
+                    const SizedBox(width: 6),
+                  ],
+                  Flexible(
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: textColor,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildAndroidKeepAliveCard() {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 9),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: _bgCard,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: _borderSubtle),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              const Icon(Icons.verified_user_outlined, size: 17, color: _greenMain),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Keep Protection Alive (Always-on VPN)',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: _textMain,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            'To prevent system cleaners (such as Clear All on HyperOS/MIUI) from stopping the DNS shield, enable Always-on VPN for AdSinkDNS or disable battery restrictions.',
+            style: TextStyle(fontSize: 11.5, color: _textSub, height: 1.35),
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: <Widget>[
+              _buildKeepAliveSettingButton(
+                buttonKey: const Key('open_vpn_settings_btn'),
+                label: 'Always-on VPN',
+                configured: _alwaysOnVpnEnabled,
+                onTap: _openAndroidVpnSettings,
+              ),
+              const SizedBox(width: 8),
+              _buildKeepAliveSettingButton(
+                buttonKey: const Key('open_battery_settings_btn'),
+                label: 'Battery Settings',
+                configured: _batteryUnrestricted,
+                onTap: _openAndroidBatterySettings,
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildRoleSelectorCard() {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 9),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: _bgCard,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: _borderSubtle),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text(
+            'Device Role',
+            style: TextStyle(
+              fontSize: 13.5,
+              fontWeight: FontWeight.w600,
+              color: _textMain,
+            ),
+          ),
+          const SizedBox(height: 3),
+          Text(
+            _isUserRole
+                ? 'User mode: receives rules from Admin, policy edits locked'
+                : 'Admin mode: manages rules and syncs User devices',
+            style: TextStyle(fontSize: 11.5, color: _textSub),
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: _buildActionButton(
+                  key: const Key('role_admin_btn'),
+                  label: 'Admin',
+                  primary: !_isUserRole,
+                  onTap: () => _setDeviceRole('admin'),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _buildActionButton(
+                  key: const Key('role_user_btn'),
+                  label: 'User',
+                  primary: _isUserRole,
+                  onTap: () => _setDeviceRole('user'),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSupportCard() {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 9),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: _bgCard,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: _borderSubtle),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text(
+            'Support & Bug Reports',
+            style: TextStyle(
+              fontSize: 13.5,
+              fontWeight: FontWeight.w600,
+              color: _textMain,
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            'Support development or report issues directly on GitHub.',
+            style: TextStyle(fontSize: 11.5, color: _textSub),
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: GestureDetector(
+                  key: const Key('donate_btn'),
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => _openExternalUrl('https://buymeacoffee.com/gilnett'),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 9,
+                    ),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFFDD00),
+                      borderRadius: BorderRadius.circular(7),
+                    ),
+                    child: const Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: <Widget>[
+                        SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CustomPaint(painter: _BuyMeACoffeeLogoPainter()),
+                        ),
+                        SizedBox(width: 8),
+                        Flexible(
+                          child: Text(
+                            'Donate',
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: Color(0xFF0A0F0D),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: GestureDetector(
+                  key: const Key('github_bug_btn'),
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => _openExternalUrl('https://github.com/gilnett'),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 9,
+                    ),
+                    decoration: BoxDecoration(
+                      color: _isDark
+                          ? const Color(0xFF1E242B)
+                          : const Color(0xFFE5E7EB),
+                      borderRadius: BorderRadius.circular(7),
+                      border: Border.all(
+                        color: _isDark
+                            ? const Color(0xFF2E3640)
+                            : const Color(0xFFCBD5E1),
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: <Widget>[
+                        SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CustomPaint(
+                            painter: _GitHubLogoPainter(color: _textMain),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Flexible(
+                          child: Text(
+                            'GitHub / Bugs',
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: _textMain,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
               ),
             ],
           ),
@@ -1120,6 +2257,69 @@ ipconfig /flushdns | Out-Null
     return false;
   }
 
+  Future<void> _promptAcceptAdminSyncDialog(
+    ConfigSyncInspectDto inspected,
+    String rawPayload,
+  ) async {
+    if (!mounted) return;
+    final adminName = inspected.devName.trim().isEmpty
+        ? 'Admin'
+        : inspected.devName.trim();
+    final listsCount =
+        inspected.filterIds.length + inspected.customFilterUrls.length;
+    final rulesCount = inspected.customDomains.length;
+    final dialogContext = _navigatorKey.currentContext ?? context;
+    final accepted = await showDialog<bool>(
+      context: dialogContext,
+      builder: (dialogCtx) => AlertDialog(
+        title: const Text('Accept Admin Sync'),
+        content: Text(
+          'Accept sync from Admin "$adminName" ($rulesCount custom rules, $listsCount filter lists) and enable automatic synchronization?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogCtx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            key: const Key('accept_admin_sync_btn'),
+            onPressed: () => Navigator.of(dialogCtx).pop(true),
+            child: const Text('Accept & Sync'),
+          ),
+        ],
+      ),
+    );
+    if (accepted != true || !mounted) {
+      if (mounted) {
+        setState(() {
+          _inspectedSyncPayload = null;
+        });
+      }
+      return;
+    }
+
+    await _applyStagedSyncPayload(SyncApplyMode.replace);
+    final eng = widget.engine;
+    if (eng != null) {
+      try {
+        if (!_lanSyncEnabled) {
+          final lanDto = await eng.setLanSyncEnabled(enabled: true);
+          if (mounted) _applyDashboardDto(lanDto);
+        }
+        if (!_autoSyncEnabled) {
+          final autoDto = await eng.setAutoSyncEnabled(enabled: true);
+          if (mounted) _applyDashboardDto(autoDto);
+        }
+      } catch (e) {
+        if (mounted) {
+          _showStatusBanner(e.toString(), isError: true);
+        }
+      }
+    }
+    _pasteSyncCodeController.clear();
+    _recordSyncActivity('Synced from $adminName');
+  }
+
   Future<void> _inspectAndStageSyncCode(String rawInput) async {
     final trimmed = rawInput.trim();
     if (trimmed.isEmpty) {
@@ -1142,9 +2342,7 @@ ipconfig /flushdns | Out-Null
         setState(() {
           _inspectedSyncPayload = inspected;
         });
-        _showStatusBanner(
-          'Verified Ed25519 signature from ${inspected.devName}. Choose Merge or Replace.',
-        );
+        await _promptAcceptAdminSyncDialog(inspected, trimmed);
         return;
       } catch (e) {
         _showStatusBanner(e.toString(), isError: true);
@@ -1205,25 +2403,24 @@ ipconfig /flushdns | Out-Null
     }
 
     final includeSettings = !trimmed.contains('INC=0');
-    setState(() {
-      _inspectedSyncPayload = ConfigSyncInspectDto(
-        devName: 'Desktop-Windows-PC',
-        ts: DateTime.now().millisecondsSinceEpoch ~/ 1000,
-        darkTheme: !trimmed.contains('TH=LIGHT'),
-        killSwitch: !trimmed.contains('KS=0'),
-        screenOffCutoff: !trimmed.contains('SC=0'),
-        safeSearch: !trimmed.contains('SS=0'),
-        includeSettings: includeSettings,
-        filterIds: parsedIds,
-        customFilterUrls: parsedUrls,
-        customDomains: parsedDoms,
-        lanIp: _lanSyncEnabled ? '192.168.1.42' : null,
-        lanPort: _lanSyncEnabled ? 42424 : null,
-      );
-    });
-    _showStatusBanner(
-      'Verified Ed25519 signature & Anti-Quishing rules. Ready to apply.',
+    final fallbackInspected = ConfigSyncInspectDto(
+      devName: 'Desktop-Windows-PC',
+      ts: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+      darkTheme: !trimmed.contains('TH=LIGHT'),
+      killSwitch: !trimmed.contains('KS=0'),
+      screenOffCutoff: !trimmed.contains('SC=0'),
+      safeSearch: !trimmed.contains('SS=0'),
+      includeSettings: includeSettings,
+      filterIds: parsedIds,
+      customFilterUrls: parsedUrls,
+      customDomains: parsedDoms,
+      lanIp: _lanSyncEnabled ? '192.168.1.42' : null,
+      lanPort: _lanSyncEnabled ? 42424 : null,
     );
+    setState(() {
+      _inspectedSyncPayload = fallbackInspected;
+    });
+    await _promptAcceptAdminSyncDialog(fallbackInspected, trimmed);
   }
 
   Future<void> _applyStagedSyncPayload(SyncApplyMode mode) async {
@@ -1240,7 +2437,6 @@ ipconfig /flushdns | Out-Null
         final exported = await eng.configSyncExport();
         if (!mounted) return;
         setState(() {
-          _syncApplyMode = mode;
           _applyDashboardDto(dash);
           _applyExportDto(exported);
           _inspectedSyncPayload = null;
@@ -1260,7 +2456,6 @@ ipconfig /flushdns | Out-Null
     if (staged == null) return;
 
     setState(() {
-      _syncApplyMode = mode;
       if (mode == SyncApplyMode.replace) {
         _filterCatalog = _filterCatalog
             .map(
@@ -1358,6 +2553,10 @@ ipconfig /flushdns | Out-Null
   }
 
   Future<void> _toggleKillSwitch() async {
+    if (_isUserRole) {
+      _showStatusBanner('Managed by Admin. Switch role in Settings to edit.');
+      return;
+    }
     final next = !_killSwitchArmed;
     setState(() {
       _killSwitchArmed = next;
@@ -1372,6 +2571,10 @@ ipconfig /flushdns | Out-Null
   }
 
   Future<void> _toggleScreenOffCutoff() async {
+    if (_isUserRole) {
+      _showStatusBanner('Managed by Admin. Switch role in Settings to edit.');
+      return;
+    }
     final next = !_screenOffCutoff;
     setState(() {
       _screenOffCutoff = next;
@@ -1386,6 +2589,10 @@ ipconfig /flushdns | Out-Null
   }
 
   Future<void> _toggleSafeSearch() async {
+    if (_isUserRole) {
+      _showStatusBanner('Managed by Admin. Switch role in Settings to edit.');
+      return;
+    }
     final next = !_safeSearchEnabled;
     setState(() {
       _safeSearchEnabled = next;
@@ -1402,6 +2609,7 @@ ipconfig /flushdns | Out-Null
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
+      navigatorKey: _navigatorKey,
       title: 'AdSinkDNS',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
@@ -1416,9 +2624,11 @@ ipconfig /flushdns | Out-Null
           return Scaffold(
             backgroundColor: isDesktop ? _bgDesktopFrame : _bgApp,
             body: SafeArea(
-              child: isDesktop
-                  ? _buildDesktopLayout(context)
-                  : _buildMobileLayout(context),
+              child: !_onboardingCompleted
+                  ? _buildOnboardingWizard(isDesktop)
+                  : (isDesktop
+                      ? _buildDesktopLayout(context)
+                      : _buildMobileLayout(context)),
             ),
           );
         },
@@ -2434,6 +3644,196 @@ ipconfig /flushdns | Out-Null
     );
   }
 
+  Widget _buildNearbyDevicesCard({required Key sendKey, required Key scanKey}) {
+    if (!_lanSyncEnabled || _isUserRole) {
+      return const SizedBox.shrink();
+    }
+    return Container(
+      key: const Key('lan_nearby_panel'),
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: _bgCard,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: _borderSubtle),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: <Widget>[
+              Expanded(
+                child: Text(
+                  'Devices on Same Wi-Fi',
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w700,
+                    color: _textMain,
+                  ),
+                ),
+              ),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Text(
+                    'Auto-detect',
+                    style: TextStyle(fontSize: 11, color: _textSub),
+                  ),
+                  const SizedBox(width: 6),
+                  _buildPillToggle(
+                    key: const Key('auto_detect_peers_switch'),
+                    value: _autoDetectLanPeers,
+                    onChanged: (val) {
+                      setState(() => _autoDetectLanPeers = val);
+                      if (val) {
+                        unawaited(_refreshLanPeers());
+                      }
+                    },
+                  ),
+                  const SizedBox(width: 8),
+                  _buildActionButton(
+                    key: scanKey,
+                    label: 'Scan',
+                    primary: false,
+                    onTap: _refreshLanPeers,
+                  ),
+                ],
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          if (_lanPeers.isEmpty)
+            Text(
+              _autoDetectLanPeers
+                  ? 'Listening for AdSinkDNS devices on Wi-Fi...'
+                  : 'No other AdSinkDNS device found on this Wi-Fi yet. Tap Scan.',
+              style: TextStyle(fontSize: 11.5, color: _textSub),
+            )
+          else
+            for (final peer in _lanPeers)
+              Container(
+                margin: const EdgeInsets.only(top: 6),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 8,
+                ),
+                decoration: BoxDecoration(
+                  color: _bgInput,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: _borderSubtle),
+                ),
+                child: Row(
+                  children: <Widget>[
+                    const Icon(Icons.devices, color: _greenMain, size: 18),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Text(
+                            peer.devName,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                              color: _textMain,
+                            ),
+                          ),
+                          Text(
+                            () {
+                              final syncedAt = _peerLastSyncAtUnix[peer.devId] ??
+                                  _peerLastSyncAtUnix[peer.devName] ??
+                                  (_lastSyncPeerName == peer.devName
+                                      ? _lastSyncAtUnix
+                                      : null);
+                              return syncedAt != null
+                                  ? '${peer.ip} · Synced ${_formatTimeHHMM(syncedAt)}'
+                                  : peer.ip;
+                            }(),
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontFamily: 'Consolas',
+                              color: _textSub,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    _buildActionButton(
+                      key: sendKey,
+                      label: _isSendingLanSync ? 'Syncing...' : 'Push Sync',
+                      primary: true,
+                      onTap: _isSendingLanSync
+                          ? () {}
+                          : () => _sendToActiveLanPeer(peer),
+                    ),
+                  ],
+                ),
+              ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildManualOfflineSyncTile() {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: _bgCard,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: _borderSubtle),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          GestureDetector(
+            key: const Key('manual_offline_sync_tile'),
+            behavior: HitTestBehavior.opaque,
+            onTap: () => setState(() => _showManualSyncCode = !_showManualSyncCode),
+            child: Row(
+              children: <Widget>[
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        'Manual / Offline Code',
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: _textMain,
+                        ),
+                      ),
+                      Text(
+                        _isUserRole
+                            ? 'Paste a signed Admin sync code without Wi-Fi'
+                            : 'Copy or paste a signed PS1 sync code without Wi-Fi',
+                        style: TextStyle(fontSize: 11, color: _textSub),
+                      ),
+                    ],
+                  ),
+                ),
+                Icon(
+                  _showManualSyncCode
+                      ? Icons.keyboard_arrow_up
+                      : Icons.keyboard_arrow_down,
+                  color: _textSub,
+                ),
+              ],
+            ),
+          ),
+          if (_showManualSyncCode) ...<Widget>[
+            const SizedBox(height: 10),
+            _buildOfflineSyncCodeCard(),
+          ],
+        ],
+      ),
+    );
+  }
+
   Widget _buildMobileSyncTab() {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -2447,13 +3847,18 @@ ipconfig /flushdns | Out-Null
           ),
         ),
         const SizedBox(height: 12),
+        _buildSyncStatusMetadataCard(),
+        _buildNearbyDevicesCard(
+          sendKey: const Key('lan_send_to_pc_btn'),
+          scanKey: const Key('lan_scan_wifi_btn'),
+        ),
         Container(
           margin: const EdgeInsets.only(bottom: 10),
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
             color: _bgCard,
             borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: _greenMain.withValues(alpha: 0.28)),
+            border: Border.all(color: _borderSubtle),
           ),
           child: Row(
             children: <Widget>[
@@ -2462,7 +3867,22 @@ ipconfig /flushdns | Out-Null
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
                     Text(
-                      'Local Wi-Fi Sync (On-Demand)',
+                      () {
+                        final hasSynced = _isUserRole &&
+                            ((_lastSyncPeerName != null &&
+                                    _lastSyncPeerName!.isNotEmpty) ||
+                                _lastSyncAtUnix != null);
+                        if (hasSynced) {
+                          final adminLabel = (_lastSyncPeerName != null &&
+                                  _lastSyncPeerName!.isNotEmpty)
+                              ? _lastSyncPeerName!
+                              : 'Admin';
+                          return 'Connected to $adminLabel';
+                        }
+                        return _isUserRole
+                            ? 'Scan Admin QR Code'
+                            : 'Scan PC QR Code';
+                      }(),
                       style: TextStyle(
                         fontSize: 13.5,
                         fontWeight: FontWeight.w600,
@@ -2471,210 +3891,33 @@ ipconfig /flushdns | Out-Null
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      _lanSyncEnabled
-                          ? 'Active temporarily — listening for nearby LAN devices'
-                          : 'Disabled by default — zero background traffic or unsolicited requests',
-                      key: const Key('lan_sync_desc_text'),
+                      (_isUserRole &&
+                              ((_lastSyncPeerName != null &&
+                                      _lastSyncPeerName!.isNotEmpty) ||
+                                  _lastSyncAtUnix != null))
+                          ? 'Connection active · Last sync ${_formatLastSyncDate(_lastSyncAtUnix)}'
+                          : 'Import signed rules directly using your camera',
                       style: TextStyle(fontSize: 11.5, color: _textSub),
                     ),
                   ],
                 ),
               ),
               const SizedBox(width: 10),
-              _buildPillToggle(
-                key: const Key('lan_sync_toggle'),
-                value: _lanSyncEnabled,
-                onChanged: (_) => _toggleLanSync(),
-              ),
-            ],
-          ),
-        ),
-        if (_lanSyncEnabled)
-          Container(
-            key: const Key('lan_nearby_panel'),
-            margin: const EdgeInsets.only(bottom: 10),
-            padding: const EdgeInsets.all(13),
-            decoration: BoxDecoration(
-              color: _bgCard,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: _greenMain.withValues(alpha: 0.35)),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                const Row(
-                  children: <Widget>[
-                    Icon(Icons.wifi_tethering, color: _greenMain, size: 16),
-                    SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        'Local Wi-Fi Sync Active (Port 15354)',
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w700,
-                          color: _greenMain,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  _lanPeers.isEmpty
-                      ? 'No AdSinkDNS device found on this Wi-Fi network yet. Tap Scan Wi-Fi.'
-                      : 'Detected ${_lanPeers.length} device(s): ${_lanPeers.map((p) => '${p.devName} (${p.ip})').join(', ')}',
-                  style: TextStyle(fontSize: 11, color: _textSub),
-                ),
-                const SizedBox(height: 8),
-                Row(
-                  children: <Widget>[
-                    Expanded(
-                      child: _buildActionButton(
-                        key: const Key('lan_send_to_pc_btn'),
-                        label: _isSendingLanSync ? 'Sending...' : 'Send to PC',
-                        primary: true,
-                        onTap: _isSendingLanSync ? () {} : _sendToActiveLanPeer,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: _buildActionButton(
-                        key: const Key('lan_scan_wifi_btn'),
-                        label: 'Scan Wi-Fi',
-                        primary: false,
-                        onTap: _refreshLanPeers,
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-        _buildSyncStatusMetadataCard(),
-        Container(
-          margin: const EdgeInsets.only(bottom: 10),
-          padding: const EdgeInsets.all(14),
-          decoration: BoxDecoration(
-            color: _bgCard,
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: _borderSubtle),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: <Widget>[
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: <Widget>[
-                        Text(
-                          'Scan PC QR Code',
-                          style: TextStyle(
-                            fontSize: 13.5,
-                            fontWeight: FontWeight.w600,
-                            color: _textMain,
-                          ),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          'Scan the QR shown on your PC to push or pull settings',
-                          style: TextStyle(fontSize: 11.5, color: _textSub),
-                        ),
-                      ],
-                    ),
-                  ),
-                  _buildRefBadge('Anti-Quishing'),
-                ],
-              ),
-              const SizedBox(height: 10),
-              GestureDetector(
+              _buildActionButton(
                 key: const Key('mob_qr_scanner_box'),
+                label: (_isUserRole &&
+                        ((_lastSyncPeerName != null &&
+                                _lastSyncPeerName!.isNotEmpty) ||
+                            _lastSyncAtUnix != null))
+                    ? 'Re-scan'
+                    : 'Scan QR',
+                primary: !_isUserRole ? false : true,
                 onTap: _triggerPhoneQrScanner,
-                child: Container(
-                  height: 150,
-                  width: double.infinity,
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF090B0D),
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: _borderSubtle),
-                  ),
-                  child: Center(
-                    child: Container(
-                      width: 112,
-                      height: 112,
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(
-                          color: _greenMain.withValues(alpha: 0.78),
-                          width: 2,
-                        ),
-                      ),
-                      child: Stack(
-                        alignment: Alignment.center,
-                        children: <Widget>[
-                          Container(
-                            height: 2,
-                            margin: const EdgeInsets.symmetric(horizontal: 8),
-                            color: _greenMain,
-                          ),
-                          const Padding(
-                            padding: EdgeInsets.symmetric(horizontal: 6),
-                            child: Text(
-                              'Point at PC QR Code',
-                              textAlign: TextAlign.center,
-                              style: TextStyle(
-                                fontSize: 10.5,
-                                color: Color(0xFF9CA3AF),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 10),
-              Row(
-                children: <Widget>[
-                  Expanded(
-                    child: _buildActionButton(
-                      key: const Key('apply_pc_settings_btn'),
-                      label: 'Apply PC Settings',
-                      primary: true,
-                      onTap: () =>
-                          _inspectAndStageSyncCode(_syncCodeController.text),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: _buildActionButton(
-                      key: const Key('send_mine_to_pc_btn'),
-                      label: 'Send Mine to PC',
-                      primary: false,
-                      onTap: () {
-                        if (!_lanSyncEnabled) {
-                          _showStatusBanner(
-                            'Enable "Local Wi-Fi Sync" above or copy the Offline Sync Code below.',
-                            isError: true,
-                          );
-                        } else {
-                          _showStatusBanner(
-                            'Pushed local phone configuration to PC over local Deco Wi-Fi.',
-                          );
-                        }
-                      },
-                    ),
-                  ),
-                ],
               ),
             ],
           ),
         ),
-        _buildOfflineSyncCodeCard(),
-        if (_inspectedSyncPayload != null) _buildSyncPreviewMergeReplaceCard(),
+        _buildManualOfflineSyncTile(),
       ],
     );
   }
@@ -2692,7 +3935,7 @@ ipconfig /flushdns | Out-Null
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
           Text(
-            'Offline Sync Code (Zero Network)',
+            _isUserRole ? 'Paste Admin Sync Code' : 'Offline Sync Code (Zero Network)',
             style: TextStyle(
               fontSize: 13.5,
               fontWeight: FontWeight.w600,
@@ -2701,55 +3944,58 @@ ipconfig /flushdns | Out-Null
           ),
           const SizedBox(height: 4),
           Text(
-            'Compact BLAKE3-authenticated sync code for filter lists and options',
+            _isUserRole
+                ? 'Paste the signed code or link provided by your Admin'
+                : 'Compact BLAKE3-authenticated sync code for filter lists and options',
             style: TextStyle(fontSize: 11.5, color: _textSub),
           ),
           const SizedBox(height: 8),
-          Container(
-            margin: const EdgeInsets.only(bottom: 8),
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-            decoration: BoxDecoration(
-              color: const Color(0xFF101418),
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: _borderSubtle),
-            ),
-            child: Row(
-              children: <Widget>[
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Text(
-                        'Include Security & Theme Settings',
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w600,
-                          color: _textMain,
+          if (!_isUserRole)
+            Container(
+              margin: const EdgeInsets.only(bottom: 8),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: const Color(0xFF101418),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: _borderSubtle),
+              ),
+              child: Row(
+                children: <Widget>[
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(
+                          'Include Security & Theme Settings',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            color: _textMain,
+                          ),
                         ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        _syncIncludeSettings
-                            ? 'Syncs Theme, Kill-Switch, Screen-Off & SafeSearch'
-                            : 'Syncs Filter Lists only (device settings preserved)',
-                        style: TextStyle(fontSize: 11, color: _textSub),
-                      ),
-                    ],
+                        const SizedBox(height: 2),
+                        Text(
+                          _syncIncludeSettings
+                              ? 'Syncs Theme, Kill-Switch, Screen-Off & SafeSearch'
+                              : 'Syncs Filter Lists only (device settings preserved)',
+                          style: TextStyle(fontSize: 11, color: _textSub),
+                        ),
+                      ],
+                    ),
                   ),
-                ),
-                _buildPillToggle(
-                  key: const Key('sync_include_settings_toggle'),
-                  value: _syncIncludeSettings,
-                  onChanged: (val) {
-                    setState(() {
-                      _syncIncludeSettings = val;
-                      _rebuildLocalSyncCode();
-                    });
-                  },
-                ),
-              ],
+                  _buildPillToggle(
+                    key: const Key('sync_include_settings_toggle'),
+                    value: _syncIncludeSettings,
+                    onChanged: (val) {
+                      setState(() {
+                        _syncIncludeSettings = val;
+                        _rebuildLocalSyncCode();
+                      });
+                    },
+                  ),
+                ],
+              ),
             ),
-          ),
           LayoutBuilder(
             builder: (BuildContext context, BoxConstraints constraints) {
               final copyBtn = _buildActionButton(
@@ -2765,132 +4011,42 @@ ipconfig /flushdns | Out-Null
               );
               final pasteBtn = _buildActionButton(
                 key: const Key('paste_sync_code_btn'),
-                label: 'Paste',
-                primary: false,
+                label: 'Connect',
+                primary: true,
                 onTap: () =>
-                    _inspectAndStageSyncCode(_syncCodeController.text),
-              );
-              final syncField = _buildMonoTextField(
-                key: const Key('offline_sync_code_input'),
-                controller: _syncCodeController,
-                hintText: 'PS1:...',
+                    _inspectAndStageSyncCode(_pasteSyncCodeController.text),
               );
 
-              if (constraints.maxWidth < 220) {
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
+              if (_isUserRole) {
+                final pasteField = _buildMonoTextField(
+                  key: const Key('offline_sync_code_input'),
+                  controller: _pasteSyncCodeController,
+                  hintText: 'Paste Admin PS1:... code',
+                );
+                return Row(
                   children: <Widget>[
-                    syncField,
-                    const SizedBox(height: 6),
-                    Row(
-                      children: <Widget>[
-                        Expanded(child: copyBtn),
-                        const SizedBox(width: 6),
-                        Expanded(child: pasteBtn),
-                      ],
-                    ),
+                    Expanded(child: pasteField),
+                    const SizedBox(width: 6),
+                    pasteBtn,
                   ],
                 );
               }
 
+              final exportField = _buildMonoTextField(
+                key: const Key('offline_sync_code_input'),
+                controller: _syncCodeController,
+                hintText: 'PS1:...',
+                readOnly: true,
+              );
+
               return Row(
                 children: <Widget>[
-                  Expanded(child: syncField),
+                  Expanded(child: exportField),
                   const SizedBox(width: 6),
                   copyBtn,
-                  const SizedBox(width: 6),
-                  pasteBtn,
                 ],
               );
             },
-          ),
-          const SizedBox(height: 10),
-          Row(
-            children: <Widget>[
-              Expanded(
-                child: _buildActionButton(
-                  key: const Key('sync_merge_btn'),
-                  label: 'Merge Custom Rules',
-                  primary: _syncApplyMode == SyncApplyMode.merge,
-                  onTap: () => _applyStagedSyncPayload(SyncApplyMode.merge),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: _buildActionButton(
-                  key: const Key('sync_replace_btn'),
-                  label: 'Replace All Settings',
-                  primary: _syncApplyMode == SyncApplyMode.replace,
-                  onTap: () => _applyStagedSyncPayload(SyncApplyMode.replace),
-                ),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildSyncPreviewMergeReplaceCard() {
-    final p = _inspectedSyncPayload!;
-    return Container(
-      key: const Key('sync_preview_card'),
-      margin: const EdgeInsets.only(bottom: 10),
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: _bgCard,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: _greenMain),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: <Widget>[
-              Expanded(
-                child: Text(
-                  'Verified Payload from ${p.devName}',
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w700,
-                    color: _greenMain,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              _buildRefBadge('Ed25519 OK'),
-            ],
-          ),
-          const SizedBox(height: 6),
-          Text(
-            'Catalog Refs: ${p.filterIds.map((id) => '#$id').join(', ')} · '
-            'Custom URLs: ${p.customFilterUrls.length} · '
-            'Custom Domains: ${p.customDomains.length}',
-            style: TextStyle(fontSize: 11.5, color: _textSub),
-          ),
-          const SizedBox(height: 10),
-          Row(
-            children: <Widget>[
-              Expanded(
-                child: _buildActionButton(
-                  key: const Key('confirm_merge_btn'),
-                  label: 'Apply Merge',
-                  primary: true,
-                  onTap: () => _applyStagedSyncPayload(SyncApplyMode.merge),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: _buildActionButton(
-                  key: const Key('confirm_replace_btn'),
-                  label: 'Apply Replace',
-                  primary: false,
-                  onTap: () => _applyStagedSyncPayload(SyncApplyMode.replace),
-                ),
-              ),
-            ],
           ),
         ],
       ),
@@ -2981,25 +4137,140 @@ ipconfig /flushdns | Out-Null
           value: _safeSearchEnabled,
           onChanged: (_) => _toggleSafeSearch(),
         ),
-        if (Platform.isAndroid)
+        if (_isAndroid)
           _buildSettingToggleCard(
             toggleKey: const Key('setting_android_notifications_toggle'),
-            title: 'VPN & DNS Status Notification',
-            subtitle: 'Silent notification showing VPN & DNS Blocker status',
+            title: 'Notifications',
+            subtitle:
+                'Show live VPN status notification (interruption alerts remain active)',
             value: _androidNotificationsEnabled,
             onChanged: (_) => _toggleAndroidNotifications(),
           ),
-        if (Platform.isWindows)
+        if (_isAndroid &&
+            !_androidNotificationsEnabled &&
+            !_alwaysOnVpnEnabled &&
+            !_batteryUnrestricted)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 9),
+            child: Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: _bgCard,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: _borderSubtle),
+              ),
+              child: Text(
+                'Tip: When status notification is off, enable Unrestricted Battery or Always-on VPN below so Android does not stop the shield in the background.',
+                style: TextStyle(fontSize: 11.5, color: _textSub),
+              ),
+            ),
+          ),
+        if (Platform.isWindows || Platform.isMacOS)
           _buildSettingToggleCard(
             toggleKey: const Key('setting_open_in_background_toggle'),
             title: 'Open in Background (System Tray)',
-            subtitle: 'Keep DNS server alive in Windows tray when closing window',
+            subtitle: 'Keep DNS server alive in tray when closing window',
             value: _openInBackground,
             onChanged: (_) => _toggleOpenInBackground(),
           ),
+        _buildSettingToggleCard(
+          toggleKey: const Key('setting_launch_at_startup_toggle'),
+          title: _isAndroid ? 'Start on Boot' : 'Launch at Startup',
+          subtitle: _isAndroid
+              ? 'Start DNS VPN shield automatically on reboot without opening UI'
+              : 'Launch automatically on login and restore active/inactive settings',
+          value: _launchAtStartup,
+          onChanged: (_) => _toggleLaunchAtStartup(),
+        ),
+        if (_isAndroid) _buildAndroidKeepAliveCard(),
+        _buildDeviceNameCard(),
+        _buildRoleSelectorCard(),
+        Padding(
+          padding: const EdgeInsets.only(bottom: 9),
+          child: SizedBox(
+            width: double.infinity,
+            child: _buildActionButton(
+              key: const Key('run_setup_guide_btn'),
+              label: 'Run Setup Guide',
+              primary: false,
+              onTap: () => setState(() {
+                _onboardingStep = 0;
+                _onboardingCompleted = false;
+              }),
+            ),
+          ),
+        ),
+        _buildSupportCard(),
         const SizedBox(height: 8),
         _buildDiagnosticsPanel(),
       ],
+    );
+  }
+
+  Widget _buildDeviceNameCard() {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 9),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: _bgCard,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: _borderSubtle),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text(
+            'Your Name / Device Name',
+            style: TextStyle(
+              fontSize: 13.5,
+              fontWeight: FontWeight.w600,
+              color: _textMain,
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            'Used to identify your device to the Admin and on Wi-Fi',
+            style: TextStyle(fontSize: 11.5, color: _textSub),
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: TextField(
+                  key: const Key('setting_device_name_input'),
+                  controller: _deviceNameController,
+                  style: TextStyle(fontSize: 13, color: _textMain),
+                  decoration: InputDecoration(
+                    hintText: 'e.g. Gilles-PC or Leo-Phone',
+                    hintStyle: TextStyle(fontSize: 12, color: _textSub),
+                    filled: true,
+                    fillColor: _bgInput,
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(8),
+                      borderSide: BorderSide(color: _borderSubtle),
+                    ),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(8),
+                      borderSide: BorderSide(color: _borderSubtle),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              _buildActionButton(
+                key: const Key('setting_device_name_save_btn'),
+                label: 'Save',
+                primary: true,
+                onTap: () => _saveDeviceName(_deviceNameController.text),
+              ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 
@@ -4191,7 +5462,7 @@ ipconfig /flushdns | Out-Null
             child: Column(
               children: <Widget>[
                 _buildDesktopPanelHeader(
-                  title: '1. Local Wi-Fi Sync (Opt-In Only) & Sync Code',
+                  title: '1. Wi-Fi Sync & Device Status',
                 ),
                 Expanded(
                   child: SingleChildScrollView(
@@ -4199,127 +5470,12 @@ ipconfig /flushdns | Out-Null
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: <Widget>[
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 10,
-                          ),
-                          decoration: BoxDecoration(
-                            color: _bgCard,
-                            borderRadius: BorderRadius.circular(8),
-                            border: Border.all(
-                              color: _greenMain.withValues(alpha: 0.3),
-                            ),
-                          ),
-                          child: Row(
-                            children: <Widget>[
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: <Widget>[
-                                    Text(
-                                      'Enable Local Wi-Fi Sync Listener',
-                                      style: TextStyle(
-                                        fontWeight: FontWeight.w600,
-                                        fontSize: 13,
-                                        color: _textMain,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 2),
-                                    Text(
-                                      'Disabled by default to prevent continuous requests or unwanted prompts',
-                                      style: TextStyle(
-                                        fontSize: 11.5,
-                                        color: _textSub,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              const SizedBox(width: 10),
-                              _buildPillToggle(
-                                key: const Key('lan_sync_toggle'),
-                                value: _lanSyncEnabled,
-                                onChanged: (_) => _toggleLanSync(),
-                              ),
-                            ],
-                          ),
-                        ),
-                        if (_lanSyncEnabled) ...<Widget>[
-                          const SizedBox(height: 12),
-                          Container(
-                            key: const Key('lan_nearby_panel'),
-                            padding: const EdgeInsets.all(12),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFF142219),
-                              borderRadius: BorderRadius.circular(8),
-                              border: Border.all(color: _greenMain),
-                            ),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: <Widget>[
-                                const Row(
-                                  children: <Widget>[
-                                    Icon(Icons.wifi_tethering, color: _greenMain, size: 16),
-                                    SizedBox(width: 8),
-                                    Expanded(
-                                      child: Text(
-                                        'Local Wi-Fi Sync Active (Port 15354)',
-                                        style: TextStyle(
-                                          fontWeight: FontWeight.w600,
-                                          color: _greenMain,
-                                          fontSize: 12.5,
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                                const SizedBox(height: 4),
-                                Text(
-                                  _lanPeers.isEmpty
-                                      ? 'No AdSinkDNS device found on this Wi-Fi network yet. Click Scan Wi-Fi.'
-                                      : 'Detected ${_lanPeers.length} device(s): ${_lanPeers.map((p) => '${p.devName} (${p.ip})').join(', ')}',
-                                  style: TextStyle(
-                                    fontSize: 11,
-                                    color: _textSub,
-                                  ),
-                                ),
-                                const SizedBox(height: 10),
-                                Row(
-                                  children: <Widget>[
-                                    Expanded(
-                                      child: _buildActionButton(
-                                        key: const Key('pc_send_to_phone_btn'),
-                                        label: _isSendingLanSync
-                                            ? 'Sending...'
-                                            : 'Send to Phone',
-                                        primary: true,
-                                        onTap: _isSendingLanSync
-                                            ? () {}
-                                            : _sendToActiveLanPeer,
-                                      ),
-                                    ),
-                                    const SizedBox(width: 8),
-                                    Expanded(
-                                      child: _buildActionButton(
-                                        key: const Key('pc_scan_wifi_btn'),
-                                        label: 'Scan Wi-Fi',
-                                        primary: false,
-                                        onTap: _refreshLanPeers,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                        const SizedBox(height: 10),
                         _buildSyncStatusMetadataCard(),
-                        const SizedBox(height: 10),
-                        _buildOfflineSyncCodeCard(),
-                        if (_inspectedSyncPayload != null)
-                          _buildSyncPreviewMergeReplaceCard(),
+                        _buildNearbyDevicesCard(
+                          sendKey: const Key('pc_send_to_phone_btn'),
+                          scanKey: const Key('pc_scan_wifi_btn'),
+                        ),
+                        _buildManualOfflineSyncTile(),
                       ],
                     ),
                   ),
@@ -4339,16 +5495,27 @@ ipconfig /flushdns | Out-Null
             child: Column(
               children: <Widget>[
                 _buildDesktopPanelHeader(
-                  title:
-                      '2. PC Pairing & Config QR Code (No PC Camera Required)',
+                  title: _isUserRole
+                      ? '2. Managed by Admin'
+                      : '2. Admin Pairing QR Code',
                 ),
                 Expanded(
                   child: Center(
                     child: SingleChildScrollView(
                       padding: const EdgeInsets.all(16),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: <Widget>[
+                      child: _isUserRole
+                          ? Text(
+                              'This device is in User mode.\nWait for an Admin device on the same Wi-Fi to push updates, or paste an Admin code in Manual / Offline Code.',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                color: _textSub,
+                                height: 1.5,
+                              ),
+                            )
+                          : Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: <Widget>[
                           if (!_pcQrCodeAuthorized) ...<Widget>[
                             Container(
                               key: const Key('pc_qr_guarded_box'),
@@ -4551,26 +5718,56 @@ ipconfig /flushdns | Out-Null
                         value: _safeSearchEnabled,
                         onChanged: (_) => _toggleSafeSearch(),
                       ),
-                      if (Platform.isWindows)
+                      if (Platform.isWindows || Platform.isMacOS)
                         _buildSettingToggleCard(
                           toggleKey:
                               const Key('setting_open_in_background_toggle'),
                           title: 'Open in Background (System Tray)',
                           subtitle:
-                              'Keep DNS server alive in Windows tray when closing window',
+                              'Keep DNS server alive in tray when closing window',
                           value: _openInBackground,
                           onChanged: (_) => _toggleOpenInBackground(),
                         ),
-                      if (Platform.isAndroid)
+                      _buildSettingToggleCard(
+                        toggleKey:
+                            const Key('setting_launch_at_startup_toggle'),
+                        title: _isAndroid
+                            ? 'Start on Boot'
+                            : 'Launch at Startup',
+                        subtitle: _isAndroid
+                            ? 'Start DNS VPN shield automatically on reboot without opening UI'
+                            : 'Launch automatically on login and restore active/inactive settings',
+                        value: _launchAtStartup,
+                        onChanged: (_) => _toggleLaunchAtStartup(),
+                      ),
+                      if (_isAndroid)
                         _buildSettingToggleCard(
                           toggleKey:
                               const Key('setting_android_notifications_toggle'),
-                          title: 'VPN & DNS Status Notification',
+                          title: 'Notifications',
                           subtitle:
-                              'Silent notification showing VPN & DNS Blocker status',
+                              'Show live VPN status notification (interruption alerts remain active)',
                           value: _androidNotificationsEnabled,
                           onChanged: (_) => _toggleAndroidNotifications(),
                         ),
+                      _buildDeviceNameCard(),
+        _buildRoleSelectorCard(),
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 9),
+                        child: SizedBox(
+                          width: double.infinity,
+                          child: _buildActionButton(
+                            key: const Key('run_setup_guide_btn'),
+                            label: 'Run Setup Guide',
+                            primary: false,
+                            onTap: () => setState(() {
+                              _onboardingStep = 0;
+                              _onboardingCompleted = false;
+                            }),
+                          ),
+                        ),
+                      ),
+                      _buildSupportCard(),
                     ],
                   ),
                 ),
@@ -4708,12 +5905,14 @@ ipconfig /flushdns | Out-Null
     required Key key,
     required TextEditingController controller,
     required String hintText,
+    bool readOnly = false,
   }) {
     return SizedBox(
       height: 36,
       child: TextField(
         key: key,
         controller: controller,
+        readOnly: readOnly,
         style: TextStyle(
           fontSize: 12,
           fontFamily: 'Consolas',
@@ -4996,4 +6195,113 @@ class QrMatrixPainter extends CustomPainter {
     return oldDelegate.matrixWidth != matrixWidth ||
         oldDelegate.modules.length != modules.length;
   }
+}
+
+class _BuyMeACoffeeLogoPainter extends CustomPainter {
+  const _BuyMeACoffeeLogoPainter();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width;
+    final h = size.height;
+    final stroke = Paint()
+      ..color = const Color(0xFF111827)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = w * 0.10
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+
+    final cupPath = Path()
+      ..moveTo(w * 0.22, h * 0.34)
+      ..lineTo(w * 0.72, h * 0.34)
+      ..lineTo(w * 0.65, h * 0.84)
+      ..quadraticBezierTo(w * 0.63, h * 0.90, w * 0.56, h * 0.90)
+      ..lineTo(w * 0.38, h * 0.90)
+      ..quadraticBezierTo(w * 0.31, h * 0.90, w * 0.29, h * 0.84)
+      ..close();
+
+    final fill = Paint()
+      ..color = const Color(0xFFFFDD00)
+      ..style = PaintingStyle.fill;
+    canvas.drawPath(cupPath, fill);
+    canvas.drawPath(cupPath, stroke);
+
+    // Handle
+    final handle = Path()
+      ..moveTo(w * 0.71, h * 0.43)
+      ..quadraticBezierTo(w * 0.88, h * 0.43, w * 0.88, h * 0.56)
+      ..quadraticBezierTo(w * 0.88, h * 0.68, w * 0.69, h * 0.68);
+    canvas.drawPath(handle, stroke);
+
+    // Lid / steam
+    canvas.drawLine(
+      Offset(w * 0.20, h * 0.28),
+      Offset(w * 0.74, h * 0.28),
+      stroke,
+    );
+    canvas.drawLine(
+      Offset(w * 0.38, h * 0.14),
+      Offset(w * 0.41, h * 0.21),
+      stroke,
+    );
+    canvas.drawLine(
+      Offset(w * 0.54, h * 0.12),
+      Offset(w * 0.57, h * 0.21),
+      stroke,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _BuyMeACoffeeLogoPainter oldDelegate) => false;
+}
+
+class _GitHubLogoPainter extends CustomPainter {
+  const _GitHubLogoPainter({this.color = const Color(0xFFE5E7EB)});
+
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width;
+    final h = size.height;
+    final paint = Paint()
+      ..color = color
+      ..style = PaintingStyle.fill;
+
+    // Octocat-style silhouette (head + ears + shoulders)
+    final path = Path()
+      ..moveTo(w * 0.50, h * 0.08)
+      ..cubicTo(w * 0.25, h * 0.08, w * 0.08, h * 0.26, w * 0.08, h * 0.50)
+      ..cubicTo(w * 0.08, h * 0.69, w * 0.20, h * 0.85, w * 0.37, h * 0.90)
+      ..cubicTo(w * 0.39, h * 0.91, w * 0.40, h * 0.89, w * 0.40, h * 0.87)
+      ..lineTo(w * 0.40, h * 0.79)
+      ..cubicTo(w * 0.28, h * 0.81, w * 0.25, h * 0.74, w * 0.25, h * 0.74)
+      ..cubicTo(w * 0.23, h * 0.69, w * 0.20, h * 0.68, w * 0.20, h * 0.68)
+      ..cubicTo(w * 0.16, h * 0.65, w * 0.21, h * 0.65, w * 0.21, h * 0.65)
+      ..cubicTo(w * 0.25, h * 0.65, w * 0.27, h * 0.70, w * 0.27, h * 0.70)
+      ..cubicTo(w * 0.31, h * 0.76, w * 0.37, h * 0.74, w * 0.40, h * 0.73)
+      ..cubicTo(w * 0.40, h * 0.70, w * 0.42, h * 0.68, w * 0.43, h * 0.67)
+      ..cubicTo(w * 0.33, h * 0.66, w * 0.24, h * 0.62, w * 0.24, h * 0.47)
+      ..cubicTo(w * 0.24, h * 0.42, w * 0.26, h * 0.39, w * 0.28, h * 0.36)
+      ..cubicTo(w * 0.27, h * 0.35, w * 0.26, h * 0.30, w * 0.28, h * 0.25)
+      ..cubicTo(w * 0.28, h * 0.25, w * 0.32, h * 0.24, w * 0.40, h * 0.29)
+      ..cubicTo(w * 0.43, h * 0.28, w * 0.47, h * 0.28, w * 0.50, h * 0.28)
+      ..cubicTo(w * 0.53, h * 0.28, w * 0.57, h * 0.28, w * 0.60, h * 0.29)
+      ..cubicTo(w * 0.68, h * 0.24, w * 0.72, h * 0.25, w * 0.72, h * 0.25)
+      ..cubicTo(w * 0.74, h * 0.30, w * 0.73, h * 0.35, w * 0.72, h * 0.36)
+      ..cubicTo(w * 0.74, h * 0.39, w * 0.76, h * 0.42, w * 0.76, h * 0.47)
+      ..cubicTo(w * 0.76, h * 0.62, w * 0.67, h * 0.66, w * 0.57, h * 0.67)
+      ..cubicTo(w * 0.59, h * 0.69, w * 0.60, h * 0.72, w * 0.60, h * 0.76)
+      ..lineTo(w * 0.60, h * 0.87)
+      ..cubicTo(w * 0.60, h * 0.89, w * 0.61, h * 0.91, w * 0.63, h * 0.90)
+      ..cubicTo(w * 0.80, h * 0.85, w * 0.92, h * 0.69, w * 0.92, h * 0.50)
+      ..cubicTo(w * 0.92, h * 0.26, w * 0.75, h * 0.08, w * 0.50, h * 0.08)
+      ..close();
+
+    canvas.drawPath(path, paint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _GitHubLogoPainter oldDelegate) =>
+      oldDelegate.color != color;
 }

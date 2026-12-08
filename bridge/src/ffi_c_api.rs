@@ -785,10 +785,34 @@ fn dispatch_ffi_action(action: &str, args: Value) -> Result<Value, BridgeError> 
             let state = rt.block_on(engine.set_open_in_background(enabled))?;
             ok_json(state)
         }
+        "set_launch_at_startup" => {
+            let engine = get_engine(req_u64(&args, "engine_id")?)?;
+            let enabled = req_bool(&args, "enabled")?;
+            let state = rt.block_on(engine.set_launch_at_startup(enabled))?;
+            ok_json(state)
+        }
         "set_android_notifications_enabled" => {
             let engine = get_engine(req_u64(&args, "engine_id")?)?;
             let enabled = req_bool(&args, "enabled")?;
             let state = rt.block_on(engine.set_android_notifications_enabled(enabled))?;
+            ok_json(state)
+        }
+        "set_device_role" => {
+            let engine = get_engine(req_u64(&args, "engine_id")?)?;
+            let role = req_str(&args, "role")?;
+            let state = rt.block_on(engine.set_device_role(role))?;
+            ok_json(state)
+        }
+        "set_onboarding_completed" => {
+            let engine = get_engine(req_u64(&args, "engine_id")?)?;
+            let completed = req_bool(&args, "completed")?;
+            let state = rt.block_on(engine.set_onboarding_completed(completed))?;
+            ok_json(state)
+        }
+        "set_device_name" => {
+            let engine = get_engine(req_u64(&args, "engine_id")?)?;
+            let name = req_str(&args, "name")?;
+            let state = rt.block_on(engine.set_device_name(name))?;
             ok_json(state)
         }
         other => Err(BridgeError::MalformedPayload(format!(

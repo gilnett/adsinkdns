@@ -576,3 +576,61 @@ fn ffi_dns_lookup_test_empty_domain_returns_malformed_payload_error() {
     assert_eq!(resp["ok"], json!(false));
     assert_eq!(resp["error_kind"], json!("MalformedPayload"));
 }
+
+#[test]
+fn ffi_launch_at_startup_and_desired_shield_state_persist_across_restart() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data_dir = dir.path().to_string_lossy().to_string();
+
+    // Session 1: enable startup + start protection, then shutdown (simulating reboot/crash)
+    let init1 = call_ffi(
+        "init",
+        &json!({ "data_dir": data_dir, "device_name": "Restart-Node", "dns_port": 0 }),
+    );
+    assert_eq!(init1["ok"], json!(true));
+    let id1 = init1["data"]["engine_id"].as_u64().expect("engine_id 1");
+
+    let startup_on = call_ffi(
+        "set_launch_at_startup",
+        &json!({ "engine_id": id1, "enabled": true }),
+    );
+    assert_eq!(startup_on["ok"], json!(true));
+    assert_eq!(startup_on["data"]["launch_at_startup"], json!(true));
+
+    let started = call_ffi("start_protection", &json!({ "engine_id": id1 }));
+    assert_eq!(started["ok"], json!(true));
+
+    let _ = call_ffi("shutdown", &json!({ "engine_id": id1 }));
+
+    // Session 2: reopen on same data_dir -> desired_shield_active & launch_at_startup preserved
+    let init2 = call_ffi(
+        "init",
+        &json!({ "data_dir": data_dir, "device_name": "Restart-Node", "dns_port": 0 }),
+    );
+    assert_eq!(init2["ok"], json!(true));
+    let id2 = init2["data"]["engine_id"].as_u64().expect("engine_id 2");
+
+    let dash2 = call_ffi("get_dashboard_state", &json!({ "engine_id": id2 }));
+    assert_eq!(dash2["ok"], json!(true));
+    assert_eq!(dash2["data"]["launch_at_startup"], json!(true));
+    assert_eq!(dash2["data"]["desired_shield_active"], json!(true));
+
+    // Explicitly stop protection, then restart -> desired_shield_active must stay false
+    let stopped = call_ffi("stop_protection", &json!({ "engine_id": id2 }));
+    assert_eq!(stopped["ok"], json!(true));
+    let _ = call_ffi("shutdown", &json!({ "engine_id": id2 }));
+
+    let init3 = call_ffi(
+        "init",
+        &json!({ "data_dir": data_dir, "device_name": "Restart-Node", "dns_port": 0 }),
+    );
+    assert_eq!(init3["ok"], json!(true));
+    let id3 = init3["data"]["engine_id"].as_u64().expect("engine_id 3");
+
+    let dash3 = call_ffi("get_dashboard_state", &json!({ "engine_id": id3 }));
+    assert_eq!(dash3["ok"], json!(true));
+    assert_eq!(dash3["data"]["launch_at_startup"], json!(true));
+    assert_eq!(dash3["data"]["desired_shield_active"], json!(false));
+
+    let _ = call_ffi("shutdown", &json!({ "engine_id": id3 }));
+}

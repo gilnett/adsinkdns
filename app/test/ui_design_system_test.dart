@@ -390,7 +390,7 @@ void main() {
 
         // Assert
         expect(
-          find.text('1. Local Wi-Fi Sync (Opt-In Only) & Sync Code'),
+          find.text('1. Wi-Fi Sync & Device Status'),
           findsOneWidget,
         );
         expect(errors, isEmpty);

@@ -279,7 +279,7 @@ class DnsVpnPacketCodecTest {
             DnsVpnPacketCodec.parseIpPacket(wrongPortTcp),
         )
 
-        val badOffsetTcp = buildRawIpv4TcpPacket(dataOffsetWords = 4)
+        val badOffsetTcp = buildRawIpv4TcpPacket(dataOffsetWords = 4, payload = ByteArray(4))
         assertEquals(
             DnsVpnPacketCodec.ParsedVpnPacket.Ignored(DnsVpnPacketCodec.PacketIgnoreReason.INVALID_TCP_DATA_OFFSET),
             DnsVpnPacketCodec.parseIpPacket(badOffsetTcp),

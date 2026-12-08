@@ -2,20 +2,26 @@ package com.adsinkdns.app.adsinkdns_app
 
 import android.Manifest
 import android.app.Activity
+import android.app.ActivityManager
+import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.hardware.camera2.CameraAccessException
 import android.hardware.camera2.CameraManager
-import android.net.ConnectivityManager
-import android.net.NetworkCapabilities
+import android.net.Uri
 import android.net.VpnService
 import android.os.Build
+import android.os.Bundle
+import android.os.PowerManager
+import android.provider.Settings
+import com.adsinkdns.app.AdSinkDnsVpnService
+import com.adsinkdns.app.BootAutoStartHelper
 import com.adsinkdns.app.ChannelContract
 import com.adsinkdns.app.DnsVpnPacketCodec
-import com.adsinkdns.app.AdSinkDnsVpnService
 import com.adsinkdns.app.QrCameraSessionBridge
 import com.adsinkdns.app.QrCaptureActivity
+import com.adsinkdns.app.VpnNotificationPolicy
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
@@ -31,6 +37,30 @@ class MainActivity : FlutterActivity() {
     private var pendingVpnDnsPort: Int = DnsVpnPacketCodec.DEFAULT_LOCAL_DNS_PORT
     private var pendingNotificationPermResult: MethodChannel.Result? = null
     private var notificationsEnabled: Boolean = true
+    private var isColdStartLaunch: Boolean = true
+    private var pendingInterruptionMessage: String? = null
+    private var restartShieldFromIntentPending: Boolean = false
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        AdSinkDnsVpnService.installUncaughtExceptionHandler(applicationContext)
+        notificationsEnabled = BootAutoStartHelper.readState(filesDir).notificationsEnabled
+        isColdStartLaunch = true
+        handleRestartShieldIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleRestartShieldIntent(intent)
+    }
+
+    private fun handleRestartShieldIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(ChannelContract.EXTRA_RESTART_SHIELD, false) == true) {
+            intent.removeExtra(ChannelContract.EXTRA_RESTART_SHIELD)
+            restartShieldFromIntentPending = true
+        }
+    }
 
     private var pendingPermissionResult: MethodChannel.Result? = null
     private var pendingCaptureResult: MethodChannel.Result? = null
@@ -47,6 +77,19 @@ class MainActivity : FlutterActivity() {
         ).setMethodCallHandler { call, result ->
             handleVpnMethodCall(call, result)
         }
+
+        EventChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            ChannelContract.VPN_METRICS_EVENT_CHANNEL,
+        ).setStreamHandler(object : EventChannel.StreamHandler {
+            override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                AdSinkDnsVpnService.setMetricsEventSink(events)
+            }
+
+            override fun onCancel(arguments: Any?) {
+                AdSinkDnsVpnService.setMetricsEventSink(null)
+            }
+        })
 
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
@@ -77,6 +120,7 @@ class MainActivity : FlutterActivity() {
         when (call.method) {
             ChannelContract.METHOD_START_VPN -> {
                 val requestedPort = call.argument<Int>(ChannelContract.ARG_DNS_PORT)
+                    ?: call.argument<Int>("dns_port")
                     ?: DnsVpnPacketCodec.DEFAULT_LOCAL_DNS_PORT
                 val dnsPort = if (requestedPort in 1..65535) {
                     requestedPort
@@ -99,6 +143,7 @@ class MainActivity : FlutterActivity() {
                         )
                     }
                     ChannelContract.VpnConsentCoordinator.StartAction.ALREADY_ACTIVE -> {
+                        AdSinkDnsVpnService.cancelAlertIfHealthy(this)
                         result.success(true)
                     }
                     ChannelContract.VpnConsentCoordinator.StartAction.START_SERVICE_IMMEDIATELY -> {
@@ -138,6 +183,39 @@ class MainActivity : FlutterActivity() {
                 result.success(isVpnActiveCrossProcess())
             }
 
+            ChannelContract.METHOD_RELOAD_VPN_CONFIG -> {
+                if (isVpnActiveCrossProcess()) {
+                    val reloadIntent = Intent(this, AdSinkDnsVpnService::class.java).apply {
+                        action = AdSinkDnsVpnService.ACTION_RELOAD_CONFIG
+                    }
+                    try {
+                        startService(reloadIntent)
+                    } catch (_: Exception) {
+                    }
+                }
+                result.success(true)
+            }
+
+            ChannelContract.METHOD_SET_LAUNCH_AT_STARTUP -> {
+                val enabled = call.argument<Boolean>(ChannelContract.ARG_ENABLED) ?: false
+                BootAutoStartHelper.updateState(filesDir) {
+                    it.copy(launchAtStartup = enabled)
+                }
+                result.success(true)
+            }
+
+            ChannelContract.METHOD_IS_LAUNCH_AT_STARTUP_ENABLED -> {
+                result.success(BootAutoStartHelper.readState(filesDir).launchAtStartup)
+            }
+
+            ChannelContract.METHOD_GET_NATIVE_DESIRED_SHIELD_STATE -> {
+                result.success(BootAutoStartHelper.readState(filesDir).desiredShieldActive)
+            }
+
+            ChannelContract.METHOD_GET_DATA_DIR -> {
+                result.success(filesDir.absolutePath)
+            }
+
             ChannelContract.METHOD_REQUEST_NOTIFICATION_PERMISSION -> {
                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
                     result.success(true)
@@ -158,14 +236,99 @@ class MainActivity : FlutterActivity() {
             ChannelContract.METHOD_SET_NOTIFICATIONS_ENABLED -> {
                 val enabled = call.argument<Boolean>(ChannelContract.ARG_ENABLED) ?: true
                 notificationsEnabled = enabled
+                BootAutoStartHelper.updateState(filesDir) {
+                    it.copy(notificationsEnabled = enabled)
+                }
                 if (isVpnActiveCrossProcess()) {
                     val intent = Intent(this, AdSinkDnsVpnService::class.java).apply {
                         action = AdSinkDnsVpnService.ACTION_SET_NOTIFICATIONS
                         putExtra(AdSinkDnsVpnService.EXTRA_NOTIFICATIONS_ENABLED, enabled)
                     }
                     startService(intent)
+                } else if (!enabled) {
+                    getSystemService(NotificationManager::class.java)
+                        ?.cancel(VpnNotificationPolicy.ONGOING_NOTIFICATION_ID)
                 }
                 result.success(true)
+            }
+
+            ChannelContract.METHOD_OPEN_EXTERNAL_URL -> {
+                val rawUrl = call.argument<String>(ChannelContract.ARG_URL)?.trim() ?: ""
+                if (!rawUrl.startsWith("https://")) {
+                    result.error("INVALID_URL", "Only https:// URLs are allowed", null)
+                    return
+                }
+                try {
+                    val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse(rawUrl)).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    startActivity(viewIntent)
+                    result.success(true)
+                } catch (e: Exception) {
+                    result.error("OPEN_URL_FAILED", e.message ?: "Failed to open URL", null)
+                }
+            }
+
+            ChannelContract.METHOD_OPEN_VPN_SETTINGS -> {
+                val vpnIntent = Intent(Settings.ACTION_VPN_SETTINGS).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                try {
+                    startActivity(vpnIntent)
+                    result.success(true)
+                } catch (_: Exception) {
+                    try {
+                        val fallback = Intent(Settings.ACTION_WIRELESS_SETTINGS).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        startActivity(fallback)
+                        result.success(true)
+                    } catch (e: Exception) {
+                        result.error("OPEN_VPN_SETTINGS_FAILED", e.message ?: "Failed to open VPN settings", null)
+                    }
+                }
+            }
+
+            ChannelContract.METHOD_OPEN_BATTERY_SETTINGS -> {
+                val detailsIntent = Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:$packageName"),
+                ).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                try {
+                    startActivity(detailsIntent)
+                    result.success(true)
+                } catch (e: Exception) {
+                    result.error("OPEN_BATTERY_SETTINGS_FAILED", e.message ?: "Failed to open app settings", null)
+                }
+            }
+
+            ChannelContract.METHOD_GET_KEEP_ALIVE_STATUS -> {
+                val alwaysOnBySetting = try {
+                    Settings.Secure.getString(contentResolver, "always_on_vpn_app") == packageName
+                } catch (_: Exception) {
+                    false
+                }
+                val alwaysOnByService = BootAutoStartHelper.readState(filesDir).alwaysOnVpnEnabled
+                val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+                val batteryUnrestricted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    pm?.isIgnoringBatteryOptimizations(packageName) == true
+                } else {
+                    true
+                }
+                result.success(
+                    mapOf(
+                        "alwaysOnVpn" to (alwaysOnBySetting || alwaysOnByService),
+                        "batteryUnrestricted" to batteryUnrestricted,
+                    ),
+                )
+            }
+
+            ChannelContract.METHOD_GET_PENDING_INTERRUPTION_CAUSE -> {
+                val msg = pendingInterruptionMessage
+                pendingInterruptionMessage = null
+                result.success(msg)
             }
 
             else -> result.notImplemented()
@@ -173,31 +336,32 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun isVpnActiveCrossProcess(): Boolean {
-        if (AdSinkDnsVpnService.isRunning.get()) return true
-        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
-        @Suppress("DEPRECATION")
-        return cm.allNetworks.any { network ->
-            cm.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
-        }
+        return AdSinkDnsVpnService.isRunning.get()
     }
 
-    private fun startVpnServiceWithResult(dnsPort: Int, result: MethodChannel.Result) {
+    private fun startVpnServiceWithResult(dnsPort: Int, result: MethodChannel.Result?) {
+        val useForegroundStart = notificationsEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
         val intent = Intent(this, AdSinkDnsVpnService::class.java).apply {
             action = AdSinkDnsVpnService.ACTION_START
             putExtra(AdSinkDnsVpnService.EXTRA_DNS_PORT, dnsPort)
             putExtra(AdSinkDnsVpnService.EXTRA_NOTIFICATIONS_ENABLED, notificationsEnabled)
+            putExtra(AdSinkDnsVpnService.EXTRA_STARTED_AS_FGS, useForegroundStart)
+            putExtra(AdSinkDnsVpnService.EXTRA_FORCE_RESTART_ENGINE, true)
         }
+        AdSinkDnsVpnService.isStarting.set(true)
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            if (useForegroundStart) {
                 startForegroundService(intent)
             } else {
                 startService(intent)
             }
-            result.success(true)
+            result?.success(true)
         } catch (e: SecurityException) {
-            result.error("VPN_START_FAILED", e.message ?: "SecurityException starting VPN", null)
+            AdSinkDnsVpnService.isStarting.set(false)
+            result?.error("VPN_START_FAILED", e.message ?: "SecurityException starting VPN", null)
         } catch (e: IllegalStateException) {
-            result.error("VPN_START_FAILED", e.message ?: "IllegalStateException starting VPN", null)
+            AdSinkDnsVpnService.isStarting.set(false)
+            result?.error("VPN_START_FAILED", e.message ?: "IllegalStateException starting VPN", null)
         }
     }
 
@@ -354,9 +518,7 @@ class MainActivity : FlutterActivity() {
             ChannelContract.VpnConsentCoordinator.ActivityResultDecision.CONSENT_GRANTED_START_SERVICE -> {
                 val pending = pendingVpnResult
                 pendingVpnResult = null
-                if (pending != null) {
-                    startVpnServiceWithResult(pendingVpnDnsPort, pending)
-                }
+                startVpnServiceWithResult(pendingVpnDnsPort, pending)
                 return
             }
             ChannelContract.VpnConsentCoordinator.ActivityResultDecision.CONSENT_DENIED -> {
@@ -449,7 +611,131 @@ class MainActivity : FlutterActivity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (restartShieldFromIntentPending) {
+            restartShieldFromIntentPending = false
+            isColdStartLaunch = false
+            triggerRestartShieldFromAlertIntent()
+            return
+        }
+        reconcileStaleVpnNotification()
+        isColdStartLaunch = false
+    }
+
+    private fun triggerRestartShieldFromAlertIntent() {
+        val state = BootAutoStartHelper.readState(filesDir)
+        notificationsEnabled = state.notificationsEnabled
+        val prepareIntent = try {
+            VpnService.prepare(this)
+        } catch (_: Exception) {
+            null
+        }
+        if (prepareIntent == null) {
+            startVpnServiceWithResult(state.dnsPort, null)
+            return
+        }
+        val action = vpnConsentCoordinator.onStartRequested(
+            needsConsentDialog = true,
+            isAlreadyActive = isVpnActiveCrossProcess(),
+        )
+        if (action == ChannelContract.VpnConsentCoordinator.StartAction.LAUNCH_CONSENT_INTENT) {
+            pendingVpnDnsPort = state.dnsPort
+            pendingVpnResult = null
+            try {
+                @Suppress("DEPRECATION")
+                startActivityForResult(prepareIntent, ChannelContract.REQUEST_CODE_VPN_PREPARE)
+            } catch (_: Exception) {
+                vpnConsentCoordinator.reset()
+            }
+        }
+    }
+
+    private fun detectUnhandledExitCause(
+        lastHandledExitTimestamp: Long,
+    ): Pair<VpnNotificationPolicy.TerminationCause, Long>? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            return null
+        }
+        return try {
+            val am = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return null
+            val reasons = am.getHistoricalProcessExitReasons(packageName, 0, 5)
+            val exitInfo = reasons.firstOrNull {
+                it.processName == packageName || it.processName.endsWith(":vpn")
+            } ?: return null
+            if (exitInfo.timestamp <= lastHandledExitTimestamp) {
+                return null
+            }
+            val cause = VpnNotificationPolicy.classifyExitReason(exitInfo.reason, exitInfo.description)
+            Pair(cause, exitInfo.timestamp)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun reconcileStaleVpnNotification() {
+        try {
+            val state = BootAutoStartHelper.readState(filesDir)
+            val hasConsent = try {
+                VpnService.prepare(this) == null
+            } catch (_: Exception) {
+                false
+            }
+            val detected = if (!isVpnActiveCrossProcess() && state.desiredShieldActive) {
+                detectUnhandledExitCause(state.lastHandledExitTimestamp)
+            } else {
+                null
+            }
+            val cause = detected?.first ?: VpnNotificationPolicy.TerminationCause.UNKNOWN_SYSTEM_KILL
+            val alert = VpnNotificationPolicy.buildInterruptedAlertDecision(
+                cause = cause,
+                desiredShieldActive = state.desiredShieldActive,
+            )
+            val plan = VpnNotificationPolicy.evaluateColdStartReconciliation(
+                isColdStartLaunch = isColdStartLaunch,
+                desiredShieldActive = state.desiredShieldActive,
+                vpnTransportActive = isVpnActiveCrossProcess(),
+                vpnStartInFlight = AdSinkDnsVpnService.isStarting.get(),
+                hasConsent = hasConsent,
+                hasLiveDegradedCause = AdSinkDnsVpnService.hasLiveDegradedCause(),
+                interruptionMessage = if (alert.shouldNotify) alert.message else null,
+            )
+            if (plan.shouldCancelZombieOngoing41001) {
+                try {
+                    stopService(Intent(this, AdSinkDnsVpnService::class.java))
+                } catch (_: Exception) {
+                }
+                getSystemService(NotificationManager::class.java)
+                    ?.cancel(VpnNotificationPolicy.ONGOING_NOTIFICATION_ID)
+            }
+            if (plan.shouldCancelStaleAlert41002) {
+                AdSinkDnsVpnService.cancelAlertIfHealthy(this)
+            }
+            if (detected != null && (plan.shouldPostAlert41002Now || plan.pendingBannerMessage != null)) {
+                BootAutoStartHelper.updateState(filesDir) {
+                    it.copy(lastHandledExitTimestamp = detected.second)
+                }
+            }
+            if (plan.shouldPostAlert41002Now && alert.shouldNotify) {
+                AdSinkDnsVpnService.showProtectionInterruptedAlert(
+                    context = this,
+                    title = alert.title,
+                    message = alert.message,
+                    dnsPort = state.dnsPort,
+                    notificationsEnabled = state.notificationsEnabled,
+                    cause = cause,
+                    showRestartAction = alert.showRestartAction,
+                    cancelOngoing = alert.shouldCancelOngoingNotification,
+                )
+            } else {
+                pendingInterruptionMessage = plan.pendingBannerMessage
+            }
+        } catch (_: Exception) {
+        }
+    }
+
     override fun onDestroy() {
+        AdSinkDnsVpnService.setMetricsEventSink(null)
         QrCameraSessionBridge.setOnLiveClosedCallback(null)
         QrCameraSessionBridge.setEventSink(null)
         vpnConsentCoordinator.reset()

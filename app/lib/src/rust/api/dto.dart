@@ -528,6 +528,7 @@ class RecentDnsQueryDto {
 class DashboardStateDto {
   const DashboardStateDto({
     this.appVersion = '0.2.2',
+    this.deviceName = 'AdSinkDNS',
     required this.shieldActive,
     required this.status,
     required this.dnsListenAddr,
@@ -541,7 +542,11 @@ class DashboardStateDto {
     required this.lanSyncEnabled,
     this.autoSyncEnabled = false,
     this.openInBackground = false,
+    this.launchAtStartup = false,
+    this.desiredShieldActive = false,
     this.androidNotificationsEnabled = true,
+    this.deviceRole = 'admin',
+    this.onboardingCompleted = false,
     this.lastSyncAtUnix,
     this.lastSyncPeerId,
     this.lastSyncPeerName,
@@ -565,6 +570,7 @@ class DashboardStateDto {
 
     return DashboardStateDto(
       appVersion: (json['app_version'] ?? json['appVersion'] ?? '0.2.2').toString(),
+      deviceName: (json['device_name'] ?? json['deviceName'] ?? 'AdSinkDNS').toString(),
       shieldActive: _parseBool(json['shield_active'] ?? json['shieldActive']),
       status: ProtectionStatus.fromJson(json['status']),
       dnsListenAddr: (json['dns_listen_addr'] ?? json['dnsListenAddr'] ?? '127.0.0.1:15353').toString(),
@@ -578,9 +584,19 @@ class DashboardStateDto {
       lanSyncEnabled: _parseBool(json['lan_sync_enabled'] ?? json['lanSyncEnabled'], false),
       autoSyncEnabled: _parseBool(json['auto_sync_enabled'] ?? json['autoSyncEnabled'], false),
       openInBackground: _parseBool(json['open_in_background'] ?? json['openInBackground'], false),
+      launchAtStartup: _parseBool(json['launch_at_startup'] ?? json['launchAtStartup'], false),
+      desiredShieldActive: _parseBool(
+        json['desired_shield_active'] ?? json['desiredShieldActive'],
+        false,
+      ),
       androidNotificationsEnabled: _parseBool(
         json['android_notifications_enabled'] ?? json['androidNotificationsEnabled'],
         true,
+      ),
+      deviceRole: (json['device_role'] ?? json['deviceRole'] ?? 'admin').toString(),
+      onboardingCompleted: _parseBool(
+        json['onboarding_completed'] ?? json['onboardingCompleted'],
+        false,
       ),
       lastSyncAtUnix: (json['last_sync_at_unix'] ?? json['lastSyncAtUnix']) == null
           ? null
@@ -609,6 +625,7 @@ class DashboardStateDto {
   }
 
   final String appVersion;
+  final String deviceName;
   final bool shieldActive;
   final ProtectionStatus status;
   final String dnsListenAddr;
@@ -622,7 +639,11 @@ class DashboardStateDto {
   final bool lanSyncEnabled;
   final bool autoSyncEnabled;
   final bool openInBackground;
+  final bool launchAtStartup;
+  final bool desiredShieldActive;
   final bool androidNotificationsEnabled;
+  final String deviceRole;
+  final bool onboardingCompleted;
   final int? lastSyncAtUnix;
   final String? lastSyncPeerId;
   final String? lastSyncPeerName;
@@ -777,6 +798,7 @@ class LanPeerDto {
   const LanPeerDto({
     required this.devId,
     required this.devName,
+    this.role = 'user',
     required this.ip,
     required this.port,
     required this.lastSeenSecsAgo,
@@ -786,6 +808,7 @@ class LanPeerDto {
     return LanPeerDto(
       devId: (json['dev_id'] ?? json['devId'] ?? '').toString(),
       devName: (json['dev_name'] ?? json['devName'] ?? 'Unknown').toString(),
+      role: (json['role'] ?? 'user').toString(),
       ip: (json['ip'] ?? '').toString(),
       port: _parseInt(json['port'], 15354),
       lastSeenSecsAgo: _parseInt(json['last_seen_secs_ago'] ?? json['lastSeenSecsAgo'], 0),
@@ -794,6 +817,7 @@ class LanPeerDto {
 
   final String devId;
   final String devName;
+  final String role;
   final String ip;
   final int port;
   final int lastSeenSecsAgo;

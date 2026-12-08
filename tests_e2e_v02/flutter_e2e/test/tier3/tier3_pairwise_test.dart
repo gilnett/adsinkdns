@@ -339,6 +339,8 @@ void main() {
       // Assert
       expectNoOverflowOrFrameworkErrors(tester, captured);
       expect(find.byKey(const Key('pc_qr_guarded_box')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('manual_offline_sync_tile')));
+      await pumpFrames(tester, duration: const Duration(milliseconds: 100));
       expect(find.byKey(const Key('offline_sync_code_input')), findsOneWidget);
       expect(find.text('Live DNS Query Log'), findsNothing);
     });

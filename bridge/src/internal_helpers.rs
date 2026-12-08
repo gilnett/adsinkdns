@@ -160,7 +160,7 @@ pub struct StagedTransfer {
 
 pub struct EngineInner {
     pub dev_id: String,
-    pub device_name: String,
+    pub device_name: RwLock<String>,
     pub data_dir: PathBuf,
     pub dns_port: u16,
     pub p2p_port: u16,
@@ -174,7 +174,11 @@ pub struct EngineInner {
     pub lan_sync_enabled: AtomicBool,
     pub auto_sync_enabled: AtomicBool,
     pub open_in_background: AtomicBool,
+    pub launch_at_startup: AtomicBool,
+    pub desired_shield_active: AtomicBool,
     pub android_notifications_enabled: AtomicBool,
+    pub device_role: RwLock<String>,
+    pub onboarding_completed: AtomicBool,
     pub last_sync_at_unix: Mutex<Option<u64>>,
     pub last_sync_peer_id: Mutex<Option<String>>,
     pub last_sync_peer_name: Mutex<Option<String>>,
@@ -211,6 +215,13 @@ pub struct EngineInner {
 }
 
 impl EngineInner {
+    pub fn device_name_str(&self) -> String {
+        self.device_name
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
     pub fn ensure_not_shutdown(&self) -> Result<(), BridgeError> {
         if self.is_shutdown.load(Ordering::SeqCst) {
             return Err(BridgeError::Network(
@@ -365,7 +376,7 @@ impl EngineInner {
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let settings = AppSettings {
-            device_name: self.device_name.clone(),
+            device_name: self.device_name_str(),
             theme: match theme {
                 ThemeModePreference::Dark => ThemePreference::Dark,
                 ThemeModePreference::Light => ThemePreference::Light,
@@ -413,9 +424,17 @@ impl EngineInner {
             allowlist: guard.allowlist_rules(),
             auto_sync_enabled: self.auto_sync_enabled.load(Ordering::Relaxed),
             open_in_background: self.open_in_background.load(Ordering::Relaxed),
+            launch_at_startup: self.launch_at_startup.load(Ordering::Relaxed),
+            desired_shield_active: Some(self.desired_shield_active.load(Ordering::Relaxed)),
             android_notifications_enabled: self
                 .android_notifications_enabled
                 .load(Ordering::Relaxed),
+            device_role: self
+                .device_role
+                .read()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone(),
+            onboarding_completed: self.onboarding_completed.load(Ordering::Relaxed),
             last_sync_at_unix: *self
                 .last_sync_at_unix
                 .lock()
@@ -601,14 +620,20 @@ pub async fn init_engine_inner(
     for id in 1..=5u16 {
         let should_enable = v02_cfg.enabled_catalog_ids.contains(&id);
         let _ = dns_engine.toggle_catalog_entry(id, should_enable);
-        if let Ok(Some(cached)) = store.load_cached_filter_domains(&format!("catalog_{id}")) {
+        if let Ok(Some(cached)) = store.load_cached_filter_domains(&format!("v2_catalog_{id}")) {
             let cached_vec: Vec<String> = cached.into_iter().collect();
             let _ = dns_engine.restore_catalog_cached_domains(id, &cached_vec);
+        }
+        if let Ok(Some(cached_exc)) =
+            store.load_cached_filter_domains(&format!("v2_catalog_{id}_exc"))
+        {
+            let exc_vec: Vec<String> = cached_exc.into_iter().collect();
+            let _ = dns_engine.restore_catalog_cached_exceptions(id, &exc_vec);
         }
     }
     for custom in &v02_cfg.custom_filter_urls {
         let cached_vec: Vec<String> = store
-            .load_cached_filter_domains(&custom.url)
+            .load_cached_filter_domains(&format!("v2_custom_{}", custom.url))
             .ok()
             .flatten()
             .map(|s| s.into_iter().collect())
@@ -619,6 +644,12 @@ pub async fn init_engine_inner(
             custom.rules_count,
             &cached_vec,
         );
+        if let Ok(Some(cached_exc)) =
+            store.load_cached_filter_domains(&format!("v2_custom_exc_{}", custom.url))
+        {
+            let exc_vec: Vec<String> = cached_exc.into_iter().collect();
+            let _ = dns_engine.restore_custom_list_cached_exceptions(&custom.url, &exc_vec);
+        }
     }
     for dom in &v02_cfg.custom_domains {
         let _ = dns_engine.restore_custom_domain_entry(dom, true);
@@ -680,7 +711,15 @@ pub async fn init_engine_inner(
 
     let inner = Arc::new(EngineInner {
         dev_id: dev_id.clone(),
-        device_name,
+        device_name: RwLock::new(
+            if (settings.device_name.trim().is_empty() || settings.device_name == "AdSinkDNS")
+                && !device_name.trim().is_empty()
+            {
+                device_name
+            } else {
+                settings.device_name.clone()
+            },
+        ),
         data_dir: path,
         dns_port,
         p2p_port,
@@ -694,7 +733,15 @@ pub async fn init_engine_inner(
         lan_sync_enabled: AtomicBool::new(v02_cfg.lan_sync_enabled),
         auto_sync_enabled: AtomicBool::new(v02_cfg.auto_sync_enabled),
         open_in_background: AtomicBool::new(v02_cfg.open_in_background),
+        launch_at_startup: AtomicBool::new(v02_cfg.launch_at_startup),
+        desired_shield_active: AtomicBool::new(
+            v02_cfg
+                .desired_shield_active
+                .unwrap_or(settings.protection_enabled),
+        ),
         android_notifications_enabled: AtomicBool::new(v02_cfg.android_notifications_enabled),
+        device_role: RwLock::new(v02_cfg.device_role.clone()),
+        onboarding_completed: AtomicBool::new(v02_cfg.onboarding_completed),
         last_sync_at_unix: Mutex::new(v02_cfg.last_sync_at_unix),
         last_sync_peer_id: Mutex::new(v02_cfg.last_sync_peer_id.clone()),
         last_sync_peer_name: Mutex::new(v02_cfg.last_sync_peer_name.clone()),
@@ -789,22 +836,27 @@ fn spawn_background_filter_hydration(inner: &Arc<EngineInner>) {
             })
             .await;
             if let Ok(Ok(content)) = fetch_res {
-                let mut cached_domains = Vec::new();
-                {
+                let parsed = {
                     let mut guard = eng_now
                         .dns_filter
                         .write()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    if guard.import_url_rules(&id.to_string(), &content).is_ok() {
-                        cached_domains = guard.catalog_cached_domains(id);
+                    guard
+                        .import_url_rules_returning_parsed(&id.to_string(), &content)
+                        .ok()
+                };
+                if let Some((blocked_set, exc_set)) = parsed {
+                    if !blocked_set.is_empty() {
+                        let _ = eng_now
+                            .store
+                            .save_cached_filter_domains(&format!("v2_catalog_{id}"), &blocked_set);
                     }
-                }
-                if !cached_domains.is_empty() {
-                    let set: std::collections::HashSet<String> =
-                        cached_domains.into_iter().collect();
-                    let _ = eng_now
-                        .store
-                        .save_cached_filter_domains(&format!("catalog_{id}"), &set);
+                    if !exc_set.is_empty() {
+                        let _ = eng_now.store.save_cached_filter_domains(
+                            &format!("v2_catalog_{id}_exc"),
+                            &exc_set,
+                        );
+                    }
                 }
             }
         }
@@ -822,21 +874,27 @@ fn spawn_background_filter_hydration(inner: &Arc<EngineInner>) {
             })
             .await;
             if let Ok(Ok(content)) = fetch_res {
-                let mut cached_domains = Vec::new();
-                {
+                let parsed = {
                     let mut guard = eng_now
                         .dns_filter
                         .write()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    if guard.import_url_rules(&url, &content).is_ok() {
-                        cached_domains = guard.custom_list_cached_domains(&url);
+                    guard
+                        .import_url_rules_returning_parsed(&url, &content)
+                        .ok()
+                };
+                if let Some((blocked_set, exc_set)) = parsed {
+                    if !blocked_set.is_empty() {
+                        let _ = eng_now
+                            .store
+                            .save_cached_filter_domains(&format!("v2_custom_{url}"), &blocked_set);
+                        let _ = eng_now.persist_dns_rules();
                     }
-                }
-                if !cached_domains.is_empty() {
-                    let set: std::collections::HashSet<String> =
-                        cached_domains.into_iter().collect();
-                    let _ = eng_now.store.save_cached_filter_domains(&url, &set);
-                    let _ = eng_now.persist_dns_rules();
+                    if !exc_set.is_empty() {
+                        let _ = eng_now
+                            .store
+                            .save_cached_filter_domains(&format!("v2_custom_exc_{url}"), &exc_set);
+                    }
                 }
             }
         }
@@ -1087,7 +1145,9 @@ pub async fn start_protection_inner(inner: &Arc<EngineInner>) -> Result<EngineSt
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         *st = ProtectionStatus::Active;
     }
+    inner.desired_shield_active.store(true, Ordering::Relaxed);
     let _ = inner.persist_settings();
+    let _ = inner.persist_dns_rules();
     inner.broadcast_state();
     Ok(inner.snapshot_state())
 }
@@ -1151,7 +1211,9 @@ pub async fn stop_protection_inner(inner: &Arc<EngineInner>) -> Result<EngineSta
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         *st = ProtectionStatus::Idle;
     }
+    inner.desired_shield_active.store(false, Ordering::Relaxed);
     let _ = inner.persist_settings();
+    let _ = inner.persist_dns_rules();
     inner.broadcast_state();
     Ok(inner.snapshot_state())
 }
@@ -1296,7 +1358,7 @@ pub fn create_qr_payload_inner(inner: &Arc<EngineInner>) -> Result<QrPayloadDto,
     inner.ensure_not_shutdown()?;
     let payload = QrPairingPayload::create(
         inner.dev_id.clone(),
-        inner.device_name.clone(),
+        inner.device_name_str(),
         "127.0.0.1".to_string(),
         inner.p2p_port,
         &inner.identity,
@@ -1444,7 +1506,7 @@ pub async fn connect_peer_manual_inner(
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(peer_eng) = reg.get(&format!("{parsed_ip}:{port}")) {
-            (peer_eng.dev_id.clone(), peer_eng.device_name.clone())
+            (peer_eng.dev_id.clone(), peer_eng.device_name_str())
         } else {
             (
                 format!("dev_{}", &peer_pk_hex[..12]),
@@ -2864,6 +2926,7 @@ pub fn get_dashboard_state_inner(
 
     Ok(DashboardStateDto {
         app_version: env!("CARGO_PKG_VERSION").to_string(),
+        device_name: inner.device_name_str(),
         shield_active,
         status,
         dns_listen_addr,
@@ -2877,7 +2940,11 @@ pub fn get_dashboard_state_inner(
         lan_sync_enabled: v02_snapshot.lan_sync_enabled,
         auto_sync_enabled: v02_snapshot.auto_sync_enabled,
         open_in_background: v02_snapshot.open_in_background,
+        launch_at_startup: v02_snapshot.launch_at_startup,
+        desired_shield_active: inner.desired_shield_active.load(Ordering::Relaxed),
         android_notifications_enabled: v02_snapshot.android_notifications_enabled,
+        device_role: v02_snapshot.device_role,
+        onboarding_completed: v02_snapshot.onboarding_completed,
         last_sync_at_unix: v02_snapshot.last_sync_at_unix,
         last_sync_peer_id: v02_snapshot.last_sync_peer_id,
         last_sync_peer_name: v02_snapshot.last_sync_peer_name,
@@ -3180,14 +3247,20 @@ pub fn config_sync_export_inner(
 
     let lan_enabled = inner.lan_sync_enabled.load(Ordering::Relaxed);
     let (lan_ip, lan_port) = if lan_enabled {
-        (Some("192.168.1.42".to_string()), Some(inner.p2p_port))
+        let tcp_port = inner
+            .lan_tcp_port
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .unwrap_or(inner.p2p_port);
+        (Some("192.168.1.42".to_string()), Some(tcp_port))
     } else {
         (None, None)
     };
 
+    let dev_name_now = inner.device_name_str();
     let payload = QrConfigSyncPayload::create_signed(
         &inner.identity,
-        &inner.device_name,
+        &dev_name_now,
         inner.current_unix_secs(),
         flags,
         filter_ids,
@@ -3295,6 +3368,15 @@ pub fn config_sync_apply_inner(
             .store(payload.safe_search(), Ordering::Relaxed);
     }
 
+    *inner
+        .last_sync_at_unix
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = Some(now);
+    *inner
+        .last_sync_peer_name
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = Some(payload.dev_name.clone());
+
     inner.persist_dns_rules()?;
     inner.persist_firewall_rules()?;
     inner.persist_settings()?;
@@ -3318,33 +3400,41 @@ pub fn start_lan_sync_services(inner: &Arc<EngineInner>, tcp_port: u16) -> Resul
         }
     }
 
+    let std_listener = std::net::TcpListener::bind(("0.0.0.0", tcp_port))
+        .or_else(|_| std::net::TcpListener::bind(("0.0.0.0", 0)))
+        .map_err(|e| BridgeError::Network(format!("LAN TCP bind failed: {e}")))?;
+    std_listener
+        .set_nonblocking(true)
+        .map_err(|e| BridgeError::Network(format!("LAN TCP nonblocking failed: {e}")))?;
+    let actual_port = std_listener
+        .local_addr()
+        .map(|a| a.port())
+        .unwrap_or(tcp_port);
+
     let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
     *inner
         .lan_tcp_shutdown_tx
         .lock()
         .unwrap_or_else(|p| p.into_inner()) = Some(shutdown_tx);
-    *inner.lan_tcp_port.lock().unwrap_or_else(|p| p.into_inner()) = Some(tcp_port);
+    *inner.lan_tcp_port.lock().unwrap_or_else(|p| p.into_inner()) = Some(actual_port);
 
     let eng_weak = Arc::downgrade(inner);
     let dev_id = inner.dev_id.clone();
-    let device_name = inner.device_name.clone();
+    let device_name = inner.device_name_str();
     let identity = inner.identity.clone();
 
     global_runtime().spawn(async move {
-        let listener = match TcpListener::bind(("0.0.0.0", tcp_port)).await {
+        let listener = match TcpListener::from_std(std_listener) {
             Ok(l) => l,
-            Err(_) => match TcpListener::bind(("0.0.0.0", 0)).await {
-                Ok(l) => l,
-                Err(_) => return,
-            },
+            Err(_) => return,
         };
-        let actual_port = listener.local_addr().map(|a| a.port()).unwrap_or(tcp_port);
         if let Some(eng) = eng_weak.upgrade() {
-            *eng.lan_tcp_port.lock().unwrap_or_else(|p| p.into_inner()) = Some(actual_port);
             let disc_cfg = DiscoveryConfig::lan(dev_id, device_name, actual_port, &identity);
-            if let Ok(disc) = LanDiscoveryService::bind(disc_cfg).await {
-                *eng.lan_discovery.lock().unwrap_or_else(|p| p.into_inner()) = Some(disc);
-            }
+            tokio::spawn(async move {
+                if let Ok(disc) = LanDiscoveryService::bind(disc_cfg).await {
+                    *eng.lan_discovery.lock().unwrap_or_else(|p| p.into_inner()) = Some(disc);
+                }
+            });
         }
 
         loop {
@@ -3389,7 +3479,32 @@ async fn handle_incoming_lan_sync(
     let inspect_res = config_sync_inspect_inner(inner, payload.clone());
     match inspect_res {
         Ok(inspected) => {
-            if let Err(err) = config_sync_apply_inner(inner, payload, "merge".to_string()) {
+            let local_role = inner
+                .device_role
+                .read()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone();
+            if local_role.eq_ignore_ascii_case("user") {
+                let approved_admin = inner
+                    .last_sync_peer_name
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .clone();
+                let is_authorized = approved_admin
+                    .as_deref()
+                    .map(|name| !name.is_empty() && name == inspected.dev_name)
+                    .unwrap_or(false);
+                if !is_authorized {
+                    let msg = "ERR:Unauthorized Admin — scan Admin QR code first\n";
+                    let _ = stream.write_all(msg.as_bytes()).await;
+                    let _ = stream.flush().await;
+                    let _ = stream.shutdown().await;
+                    return Err(BridgeError::Crypto(
+                        "Unauthorized Admin — scan Admin QR code first".to_string(),
+                    ));
+                }
+            }
+            if let Err(err) = config_sync_apply_inner(inner, payload, "replace".to_string()) {
                 let msg = format!("ERR:{err}\n");
                 let _ = stream.write_all(msg.as_bytes()).await;
                 return Err(err);
@@ -3448,6 +3563,15 @@ pub fn list_lan_peers_inner(inner: &Arc<EngineInner>) -> Result<Vec<LanPeerDto>,
     if !inner.lan_sync_enabled.load(Ordering::Relaxed) {
         return Ok(Vec::new());
     }
+    let local_role = inner
+        .device_role
+        .read()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
+    if local_role == "user" {
+        // Privacy & isolation: User devices do not see other devices managed by the Admin.
+        return Ok(Vec::new());
+    }
     let _ = start_lan_sync_services(inner, 15354);
     let peers = {
         let guard = inner
@@ -3466,6 +3590,7 @@ pub fn list_lan_peers_inner(inner: &Arc<EngineInner>) -> Result<Vec<LanPeerDto>,
         .map(|p| LanPeerDto {
             dev_id: p.dev_id,
             dev_name: p.dev_name,
+            role: "user".to_string(),
             ip: p.ip.to_string(),
             port: p.port,
             last_seen_secs_ago: now.saturating_sub(p.last_seen_unix),
@@ -3483,6 +3608,16 @@ pub fn send_config_to_lan_peer_inner(
     peer_id: String,
 ) -> Result<LanSyncResultDto, BridgeError> {
     inner.ensure_not_shutdown()?;
+    let local_role = inner
+        .device_role
+        .read()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
+    if local_role == "user" {
+        return Err(BridgeError::Network(
+            "User devices cannot push configuration to other devices".to_string(),
+        ));
+    }
     if !inner.lan_sync_enabled.load(Ordering::Relaxed) {
         return Err(BridgeError::Network(
             "Local Wi-Fi Sync is disabled".to_string(),
@@ -3562,6 +3697,14 @@ pub fn sync_if_needed_inner(inner: &Arc<EngineInner>) -> Result<Option<LanSyncRe
     {
         return Ok(None);
     }
+    let role = inner
+        .device_role
+        .read()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
+    if role.eq_ignore_ascii_case("user") {
+        return Ok(None);
+    }
     let current_hash = compute_v02_config_hash(&inner.snapshot_v02_config());
     let last_hash = inner
         .last_synced_config_hash
@@ -3576,24 +3719,31 @@ pub fn sync_if_needed_inner(inner: &Arc<EngineInner>) -> Result<Option<LanSyncRe
     if peers.is_empty() {
         return Ok(None);
     }
-    let preferred_id = inner
-        .last_sync_peer_id
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .clone();
-    let target = preferred_id
-        .as_deref()
-        .and_then(|id| peers.iter().find(|p| p.dev_id == id))
-        .unwrap_or(&peers[0]);
-
-    let res = send_config_to_lan_peer_inner(
-        inner,
-        target.ip.clone(),
-        target.port,
-        target.dev_name.clone(),
-        target.dev_id.clone(),
-    )?;
-    Ok(Some(res))
+    let mut last_res: Option<LanSyncResultDto> = None;
+    let mut first_err: Option<BridgeError> = None;
+    for target in &peers {
+        match send_config_to_lan_peer_inner(
+            inner,
+            target.ip.clone(),
+            target.port,
+            target.dev_name.clone(),
+            target.dev_id.clone(),
+        ) {
+            Ok(res) => last_res = Some(res),
+            Err(err) => {
+                if first_err.is_none() {
+                    first_err = Some(err);
+                }
+            }
+        }
+    }
+    if let Some(res) = last_res {
+        Ok(Some(res))
+    } else if let Some(err) = first_err {
+        Err(err)
+    } else {
+        Ok(None)
+    }
 }
 
 pub fn set_auto_sync_enabled_inner(
@@ -3616,6 +3766,16 @@ pub fn set_open_in_background_inner(
     get_dashboard_state_inner(inner)
 }
 
+pub fn set_launch_at_startup_inner(
+    inner: &Arc<EngineInner>,
+    enabled: bool,
+) -> Result<DashboardStateDto, BridgeError> {
+    inner.ensure_not_shutdown()?;
+    inner.launch_at_startup.store(enabled, Ordering::Relaxed);
+    inner.persist_dns_rules()?;
+    get_dashboard_state_inner(inner)
+}
+
 pub fn set_android_notifications_enabled_inner(
     inner: &Arc<EngineInner>,
     enabled: bool,
@@ -3625,5 +3785,56 @@ pub fn set_android_notifications_enabled_inner(
         .android_notifications_enabled
         .store(enabled, Ordering::Relaxed);
     inner.persist_dns_rules()?;
+    get_dashboard_state_inner(inner)
+}
+
+pub fn set_device_role_inner(
+    inner: &Arc<EngineInner>,
+    role: String,
+) -> Result<DashboardStateDto, BridgeError> {
+    inner.ensure_not_shutdown()?;
+    let normalized = role.trim().to_ascii_lowercase();
+    if normalized != "admin" && normalized != "user" {
+        return Err(BridgeError::MalformedPayload(format!(
+            "Invalid device role: {role}"
+        )));
+    }
+    *inner.device_role.write().unwrap_or_else(|p| p.into_inner()) = normalized;
+    inner.persist_dns_rules()?;
+    get_dashboard_state_inner(inner)
+}
+
+pub fn set_onboarding_completed_inner(
+    inner: &Arc<EngineInner>,
+    completed: bool,
+) -> Result<DashboardStateDto, BridgeError> {
+    inner.ensure_not_shutdown()?;
+    inner
+        .onboarding_completed
+        .store(completed, Ordering::Relaxed);
+    inner.persist_dns_rules()?;
+    get_dashboard_state_inner(inner)
+}
+
+pub fn set_device_name_inner(
+    inner: &Arc<EngineInner>,
+    name: String,
+) -> Result<DashboardStateDto, BridgeError> {
+    inner.ensure_not_shutdown()?;
+    let trimmed = name.trim().to_string();
+    if trimmed.is_empty() {
+        return Err(BridgeError::MalformedPayload(
+            "Device name cannot be empty".to_string(),
+        ));
+    }
+    *inner
+        .device_name
+        .write()
+        .unwrap_or_else(|p| p.into_inner()) = trimmed;
+    inner.persist_settings()?;
+    if inner.lan_sync_enabled.load(Ordering::Relaxed) {
+        stop_lan_sync_services(inner);
+        let _ = start_lan_sync_services(inner, 15354);
+    }
     get_dashboard_state_inner(inner)
 }
