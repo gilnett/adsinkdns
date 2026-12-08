@@ -34,6 +34,7 @@ object ChannelContract {
     const val METHOD_START_LIVE_SCAN = "startLiveScan"
     const val METHOD_STOP_LIVE_SCAN = "stopLiveScan"
     const val METHOD_CAPTURE_QR_FRAME = "captureQrFrame"
+    const val METHOD_SCAN_QR_CODE = "scanQrCode"
 
     const val ARG_INTERVAL_MS = "intervalMs"
     const val ARG_DNS_PORT = "dnsPort"
@@ -50,8 +51,10 @@ object ChannelContract {
 
     const val EXTRA_QR_MODE = "qr_mode"
     const val EXTRA_INTERVAL_MS = "interval_ms"
+    const val EXTRA_QR_RESULT = "qr_result"
     const val MODE_LIVE = "live"
     const val MODE_SINGLE = "single"
+    const val MODE_SCAN_TEXT = "scan_text"
 
     const val DEFAULT_FRAME_INTERVAL_MS = 350
     const val MIN_FRAME_INTERVAL_MS = 150
@@ -61,6 +64,7 @@ object ChannelContract {
     const val REQUEST_CODE_CAMERA_PERMISSION = 4102
     const val REQUEST_CODE_QR_CAPTURE = 4103
     const val REQUEST_CODE_NOTIFICATION_PERMISSION = 4104
+    const val REQUEST_CODE_QR_SCAN = 4105
 
     fun clampFrameIntervalMs(requestedMs: Int?): Int {
         return (requestedMs ?: DEFAULT_FRAME_INTERVAL_MS)
@@ -200,10 +204,27 @@ object ChannelContract {
             EMPTY_BYTES,
         }
 
+        enum class ScanQrAction {
+            LAUNCH_SCAN,
+            REQUEST_PERMISSION_FIRST,
+            REJECT_CAMERA_UNAVAILABLE,
+            REJECT_BUSY,
+        }
+
+        enum class ScanQrResultDecision {
+            IGNORE_FOREIGN_REQUEST,
+            DELIVER_TEXT,
+            CANCELLED,
+            EMPTY_TEXT,
+        }
+
         var hasPendingPermission: Boolean = false
             private set
 
         var hasPendingCapture: Boolean = false
+            private set
+
+        var hasPendingScanQr: Boolean = false
             private set
 
         var isLiveScanActive: Boolean = false
@@ -245,7 +266,7 @@ object ChannelContract {
             if (!cameraAvailable) {
                 return LiveScanAction.REJECT_CAMERA_UNAVAILABLE
             }
-            if (hasPendingPermission || hasPendingCapture || isLiveScanActive) {
+            if (hasPendingPermission || hasPendingCapture || hasPendingScanQr || isLiveScanActive) {
                 return LiveScanAction.REJECT_BUSY
             }
             return if (hasPermission) {
@@ -275,7 +296,7 @@ object ChannelContract {
             if (!cameraAvailable) {
                 return CaptureAction.REJECT_CAMERA_UNAVAILABLE
             }
-            if (hasPendingPermission || hasPendingCapture || isLiveScanActive) {
+            if (hasPendingPermission || hasPendingCapture || hasPendingScanQr || isLiveScanActive) {
                 return CaptureAction.REJECT_BUSY
             }
             return if (hasPermission) {
@@ -313,9 +334,55 @@ object ChannelContract {
         }
 
         @Synchronized
+        fun onScanQrRequested(
+            cameraAvailable: Boolean,
+            hasPermission: Boolean,
+        ): ScanQrAction {
+            if (!cameraAvailable) {
+                return ScanQrAction.REJECT_CAMERA_UNAVAILABLE
+            }
+            if (hasPendingPermission || hasPendingCapture || hasPendingScanQr || isLiveScanActive) {
+                return ScanQrAction.REJECT_BUSY
+            }
+            return if (hasPermission) {
+                hasPendingScanQr = true
+                ScanQrAction.LAUNCH_SCAN
+            } else {
+                hasPendingPermission = true
+                ScanQrAction.REQUEST_PERMISSION_FIRST
+            }
+        }
+
+        @Synchronized
+        fun onPendingScanQrPermissionGranted() {
+            hasPendingScanQr = true
+        }
+
+        @Synchronized
+        fun onScanQrActivityResult(
+            requestCode: Int,
+            isResultOk: Boolean,
+            decodedText: String?,
+        ): ScanQrResultDecision {
+            if (requestCode != REQUEST_CODE_QR_SCAN || !hasPendingScanQr) {
+                return ScanQrResultDecision.IGNORE_FOREIGN_REQUEST
+            }
+            hasPendingScanQr = false
+            if (!isResultOk) {
+                return ScanQrResultDecision.CANCELLED
+            }
+            return if (!decodedText.isNullOrBlank()) {
+                ScanQrResultDecision.DELIVER_TEXT
+            } else {
+                ScanQrResultDecision.EMPTY_TEXT
+            }
+        }
+
+        @Synchronized
         fun reset() {
             hasPendingPermission = false
             hasPendingCapture = false
+            hasPendingScanQr = false
             isLiveScanActive = false
         }
     }

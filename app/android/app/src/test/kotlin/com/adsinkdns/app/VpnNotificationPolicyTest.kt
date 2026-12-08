@@ -539,4 +539,46 @@ class VpnNotificationPolicyTest {
         assertFalse(decision.shouldNotify)
         assertFalse(decision.shouldCancelOngoingNotification)
     }
+
+    @Test
+    fun primary_cooldown_suppresses_alert_when_offline_or_rust_engine_alive() {
+        assertFalse(
+            VpnNotificationPolicy.shouldAlertOnPrimaryCooldown(
+                networkAvailable = false,
+                rustEngineRunning = false,
+            ),
+        )
+        assertFalse(
+            VpnNotificationPolicy.shouldAlertOnPrimaryCooldown(
+                networkAvailable = true,
+                rustEngineRunning = true,
+            ),
+        )
+        assertTrue(
+            VpnNotificationPolicy.shouldAlertOnPrimaryCooldown(
+                networkAvailable = true,
+                rustEngineRunning = false,
+            ),
+        )
+
+        val lifecycle = VpnNotificationPolicy.ServiceLifecycleTracker()
+        lifecycle.onTunnelEstablished()
+
+        // Wi-Fi drops -> upstream timeouts trip cooldown while Rust engine is still alive
+        lifecycle.onCooldownChanged(inCooldown = true, rustEngineRunning = true)
+        assertFalse(lifecycle.alert41002Visible)
+        assertEquals(null, lifecycle.activeAlertCause)
+
+        // Device offline -> cooldown never pops up DNS_FILTER_STOPPED
+        lifecycle.physicalNetworkAvailable = false
+        lifecycle.onCooldownChanged(inCooldown = true, rustEngineRunning = false)
+        assertFalse(lifecycle.alert41002Visible)
+        assertEquals(null, lifecycle.activeAlertCause)
+
+        // Online + Rust engine actually down -> alert fires
+        lifecycle.physicalNetworkAvailable = true
+        lifecycle.onCooldownChanged(inCooldown = true, rustEngineRunning = false)
+        assertTrue(lifecycle.alert41002Visible)
+        assertEquals(VpnNotificationPolicy.TerminationCause.DNS_FILTER_STOPPED, lifecycle.activeAlertCause)
+    }
 }

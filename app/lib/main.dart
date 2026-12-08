@@ -129,6 +129,8 @@ class _AdSinkDnsAppState extends State<AdSinkDnsApp>
       EventChannel('com.adsinkdns.app/vpn_metrics');
   static const MethodChannel _qrCameraChannel =
       MethodChannel('com.adsinkdns.app/qr_camera');
+  static const EventChannel _qrCameraFramesChannel =
+      EventChannel('com.adsinkdns.app/qr_camera/frames');
   static const MethodChannel _trayChannel =
       MethodChannel('com.adsinkdns.app/tray');
   static const MethodChannel _startupChannel =
@@ -199,6 +201,8 @@ class _AdSinkDnsAppState extends State<AdSinkDnsApp>
   String? _statusBannerMessage;
   bool _statusBannerIsError = false;
   StreamSubscription<dynamic>? _vpnMetricsSub;
+  StreamSubscription<dynamic>? _qrFramesSub;
+  bool _isDecodingQrFrame = false;
   bool _isRefreshingDashboard = false;
 
   final TextEditingController _customFilterInputController =
@@ -920,6 +924,8 @@ ipconfig /flushdns | Out-Null
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _detachVpnMetricsStream();
+    _qrFramesSub?.cancel();
+    _qrFramesSub = null;
     _customFilterInputController.dispose();
     _pcCustomRuleController.dispose();
     _dnsLookupController.dispose();
@@ -3180,28 +3186,117 @@ ipconfig /flushdns | Out-Null
     _showStatusBanner('Applied Config Sync in $modeStr mode.');
   }
 
+  Future<void> _stopLiveQrScanIfActive() async {
+    final sub = _qrFramesSub;
+    _qrFramesSub = null;
+    if (sub != null) {
+      await sub.cancel();
+    }
+    _isDecodingQrFrame = false;
+  }
+
+  Future<void> _startAospLiveQrFallback() async {
+    final eng = widget.engine;
+    if (eng == null) {
+      _showStatusBanner(
+        'Sync engine is not ready yet. Please retry.',
+        isError: true,
+      );
+      return;
+    }
+    await _stopLiveQrScanIfActive();
+    _qrFramesSub = _qrCameraFramesChannel.receiveBroadcastStream().listen(
+      (dynamic event) async {
+        if (event is! Map) return;
+        final kind = event['event'] as String?;
+        if (kind == 'cancelled') {
+          await _stopLiveQrScanIfActive();
+          return;
+        }
+        if (kind == 'error') {
+          final msg = (event['message'] as String?) ?? 'Camera scan error';
+          await _stopLiveQrScanIfActive();
+          if (mounted) {
+            _showStatusBanner(msg, isError: true);
+          }
+          return;
+        }
+        if (kind != 'frame' || _isDecodingQrFrame) return;
+        final rawBytes = event['bytes'];
+        if (rawBytes is! Uint8List || rawBytes.isEmpty) return;
+        _isDecodingQrFrame = true;
+        try {
+          final decoded = await eng.decodeQrImageBytes(bytes: rawBytes);
+          await _stopLiveQrScanIfActive();
+          try {
+            await _qrCameraChannel.invokeMethod<bool>('stopLiveScan');
+          } catch (_) {}
+          if (mounted) {
+            await _inspectAndStageSyncCode(decoded);
+          }
+        } catch (_) {
+          // Frame did not contain a readable QR yet; keep scanning automatically.
+        } finally {
+          _isDecodingQrFrame = false;
+        }
+      },
+      onError: (Object err) async {
+        await _stopLiveQrScanIfActive();
+        if (mounted) {
+          _showStatusBanner(
+            'Camera QR scanner error: $err',
+            isError: true,
+          );
+        }
+      },
+    );
+
+    try {
+      final started = await _qrCameraChannel.invokeMethod<bool>(
+        'startLiveScan',
+        <String, Object?>{'intervalMs': 300},
+      );
+      if (started != true) {
+        await _stopLiveQrScanIfActive();
+      }
+    } on PlatformException catch (e) {
+      await _stopLiveQrScanIfActive();
+      _showStatusBanner(
+        e.message ?? 'Camera QR scanner could not be started.',
+        isError: true,
+      );
+    } catch (e) {
+      await _stopLiveQrScanIfActive();
+      _showStatusBanner(
+        'Camera QR scanner error: $e',
+        isError: true,
+      );
+    }
+  }
+
   Future<void> _triggerPhoneQrScanner() async {
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
       try {
-        final rawBytes =
-            await _qrCameraChannel.invokeMethod<Uint8List>('captureQrFrame');
-        if (rawBytes == null || rawBytes.isEmpty) {
+        final decoded =
+            await _qrCameraChannel.invokeMethod<String>('scanQrCode');
+        if (decoded == null || decoded.trim().isEmpty) {
           return;
         }
-        final eng = widget.engine;
-        if (eng == null) {
-          _showStatusBanner(
-            'Sync engine is not ready yet. Please retry.',
-            isError: true,
-          );
-          return;
-        }
-        final decoded = await eng.decodeQrImageBytes(bytes: rawBytes);
         await _inspectAndStageSyncCode(decoded);
         return;
-      } catch (_) {
+      } on PlatformException catch (e) {
+        if (e.code == 'SCANNER_UNAVAILABLE') {
+          await _startAospLiveQrFallback();
+          return;
+        }
         _showStatusBanner(
-          'Could not read QR code. Hold steady and try again.',
+          e.message ?? 'Could not scan QR code. Please try again.',
+          isError: true,
+        );
+        return;
+      } catch (e) {
+        _showStatusBanner(
+          'Could not read QR code: $e',
           isError: true,
         );
         return;
@@ -6301,6 +6396,7 @@ ipconfig /flushdns | Out-Null
                                     onTap: () {
                                       setState(() {
                                         _pcQrCodeAuthorized = true;
+                                        _rebuildLocalSyncCode();
                                       });
                                     },
                                   ),
@@ -6310,9 +6406,9 @@ ipconfig /flushdns | Out-Null
                           ] else ...<Widget>[
                             Container(
                               key: const Key('pc_qr_display_box'),
-                              width: 156,
-                              height: 156,
-                              padding: const EdgeInsets.all(12),
+                              width: 224,
+                              height: 224,
+                              padding: const EdgeInsets.all(16),
                               decoration: BoxDecoration(
                                 color: Colors.white,
                                 borderRadius: BorderRadius.circular(12),
@@ -6325,15 +6421,31 @@ ipconfig /flushdns | Out-Null
                               ),
                             ),
                             const SizedBox(height: 12),
-                            _buildActionButton(
-                              key: const Key('hide_pc_qr_btn'),
-                              label: 'Hide / Lock QR Code',
-                              primary: false,
-                              onTap: () {
-                                setState(() {
-                                  _pcQrCodeAuthorized = false;
-                                });
-                              },
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: <Widget>[
+                                _buildActionButton(
+                                  key: const Key('refresh_pc_qr_btn'),
+                                  label: 'Refresh QR',
+                                  primary: false,
+                                  onTap: () {
+                                    setState(() {
+                                      _rebuildLocalSyncCode();
+                                    });
+                                  },
+                                ),
+                                const SizedBox(width: 8),
+                                _buildActionButton(
+                                  key: const Key('hide_pc_qr_btn'),
+                                  label: 'Hide / Lock QR Code',
+                                  primary: false,
+                                  onTap: () {
+                                    setState(() {
+                                      _pcQrCodeAuthorized = false;
+                                    });
+                                  },
+                                ),
+                              ],
                             ),
                             const SizedBox(height: 10),
                             Text(
@@ -6891,7 +7003,9 @@ class QrMatrixPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    final blackPaint = Paint()..color = Colors.black;
+    final blackPaint = Paint()
+      ..color = Colors.black
+      ..isAntiAlias = false;
     final greenPaint = Paint()..color = const Color(0xFF15803D);
 
     if (matrixWidth > 0 && modules.length == matrixWidth * matrixWidth) {
@@ -6900,7 +7014,7 @@ class QrMatrixPainter extends CustomPainter {
         for (int x = 0; x < matrixWidth; x++) {
           if (modules[y * matrixWidth + x]) {
             canvas.drawRect(
-              Rect.fromLTWH(x * cell, y * cell, cell, cell),
+              Rect.fromLTWH(x * cell, y * cell, cell + 0.5, cell + 0.5),
               blackPaint,
             );
           }
@@ -6938,7 +7052,8 @@ class QrMatrixPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant QrMatrixPainter oldDelegate) {
     return oldDelegate.matrixWidth != matrixWidth ||
-        oldDelegate.modules.length != modules.length;
+        oldDelegate.modules.length != modules.length ||
+        !identical(oldDelegate.modules, modules);
   }
 }
 

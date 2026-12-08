@@ -118,6 +118,18 @@ flutter build apk --release
 
 ---
 
+## Credits & Open-Source Acknowledgments
+
+AdSinkDNS builds upon several outstanding open-source projects:
+
+- **[ZXing-C++](https://github.com/zxing-cpp/zxing-cpp)** (`Apache-2.0`) & **[Android Jetpack CameraX](https://developer.android.com/training/camerax)** (`Apache-2.0`) — zero-Google, offline 60 fps QR code scanning on Android.
+- **[Flutter](https://flutter.dev)** (`BSD-3-Clause`) & **[flutter_rust_bridge](https://github.com/fzyzcjy/flutter_rust_bridge)** (`MIT`) — cross-platform UI and Rust FFI bindings.
+- **[Tokio](https://tokio.rs)** (`MIT`), **[Rustls](https://github.com/rustls/rustls)** (`Apache-2.0 / MIT`), **[ed25519-dalek](https://github.com/dalek-cryptography/curve25519-dalek)** / **[x25519-dalek](https://github.com/dalek-cryptography/x25519-dalek)** (`BSD-3-Clause`), **[ChaCha20Poly1305](https://github.com/RustCrypto/AEADs)**, **[BLAKE3](https://github.com/BLAKE3-team/BLAKE3)**, and **[Argon2](https://github.com/RustCrypto/password-hashes)** — local async DNS engine and zero-cloud cryptography.
+- **[qrcode-rust](https://github.com/kennytm/qrcode-rust)** (`MIT / Apache-2.0`) & **[rqrr](https://github.com/WanzenBug/rqrr)** (`MIT / Apache-2.0`) — pure-Rust QR code generation and offline image decoding.
+- **Community DNS Filter Lists** — maintainers of public hosts and ad-blocking blocklists (such as AdAway, HaGeZi, OISD, and StevenBlack) that power DNS-level ad and tracker blocking.
+
+---
+
 ## Support & Sponsorship
 
 If you find **AdSinkDNS** valuable for personal privacy, family protection, or network ad-blocking, you can support development via Buy Me a Coffee or GitHub Sponsors:
