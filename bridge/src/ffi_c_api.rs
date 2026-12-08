@@ -745,6 +745,18 @@ fn dispatch_ffi_action(action: &str, args: Value) -> Result<Value, BridgeError> 
             let peers = rt.block_on(engine.list_lan_peers())?;
             ok_json(peers)
         }
+        "wait_lan_peers_changed" => {
+            let engine = get_engine(req_u64(&args, "engine_id")?)?;
+            let timeout_ms = args
+                .get("timeout_ms")
+                .and_then(Value::as_u64)
+                .unwrap_or(25_000);
+            let (changed, peers) = rt.block_on(engine.wait_lan_peers_changed(timeout_ms))?;
+            ok_json(serde_json::json!({
+                "changed": changed,
+                "peers": peers,
+            }))
+        }
         "send_config_to_lan_peer" => {
             let engine = get_engine(req_u64(&args, "engine_id")?)?;
             let peer_ip = req_str(&args, "peer_ip")?;

@@ -190,6 +190,7 @@ pub struct EngineInner {
     pub last_sync_peer_name: Mutex<Option<String>>,
     pub last_synced_config_hash: Mutex<Option<String>>,
     pub lan_discovery: Mutex<Option<LanDiscoveryService>>,
+    pub lan_peer_notify: Arc<Notify>,
     pub lan_tcp_shutdown_tx: Mutex<Option<watch::Sender<bool>>>,
     pub lan_tcp_port: Mutex<Option<u16>>,
     pub safesearch_enabled: AtomicBool,
@@ -796,6 +797,7 @@ pub async fn init_engine_inner(
         last_sync_peer_name: Mutex::new(v02_cfg.last_sync_peer_name.clone()),
         last_synced_config_hash: Mutex::new(v02_cfg.last_synced_config_hash.clone()),
         lan_discovery: Mutex::new(None),
+        lan_peer_notify: Arc::new(Notify::new()),
         lan_tcp_shutdown_tx: Mutex::new(None),
         lan_tcp_port: Mutex::new(None),
         safesearch_enabled: AtomicBool::new(v02_cfg.safe_search_enabled),
@@ -3483,7 +3485,8 @@ pub fn start_lan_sync_services(inner: &Arc<EngineInner>, tcp_port: u16) -> Resul
                     let device_name = inner.device_name_str();
                     let identity = inner.identity.clone();
                     global_runtime().spawn(async move {
-                        let disc_cfg = DiscoveryConfig::lan(dev_id, device_name, p, &identity);
+                        let mut disc_cfg = DiscoveryConfig::lan(dev_id, device_name, p, &identity);
+                        disc_cfg.peer_change_notify = Some(Arc::clone(&eng.lan_peer_notify));
                         if let Ok(disc) = LanDiscoveryService::bind(disc_cfg).await {
                             *eng.lan_discovery.lock().unwrap_or_else(|p| p.into_inner()) =
                                 Some(disc);
@@ -3525,7 +3528,9 @@ pub fn start_lan_sync_services(inner: &Arc<EngineInner>, tcp_port: u16) -> Resul
         };
         if let Some(eng) = eng_weak.upgrade() {
             if eng.onboarding_completed.load(Ordering::Relaxed) {
-                let disc_cfg = DiscoveryConfig::lan(dev_id, device_name, actual_port, &identity);
+                let mut disc_cfg =
+                    DiscoveryConfig::lan(dev_id, device_name, actual_port, &identity);
+                disc_cfg.peer_change_notify = Some(Arc::clone(&eng.lan_peer_notify));
                 tokio::spawn(async move {
                     if let Ok(disc) = LanDiscoveryService::bind(disc_cfg).await {
                         *eng.lan_discovery.lock().unwrap_or_else(|p| p.into_inner()) = Some(disc);
@@ -3653,6 +3658,24 @@ pub fn stop_lan_sync_services(inner: &Arc<EngineInner>) {
             d.shutdown().await;
         });
     }
+    inner.lan_peer_notify.notify_waiters();
+}
+
+pub async fn wait_lan_peers_changed_inner(
+    inner: &Arc<EngineInner>,
+    timeout_ms: u64,
+) -> Result<(bool, Vec<LanPeerDto>), BridgeError> {
+    inner.ensure_not_shutdown()?;
+    let clamped_ms = timeout_ms.clamp(500, 60_000);
+    let notified = inner.lan_peer_notify.notified();
+    let changed = tokio::time::timeout(Duration::from_millis(clamped_ms), notified)
+        .await
+        .is_ok();
+    if inner.is_shutdown.load(Ordering::Relaxed) {
+        return Ok((false, Vec::new()));
+    }
+    let peers = list_lan_peers_inner(inner)?;
+    Ok((changed, peers))
 }
 
 pub fn list_lan_peers_inner(inner: &Arc<EngineInner>) -> Result<Vec<LanPeerDto>, BridgeError> {

@@ -67,4 +67,35 @@ void main() {
     expect(mainDart.contains('onboarding_admin_create_entity_btn'), isTrue);
     expect(mainDart.contains('onboarding_admin_join_entity_btn'), isTrue);
   });
+
+  test('Auto-Sync uses _buildPillToggle and zero Material Switch widgets exist', () {
+    final mainDart = File('lib/main.dart').readAsStringSync();
+    expect(
+      RegExp(r'\bSwitch\(').hasMatch(mainDart),
+      isFalse,
+      reason: 'All toggles including Auto-Sync must use _buildPillToggle',
+    );
+  });
+
+  test('Auto-detect uses reactive waitLanPeersChanged with zero Timer.periodic', () {
+    final mainDart = File('lib/main.dart').readAsStringSync();
+    expect(mainDart.contains('waitLanPeersChanged'), isTrue);
+    expect(mainDart.contains('_lanAutoDetectTimer'), isFalse);
+  });
+
+  test('User Sync Status shows Synced with Admin and applies explicit rawPayload without self-fallback', () {
+    final mainDart = File('lib/main.dart').readAsStringSync();
+    expect(mainDart.contains("'Synced with Admin'"), isTrue);
+    expect(mainDart.contains('rawPayload: rawPayload'), isTrue);
+
+    final scannerStart = mainDart.indexOf('Future<void> _triggerPhoneQrScanner()');
+    expect(scannerStart, isNot(-1));
+    final scannerEnd = mainDart.indexOf('Future<void> _toggleTheme()', scannerStart);
+    expect(scannerEnd, isNot(-1));
+    final scannerBody = mainDart.substring(scannerStart, scannerEnd);
+    expect(
+      scannerBody.contains('_inspectAndStageSyncCode(_syncCodeController.text)'),
+      isFalse,
+    );
+  });
 }

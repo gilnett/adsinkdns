@@ -431,6 +431,13 @@ impl AdSinkDnsEngine {
         list_lan_peers_inner(&self.inner)
     }
 
+    pub async fn wait_lan_peers_changed(
+        &self,
+        timeout_ms: u64,
+    ) -> Result<(bool, Vec<LanPeerDto>), BridgeError> {
+        crate::internal_helpers::wait_lan_peers_changed_inner(&self.inner, timeout_ms).await
+    }
+
     pub async fn send_config_to_lan_peer(
         &self,
         peer_ip: String,

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import '../frb_generated.dart';
@@ -840,6 +841,30 @@ class AdSinkDnsEngine {
     );
     if (res is! List) return const <LanPeerDto>[];
     return res
+        .whereType<Map<String, dynamic>>()
+        .map(LanPeerDto.fromJson)
+        .toList();
+  }
+
+  /// Blocks inside a worker isolate on Rust's `tokio::sync::Notify` until a LAN
+  /// peer is discovered, updated, or expires (zero polling timers).
+  Future<List<LanPeerDto>?> waitLanPeersChanged({int timeoutMs = 25000}) async {
+    if (_isShutdown) return null;
+    final engineId = _engineId;
+    final raw = await Isolate.run<Object?>(() {
+      RustLib.ensureInitialized();
+      return RustLib.instance.callJson(
+        'wait_lan_peers_changed',
+        <String, Object?>{
+          'engine_id': engineId,
+          'timeout_ms': timeoutMs,
+        },
+      );
+    });
+    if (raw is! Map<String, dynamic>) return null;
+    final peersRaw = raw['peers'];
+    if (peersRaw is! List) return const <LanPeerDto>[];
+    return peersRaw
         .whereType<Map<String, dynamic>>()
         .map(LanPeerDto.fromJson)
         .toList();

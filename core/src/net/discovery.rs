@@ -38,6 +38,7 @@ pub struct DiscoveryConfig {
     pub heartbeat_interval: Duration,
     pub peer_ttl: Duration,
     pub broadcast_targets: Vec<SocketAddr>,
+    pub peer_change_notify: Option<Arc<tokio::sync::Notify>>,
 }
 
 impl DiscoveryConfig {
@@ -57,6 +58,7 @@ impl DiscoveryConfig {
             heartbeat_interval: Duration::from_secs(2),
             peer_ttl: Duration::from_secs(30),
             broadcast_targets: Vec::new(),
+            peer_change_notify: None,
         }
     }
 
@@ -79,6 +81,7 @@ impl DiscoveryConfig {
                 Ipv4Addr::BROADCAST,
                 DEFAULT_DISCOVERY_PORT,
             ))],
+            peer_change_notify: None,
         }
     }
 }
@@ -320,9 +323,16 @@ async fn run_discovery_loop(
             }
             _ = ticker.tick() => {
                 let now = current_unix_secs();
-                {
+                let evicted = {
                     let mut guard = peers.write().unwrap_or_else(|e| e.into_inner());
+                    let before = guard.len();
                     guard.retain(|_, peer| now.saturating_sub(peer.last_seen_unix) <= ttl_secs);
+                    guard.len() != before
+                };
+                if evicted {
+                    if let Some(ref notify) = config.peer_change_notify {
+                        notify.notify_waiters();
+                    }
                 }
                 let should_broadcast = !config.broadcast_targets.is_empty()
                     || config.enable_mdns
@@ -355,13 +365,18 @@ async fn run_discovery_loop(
                 match recv_res {
                     Ok((len, src_addr)) => {
                         if len <= MAX_BEACON_BYTES {
-                            process_incoming_beacon(
+                            let changed = process_incoming_beacon(
                                 &recv_buf[..len],
                                 src_addr.ip(),
                                 &self_pk_hex,
                                 ttl_secs,
                                 &peers,
                             );
+                            if changed {
+                                if let Some(ref notify) = config.peer_change_notify {
+                                    notify.notify_waiters();
+                                }
+                            }
                         }
                     }
                     Err(err) if is_nonfatal_udp_recv_err(&err) => {
@@ -382,13 +397,18 @@ async fn run_discovery_loop(
             } => {
                 if let Ok((len, src_addr)) = mdns_res {
                     if len <= MAX_BEACON_BYTES {
-                        process_incoming_beacon(
+                        let changed = process_incoming_beacon(
                             &mdns_buf[..len],
                             src_addr.ip(),
                             &self_pk_hex,
                             ttl_secs,
                             &peers,
                         );
+                        if changed {
+                            if let Some(ref notify) = config.peer_change_notify {
+                                notify.notify_waiters();
+                            }
+                        }
                     }
                 }
             }
@@ -410,16 +430,16 @@ fn process_incoming_beacon(
     self_pk_hex: &str,
     ttl_secs: u64,
     peers: &Arc<RwLock<HashMap<String, DiscoveredPeer>>>,
-) {
+) -> bool {
     if data.is_empty() || data.len() > MAX_BEACON_BYTES {
-        return;
+        return false;
     }
     let Ok(beacon) = serde_json::from_slice::<DiscoveryBeacon>(data) else {
-        return;
+        return false;
     };
     let now = current_unix_secs();
     if beacon.verify_and_extract(self_pk_hex, now).is_err() {
-        return;
+        return false;
     }
 
     let pk_key = beacon.pk_hex.clone();
@@ -433,15 +453,27 @@ fn process_incoming_beacon(
     };
 
     let mut guard = peers.write().unwrap_or_else(|e| e.into_inner());
+    let before_len = guard.len();
     guard.retain(|_, existing| now.saturating_sub(existing.last_seen_unix) <= ttl_secs);
+    let evicted = guard.len() != before_len;
     if !guard.contains_key(&pk_key) && guard.len() >= MAX_DISCOVERED_PEERS {
         debug!(
             max = MAX_DISCOVERED_PEERS,
             "Discovered peer table full; dropping new beacon"
         );
-        return;
+        return evicted;
     }
+    let changed = match guard.get(&pk_key) {
+        Some(prev) => {
+            prev.dev_id != peer.dev_id
+                || prev.dev_name != peer.dev_name
+                || prev.ip != peer.ip
+                || prev.port != peer.port
+        }
+        None => true,
+    };
     guard.insert(pk_key, peer);
+    changed || evicted
 }
 
 fn current_unix_secs() -> u64 {
@@ -623,5 +655,36 @@ mod tests {
         }
         let guard = peers_map.read().expect("read");
         assert_eq!(guard.len(), MAX_DISCOVERED_PEERS);
+    }
+
+    #[tokio::test]
+    async fn test_discovery_peer_change_notify_fires_reactively() {
+        let id_a = IdentityKeyPair::generate();
+        let id_b = IdentityKeyPair::generate();
+        let notify = Arc::new(tokio::sync::Notify::new());
+
+        let mut cfg_b = DiscoveryConfig::loopback("b", "Beta", 42302, &id_b);
+        cfg_b.peer_change_notify = Some(Arc::clone(&notify));
+        let svc_b = LanDiscoveryService::bind(cfg_b).await.expect("bind b");
+
+        let svc_a = LanDiscoveryService::bind(DiscoveryConfig::loopback("a", "Alpha", 42301, &id_a))
+            .await
+            .expect("bind a");
+
+        let wait_fut = notify.notified();
+        tokio::pin!(wait_fut);
+        wait_fut.as_mut().enable();
+
+        svc_a.announce_to(svc_b.local_addr()).await.expect("announce");
+        tokio::time::timeout(Duration::from_secs(2), wait_fut)
+            .await
+            .expect("peer_change_notify must wake immediately on new peer beacon");
+
+        let peers = svc_b.peers();
+        assert_eq!(peers.len(), 1);
+        assert_eq!(peers[0].dev_id, "a");
+
+        svc_a.shutdown().await;
+        svc_b.shutdown().await;
     }
 }

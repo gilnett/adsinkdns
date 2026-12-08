@@ -168,6 +168,7 @@ class _AdSinkDnsAppState extends State<AdSinkDnsApp>
   bool _isSendingLanSync = false;
   bool _isAutoSyncing = false;
   bool _autoDetectLanPeers = true;
+  bool _lanPeerWatcherActive = false;
   String? _lastVpnSyncedConfigHash;
   bool _killSwitchArmed = true;
   bool _screenOffCutoff = true;
@@ -409,6 +410,59 @@ class _AdSinkDnsAppState extends State<AdSinkDnsApp>
     await _reconcilePersistedRuntimeState(eng);
     await _refreshDashboardOnce();
     _attachVpnMetricsStream();
+    _startLanPeerEventLoop();
+  }
+
+  void _selectTab(AdSinkDnsTab tab) {
+    setState(() => _currentTab = tab);
+    if (tab == AdSinkDnsTab.sync &&
+        !_isUserRole &&
+        _lanSyncEnabled &&
+        _autoDetectLanPeers) {
+      unawaited(_refreshLanPeers());
+      _startLanPeerEventLoop();
+    }
+  }
+
+  void _startLanPeerEventLoop() {
+    if (_lanPeerWatcherActive) return;
+    final eng = widget.engine;
+    if (eng == null || _isUserRole || !_lanSyncEnabled || !_autoDetectLanPeers) {
+      return;
+    }
+    _lanPeerWatcherActive = true;
+    unawaited(_runLanPeerEventLoop(eng));
+  }
+
+  Future<void> _runLanPeerEventLoop(AdSinkDnsEngine eng) async {
+    try {
+      while (mounted &&
+          widget.engine == eng &&
+          !_isUserRole &&
+          _lanSyncEnabled &&
+          _autoDetectLanPeers) {
+        final peers = await eng.waitLanPeersChanged(timeoutMs: 25000);
+        if (!mounted || widget.engine != eng) break;
+        if (peers != null) {
+          final changedPeers = peers.length != _lanPeers.length ||
+              peers.asMap().entries.any(
+                    (e) =>
+                        e.value.devId != _lanPeers[e.key].devId ||
+                        e.value.devName != _lanPeers[e.key].devName ||
+                        e.value.ip != _lanPeers[e.key].ip,
+                  );
+          if (changedPeers) {
+            setState(() {
+              _lanPeers = peers;
+            });
+          }
+        }
+      }
+    } catch (_) {
+      // Stop watcher cleanly on engine shutdown or widget disposal.
+    } finally {
+      _lanPeerWatcherActive = false;
+    }
   }
 
   /// Restores the exact persisted enabled/disabled state across normal close,
@@ -1712,7 +1766,9 @@ ipconfig /flushdns | Out-Null
         : _isSendingLanSync
             ? 'Syncing...'
             : _isUserRole
-                ? 'Waiting for Admin'
+                ? ((_lastSyncPeerName != null && _lastSyncPeerName!.isNotEmpty)
+                    ? 'Synced with Admin'
+                    : 'Waiting for Admin')
                 : 'Listening on Wi-Fi';
 
     return Container(
@@ -1849,11 +1905,10 @@ ipconfig /flushdns | Out-Null
                     ],
                   ),
                 ),
-                Switch(
+                _buildPillToggle(
                   key: const Key('auto_sync_switch'),
                   value: _autoSyncEnabled,
                   onChanged: (_) => _toggleAutoSync(),
-                  activeThumbColor: _greenMain,
                 ),
               ],
             ),
@@ -2776,7 +2831,10 @@ ipconfig /flushdns | Out-Null
       return;
     }
 
-    await _applyStagedSyncPayload(SyncApplyMode.replace);
+    await _applyStagedSyncPayload(
+      SyncApplyMode.replace,
+      rawPayload: rawPayload,
+    );
     final eng = widget.engine;
     if (eng != null) {
       try {
@@ -2901,8 +2959,15 @@ ipconfig /flushdns | Out-Null
     await _promptAcceptAdminSyncDialog(fallbackInspected, trimmed);
   }
 
-  Future<void> _applyStagedSyncPayload(SyncApplyMode mode) async {
-    final raw = _syncCodeController.text.trim();
+  Future<void> _applyStagedSyncPayload(
+    SyncApplyMode mode, {
+    String? rawPayload,
+  }) async {
+    final candidate = (rawPayload ?? '').trim();
+    final pasted = _pasteSyncCodeController.text.trim();
+    final raw = candidate.isNotEmpty
+        ? candidate
+        : (pasted.isNotEmpty ? pasted : _syncCodeController.text.trim());
     final modeStr = mode == SyncApplyMode.replace ? 'Replace' : 'Merge';
 
     final eng = widget.engine;
@@ -3002,16 +3067,32 @@ ipconfig /flushdns | Out-Null
       try {
         final rawBytes =
             await _qrCameraChannel.invokeMethod<Uint8List>('captureQrFrame');
-        if (rawBytes != null && rawBytes.isNotEmpty && widget.engine != null) {
-          final decoded =
-              await widget.engine!.decodeQrImageBytes(bytes: rawBytes);
-          _syncCodeController.text = decoded;
-          await _inspectAndStageSyncCode(decoded);
+        if (rawBytes == null || rawBytes.isEmpty) {
           return;
         }
-      } catch (_) {}
+        final eng = widget.engine;
+        if (eng == null) {
+          _showStatusBanner(
+            'Sync engine is not ready yet. Please retry.',
+            isError: true,
+          );
+          return;
+        }
+        final decoded = await eng.decodeQrImageBytes(bytes: rawBytes);
+        await _inspectAndStageSyncCode(decoded);
+        return;
+      } catch (_) {
+        _showStatusBanner(
+          'Could not read QR code. Hold steady and try again.',
+          isError: true,
+        );
+        return;
+      }
     }
-    await _inspectAndStageSyncCode(_syncCodeController.text);
+    _showStatusBanner(
+      'Camera QR scanning is available on Android. Paste the Admin sync code below.',
+      isError: true,
+    );
   }
 
   Future<void> _toggleTheme() async {
@@ -4190,6 +4271,7 @@ ipconfig /flushdns | Out-Null
                       setState(() => _autoDetectLanPeers = val);
                       if (val) {
                         unawaited(_refreshLanPeers());
+                        _startLanPeerEventLoop();
                       }
                     },
                   ),
@@ -4966,7 +5048,7 @@ ipconfig /flushdns | Out-Null
     final active = _currentTab == tab;
     return GestureDetector(
       key: key,
-      onTap: () => setState(() => _currentTab = tab),
+      onTap: () => _selectTab(tab),
       child: Tooltip(
         message: tooltip,
         child: Container(
@@ -5187,7 +5269,7 @@ ipconfig /flushdns | Out-Null
     final active = _currentTab == tab;
     return GestureDetector(
       key: key,
-      onTap: () => setState(() => _currentTab = tab),
+      onTap: () => _selectTab(tab),
       child: Tooltip(
         message: label,
         child: Container(
