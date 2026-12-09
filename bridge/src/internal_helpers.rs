@@ -997,6 +997,42 @@ fn spawn_background_filter_hydration(inner: &Arc<EngineInner>) {
     });
 }
 
+/// Detects private RFC 1918 default IPv4 gateway(s) to use as local split-horizon DNS
+/// upstreams for LAN printers (`HP47CF6C`, `*.local`, `*.lan`, `in-addr.arpa`).
+#[cfg(target_os = "windows")]
+fn detect_local_lan_dns_upstreams() -> Vec<SocketAddr> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let Ok(output) = std::process::Command::new("route")
+        .args(["PRINT", "0.0.0.0"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+    else {
+        return Vec::new();
+    };
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() >= 3 && cols[0] == "0.0.0.0" && cols[1] == "0.0.0.0" {
+            if let Ok(ip) = cols[2].parse::<Ipv4Addr>() {
+                if ip.is_private() && !ip.is_loopback() && !ip.is_unspecified() {
+                    let addr = SocketAddr::from((ip, 53));
+                    if !out.contains(&addr) {
+                        out.push(addr);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+#[cfg(not(target_os = "windows"))]
+fn detect_local_lan_dns_upstreams() -> Vec<SocketAddr> {
+    Vec::new()
+}
+
 pub async fn start_protection_inner(inner: &Arc<EngineInner>) -> Result<EngineStateDto, BridgeError> {
     let _rt_guard = global_runtime().enter();
     inner.ensure_not_shutdown()?;
@@ -1067,8 +1103,10 @@ pub async fn start_protection_inner(inner: &Arc<EngineInner>) -> Result<EngineSt
     inner.dns53_active.store(false, Ordering::Relaxed);
 
     if inner.dns_port > 0 {
+        let local_upstreams = detect_local_lan_dns_upstreams();
         let (dns_log_tx, mut dns_log_rx) = mpsc::channel::<DnsQueryLog>(LOSSY_LOG_CHANNEL_CAPACITY);
-        let mut config = DnsProxyConfig::loopback_with_port(inner.dns_port);
+        let mut config = DnsProxyConfig::loopback_with_port(inner.dns_port)
+            .with_local_upstreams(local_upstreams.clone());
         config.safesearch_enabled = inner.safesearch_enabled.load(Ordering::Relaxed);
         config.extended_safesearch_enabled =
             inner.extended_safesearch_enabled.load(Ordering::Relaxed);
@@ -1114,7 +1152,8 @@ pub async fn start_protection_inner(inner: &Arc<EngineInner>) -> Result<EngineSt
         if inner.dns_port != 53 {
             let (dns53_log_tx, mut dns53_log_rx) =
                 mpsc::channel::<DnsQueryLog>(LOSSY_LOG_CHANNEL_CAPACITY);
-            let mut cfg53 = DnsProxyConfig::loopback_with_port(53);
+            let mut cfg53 = DnsProxyConfig::loopback_with_port(53)
+                .with_local_upstreams(local_upstreams.clone());
             cfg53.safesearch_enabled = inner.safesearch_enabled.load(Ordering::Relaxed);
             cfg53.extended_safesearch_enabled =
                 inner.extended_safesearch_enabled.load(Ordering::Relaxed);
@@ -1155,7 +1194,8 @@ pub async fn start_protection_inner(inner: &Arc<EngineInner>) -> Result<EngineSt
             let (dns53_v6_log_tx, mut dns53_v6_log_rx) =
                 mpsc::channel::<DnsQueryLog>(LOSSY_LOG_CHANNEL_CAPACITY);
             let v6_addr = SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, 53));
-            let mut cfg53_v6 = DnsProxyConfig::loopback_with_port(53);
+            let mut cfg53_v6 = DnsProxyConfig::loopback_with_port(53)
+                .with_local_upstreams(local_upstreams);
             cfg53_v6.udp_bind = v6_addr;
             cfg53_v6.tcp_bind = v6_addr;
             cfg53_v6.safesearch_enabled = inner.safesearch_enabled.load(Ordering::Relaxed);
