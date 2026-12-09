@@ -1,7 +1,9 @@
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'helpers/design_system_helpers.dart';
@@ -571,6 +573,100 @@ void main() {
           File('${resolved.path}${Platform.pathSeparator}main.dart').existsSync(),
           isTrue,
         );
+      },
+    );
+  });
+
+  group('Windows Desktop Hover Cursor', () {
+    testWidgets(
+      'hovering interactive desktop buttons and toggles activates pointer cursor',
+      (WidgetTester tester) async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+
+        await pumpAdSinkDnsApp(tester, const Size(1280, 800));
+
+        final gesture = await tester.createGesture(
+          kind: PointerDeviceKind.mouse,
+        );
+        await gesture.addPointer(location: Offset.zero);
+        addTearDown(gesture.removePointer);
+
+        Future<void> expectClickCursorOnFinder(
+          Finder finder,
+          String label,
+        ) async {
+          expect(finder, findsOneWidget, reason: 'Expected $label to be visible');
+          await tester.ensureVisible(finder);
+          await tester.pump();
+          await gesture.moveTo(tester.getCenter(finder));
+          await tester.pump();
+          expect(
+            RendererBinding.instance.mouseTracker.debugDeviceActiveCursor(1),
+            equals(SystemMouseCursors.click),
+            reason: 'Hovering $label must show SystemMouseCursors.click',
+          );
+        }
+
+        Future<void> expectClickCursorOn(Key key) =>
+            expectClickCursorOnFinder(find.byKey(key), key.toString());
+
+        // Status strip & sidebar controls (shield, primary/secondary/danger buttons, nav)
+        await expectClickCursorOn(const Key('pc_mini_hex_toggle'));
+        await expectClickCursorOn(const Key('pc_system_dns_btn'));
+        await expectClickCursorOn(const Key('pc_test_dns_block_btn'));
+        await expectClickCursorOn(const Key('pc_toggle_server_btn'));
+        await expectClickCursorOn(const Key('sidebar_collapse_btn'));
+        await expectClickCursorOn(const Key('nav_pc_dashboard'));
+        await expectClickCursorOn(const Key('nav_pc_logs'));
+        await expectClickCursorOn(const Key('nav_pc_filters'));
+        await expectClickCursorOn(const Key('nav_pc_sync'));
+        await expectClickCursorOn(const Key('nav_pc_settings'));
+
+        // Query Logs tab: filter chips
+        await tester.tap(find.byKey(const Key('nav_pc_logs')));
+        await tester.pumpAndSettle();
+        await expectClickCursorOn(const Key('log_filter_all'));
+        await expectClickCursorOn(const Key('log_filter_blocked'));
+        await expectClickCursorOn(const Key('log_filter_allowed'));
+
+        // Filter Lists tab: pill toggles and primary action button (+ Add Filter)
+        await tester.tap(find.byKey(const Key('nav_pc_filters')));
+        await tester.pumpAndSettle();
+        await expectClickCursorOn(const Key('add_custom_filter_btn'));
+        await expectClickCursorOn(const Key('toggle_ref_1'));
+
+        // Config Sync tab: manual/offline expandable tile
+        await tester.tap(find.byKey(const Key('nav_pc_sync')));
+        await tester.pumpAndSettle();
+        await expectClickCursorOn(const Key('manual_offline_sync_tile'));
+
+        // Settings tab: theme card, pill toggles, support links, and Material dialog buttons
+        await tester.tap(find.byKey(const Key('nav_pc_settings')));
+        await tester.pumpAndSettle();
+        await expectClickCursorOn(const Key('setting_theme_card'));
+        await expectClickCursorOn(const Key('setting_kill_switch_toggle'));
+        final settingsScrollable = find.byType(Scrollable).first;
+        await tester.scrollUntilVisible(
+          find.byKey(const Key('donate_btn')),
+          200,
+          scrollable: settingsScrollable,
+        );
+        await tester.pumpAndSettle();
+        await expectClickCursorOn(const Key('donate_btn'));
+        await expectClickCursorOn(const Key('github_bug_btn'));
+        await expectClickCursorOn(const Key('setting_reset_app_btn'));
+
+        // Open Reset App dialog and verify Material TextButton + FilledButton cursors
+        await tester.tap(find.byKey(const Key('setting_reset_app_btn')));
+        await tester.pumpAndSettle();
+        await expectClickCursorOnFinder(
+          find.widgetWithText(TextButton, 'Cancel'),
+          'Reset App Cancel TextButton',
+        );
+        await expectClickCursorOn(const Key('confirm_reset_app_btn'));
+        await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+        await tester.pumpAndSettle();
       },
     );
   });
