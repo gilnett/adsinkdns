@@ -2423,7 +2423,7 @@ ipconfig /flushdns | Out-Null
     required String subtitle,
     required VoidCallback onTap,
   }) {
-    return GestureDetector(
+    return _buildClickable(
       key: optionKey,
       onTap: onTap,
       child: Container(
@@ -2589,6 +2589,7 @@ ipconfig /flushdns | Out-Null
           borderRadius: BorderRadius.circular(10),
           child: InkWell(
             key: buttonKey,
+            mouseCursor: WidgetStateMouseCursor.clickable,
             borderRadius: BorderRadius.circular(10),
             onTap: configured ? null : onTap,
             child: Container(
@@ -2768,7 +2769,7 @@ ipconfig /flushdns | Out-Null
           Row(
             children: <Widget>[
               Expanded(
-                child: GestureDetector(
+                child: _buildClickable(
                   key: const Key('donate_btn'),
                   behavior: HitTestBehavior.opaque,
                   onTap: () => _openExternalUrl('https://buymeacoffee.com/gilnett'),
@@ -2808,7 +2809,7 @@ ipconfig /flushdns | Out-Null
               ),
               const SizedBox(width: 8),
               Expanded(
-                child: GestureDetector(
+                child: _buildClickable(
                   key: const Key('github_bug_btn'),
                   behavior: HitTestBehavior.opaque,
                   onTap: () => _openExternalUrl('https://github.com/gilnett'),
@@ -3410,6 +3411,30 @@ ipconfig /flushdns | Out-Null
         scaffoldBackgroundColor: _bgApp,
         fontFamily: 'Segoe UI',
         useMaterial3: true,
+        textButtonTheme: TextButtonThemeData(
+          style: ButtonStyle(
+            mouseCursor:
+                WidgetStateProperty.all(WidgetStateMouseCursor.clickable),
+          ),
+        ),
+        filledButtonTheme: FilledButtonThemeData(
+          style: ButtonStyle(
+            mouseCursor:
+                WidgetStateProperty.all(WidgetStateMouseCursor.clickable),
+          ),
+        ),
+        elevatedButtonTheme: ElevatedButtonThemeData(
+          style: ButtonStyle(
+            mouseCursor:
+                WidgetStateProperty.all(WidgetStateMouseCursor.clickable),
+          ),
+        ),
+        iconButtonTheme: IconButtonThemeData(
+          style: ButtonStyle(
+            mouseCursor:
+                WidgetStateProperty.all(WidgetStateMouseCursor.clickable),
+          ),
+        ),
       ),
       home: LayoutBuilder(
         builder: (BuildContext context, BoxConstraints constraints) {
@@ -3594,7 +3619,7 @@ ipconfig /flushdns | Out-Null
           child: Stack(
             alignment: Alignment.center,
             children: <Widget>[
-              GestureDetector(
+              _buildClickable(
                 key: const Key('hex_shield_button'),
                 behavior: HitTestBehavior.opaque,
                 onTap: _toggleShield,
@@ -3686,7 +3711,7 @@ ipconfig /flushdns | Out-Null
           ],
         ),
         const SizedBox(height: 10),
-        GestureDetector(
+        _buildClickable(
           key: const Key('mob_kpi_block_rate_card'),
           onTap: () => setState(() => _currentTab = AdSinkDnsTab.filters),
           child: Container(
@@ -3810,7 +3835,7 @@ ipconfig /flushdns | Out-Null
     required IconData icon,
     required VoidCallback onTap,
   }) {
-    return GestureDetector(
+    return _buildClickable(
       key: key,
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
@@ -3865,7 +3890,7 @@ ipconfig /flushdns | Out-Null
     required List<double> barHeights,
     required VoidCallback onTap,
   }) {
-    return GestureDetector(
+    return _buildClickable(
       key: key,
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
@@ -3949,7 +3974,7 @@ ipconfig /flushdns | Out-Null
     required List<Color> gradientColors,
     required VoidCallback? onTap,
   }) {
-    return GestureDetector(
+    return _buildClickable(
       onTap: onTap,
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
@@ -4079,7 +4104,7 @@ ipconfig /flushdns | Out-Null
     required bool selected,
     required VoidCallback onTap,
   }) {
-    return GestureDetector(
+    return _buildClickable(
       key: key,
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
@@ -4574,12 +4599,13 @@ ipconfig /flushdns | Out-Null
                       label: _isSendingLanSync ? 'Syncing...' : 'Push Sync',
                       primary: true,
                       onTap: _isSendingLanSync
-                          ? () {}
+                          ? null
                           : () => _sendToActiveLanPeer(peer),
                     ),
                     const SizedBox(width: 6),
                     InkWell(
                       key: Key('remove_lan_peer_btn_${peer.devId}'),
+                      mouseCursor: WidgetStateMouseCursor.clickable,
                       borderRadius: BorderRadius.circular(8),
                       onTap: () => _confirmRemoveLanPeer(peer),
                       child: Container(
@@ -4618,7 +4644,7 @@ ipconfig /flushdns | Out-Null
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          GestureDetector(
+          _buildClickable(
             key: const Key('manual_offline_sync_tile'),
             behavior: HitTestBehavior.opaque,
             onTap: () => setState(() => _showManualSyncCode = !_showManualSyncCode),
@@ -4895,7 +4921,7 @@ ipconfig /flushdns | Out-Null
           ),
         ),
         const SizedBox(height: 12),
-        GestureDetector(
+        _buildClickable(
           key: const Key('setting_theme_card'),
           onTap: _toggleTheme,
           child: Container(
@@ -5289,7 +5315,7 @@ ipconfig /flushdns | Out-Null
     required String tooltip,
   }) {
     final active = _currentTab == tab;
-    return GestureDetector(
+    return _buildClickable(
       key: key,
       onTap: () => _selectTab(tab),
       child: Tooltip(
@@ -5469,7 +5495,7 @@ ipconfig /flushdns | Out-Null
                       style: TextStyle(fontSize: 11, color: _textSub),
                     ),
                   ),
-                GestureDetector(
+                _buildClickable(
                   key: const Key('sidebar_collapse_btn'),
                   onTap: () =>
                       setState(() => _sidebarCollapsed = !_sidebarCollapsed),
@@ -5510,7 +5536,7 @@ ipconfig /flushdns | Out-Null
     required String label,
   }) {
     final active = _currentTab == tab;
-    return GestureDetector(
+    return _buildClickable(
       key: key,
       onTap: () => _selectTab(tab),
       child: Tooltip(
@@ -5574,7 +5600,7 @@ ipconfig /flushdns | Out-Null
         builder: (BuildContext context, BoxConstraints constraints) {
           final statusSummary = Row(
             children: <Widget>[
-              GestureDetector(
+              _buildClickable(
                 key: const Key('pc_mini_hex_toggle'),
                 onTap: _toggleShield,
                 child: SizedBox(
@@ -6493,7 +6519,7 @@ ipconfig /flushdns | Out-Null
                   child: ListView(
                     padding: const EdgeInsets.all(14),
                     children: <Widget>[
-                      GestureDetector(
+                      _buildClickable(
                         key: const Key('setting_theme_card'),
                         onTap: _toggleTheme,
                         child: Container(
@@ -6693,7 +6719,7 @@ ipconfig /flushdns | Out-Null
               ),
             ),
           ),
-          GestureDetector(
+          _buildClickable(
             onTap: () => setState(() => _statusBannerMessage = null),
             child: Icon(Icons.close_rounded, size: 15, color: _textSub),
           ),
@@ -6728,7 +6754,7 @@ ipconfig /flushdns | Out-Null
     required bool value,
     required ValueChanged<bool> onChanged,
   }) {
-    return GestureDetector(
+    return _buildClickable(
       key: key,
       onTap: () => onChanged(!value),
       child: AnimatedContainer(
@@ -6795,12 +6821,31 @@ ipconfig /flushdns | Out-Null
     );
   }
 
+  Widget _buildClickable({
+    Key? key,
+    HitTestBehavior? behavior,
+    required VoidCallback? onTap,
+    required Widget child,
+  }) {
+    return MouseRegion(
+      cursor: onTap != null
+          ? SystemMouseCursors.click
+          : SystemMouseCursors.basic,
+      child: GestureDetector(
+        key: key,
+        behavior: behavior ?? HitTestBehavior.opaque,
+        onTap: onTap,
+        child: child,
+      ),
+    );
+  }
+
   Widget _buildActionButton({
     required Key key,
     required String label,
     required bool primary,
     bool danger = false,
-    required VoidCallback onTap,
+    required VoidCallback? onTap,
   }) {
     final bgColor = danger
         ? (_isDark ? const Color(0xFF2B1619) : const Color(0xFFFEE2E2))
@@ -6818,7 +6863,7 @@ ipconfig /flushdns | Out-Null
             ? const Color(0xFF0A0F0D)
             : _textMain;
 
-    return GestureDetector(
+    return _buildClickable(
       key: key,
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
