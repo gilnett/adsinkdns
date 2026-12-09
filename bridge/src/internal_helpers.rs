@@ -178,6 +178,7 @@ pub struct EngineInner {
     pub screen_off_cutoff: AtomicBool,
     pub lan_sync_enabled: AtomicBool,
     pub auto_sync_enabled: AtomicBool,
+    pub sync_include_settings: AtomicBool,
     pub open_in_background: AtomicBool,
     pub launch_at_startup: AtomicBool,
     pub desired_shield_active: AtomicBool,
@@ -599,6 +600,15 @@ pub async fn init_engine_inner(
     device_name: String,
     dns_port: u16,
 ) -> Result<Arc<EngineInner>, BridgeError> {
+    init_engine_inner_with_options(data_dir, device_name, dns_port, true).await
+}
+
+pub async fn init_engine_inner_with_options(
+    data_dir: String,
+    device_name: String,
+    dns_port: u16,
+    start_lan_sync: bool,
+) -> Result<Arc<EngineInner>, BridgeError> {
     let _rt_guard = global_runtime().enter();
     let path = PathBuf::from(&data_dir);
     validate_data_dir_path(&path)?;
@@ -808,6 +818,7 @@ pub async fn init_engine_inner(
         screen_off_cutoff: AtomicBool::new(persisted_fw.block_screen_off_enabled),
         lan_sync_enabled: AtomicBool::new(v02_cfg.lan_sync_enabled),
         auto_sync_enabled: AtomicBool::new(v02_cfg.auto_sync_enabled),
+        sync_include_settings: AtomicBool::new(true),
         open_in_background: AtomicBool::new(v02_cfg.open_in_background),
         launch_at_startup: AtomicBool::new(v02_cfg.launch_at_startup),
         desired_shield_active: AtomicBool::new(
@@ -871,8 +882,13 @@ pub async fn init_engine_inner(
     if dns_port > 0 {
         spawn_background_filter_hydration(&inner);
     }
-    if v02_cfg.lan_sync_enabled && v02_cfg.onboarding_completed {
-        let _ = start_lan_sync_services(&inner, 15354);
+    if start_lan_sync && v02_cfg.onboarding_completed {
+        if is_user_paired_to_admin(&inner) {
+            inner.lan_sync_enabled.store(true, Ordering::Relaxed);
+        }
+        if inner.lan_sync_enabled.load(Ordering::Relaxed) {
+            let _ = start_lan_sync_services(&inner, 15354);
+        }
     }
 
     Ok(inner)
@@ -981,6 +997,42 @@ fn spawn_background_filter_hydration(inner: &Arc<EngineInner>) {
     });
 }
 
+/// Detects private RFC 1918 default IPv4 gateway(s) to use as local split-horizon DNS
+/// upstreams for LAN printers (`HP47CF6C`, `*.local`, `*.lan`, `in-addr.arpa`).
+#[cfg(target_os = "windows")]
+fn detect_local_lan_dns_upstreams() -> Vec<SocketAddr> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let Ok(output) = std::process::Command::new("route")
+        .args(["PRINT", "0.0.0.0"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+    else {
+        return Vec::new();
+    };
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() >= 3 && cols[0] == "0.0.0.0" && cols[1] == "0.0.0.0" {
+            if let Ok(ip) = cols[2].parse::<Ipv4Addr>() {
+                if ip.is_private() && !ip.is_loopback() && !ip.is_unspecified() {
+                    let addr = SocketAddr::from((ip, 53));
+                    if !out.contains(&addr) {
+                        out.push(addr);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+#[cfg(not(target_os = "windows"))]
+fn detect_local_lan_dns_upstreams() -> Vec<SocketAddr> {
+    Vec::new()
+}
+
 pub async fn start_protection_inner(inner: &Arc<EngineInner>) -> Result<EngineStateDto, BridgeError> {
     let _rt_guard = global_runtime().enter();
     inner.ensure_not_shutdown()?;
@@ -1051,8 +1103,10 @@ pub async fn start_protection_inner(inner: &Arc<EngineInner>) -> Result<EngineSt
     inner.dns53_active.store(false, Ordering::Relaxed);
 
     if inner.dns_port > 0 {
+        let local_upstreams = detect_local_lan_dns_upstreams();
         let (dns_log_tx, mut dns_log_rx) = mpsc::channel::<DnsQueryLog>(LOSSY_LOG_CHANNEL_CAPACITY);
-        let mut config = DnsProxyConfig::loopback_with_port(inner.dns_port);
+        let mut config = DnsProxyConfig::loopback_with_port(inner.dns_port)
+            .with_local_upstreams(local_upstreams.clone());
         config.safesearch_enabled = inner.safesearch_enabled.load(Ordering::Relaxed);
         config.extended_safesearch_enabled =
             inner.extended_safesearch_enabled.load(Ordering::Relaxed);
@@ -1098,7 +1152,8 @@ pub async fn start_protection_inner(inner: &Arc<EngineInner>) -> Result<EngineSt
         if inner.dns_port != 53 {
             let (dns53_log_tx, mut dns53_log_rx) =
                 mpsc::channel::<DnsQueryLog>(LOSSY_LOG_CHANNEL_CAPACITY);
-            let mut cfg53 = DnsProxyConfig::loopback_with_port(53);
+            let mut cfg53 = DnsProxyConfig::loopback_with_port(53)
+                .with_local_upstreams(local_upstreams.clone());
             cfg53.safesearch_enabled = inner.safesearch_enabled.load(Ordering::Relaxed);
             cfg53.extended_safesearch_enabled =
                 inner.extended_safesearch_enabled.load(Ordering::Relaxed);
@@ -1139,7 +1194,8 @@ pub async fn start_protection_inner(inner: &Arc<EngineInner>) -> Result<EngineSt
             let (dns53_v6_log_tx, mut dns53_v6_log_rx) =
                 mpsc::channel::<DnsQueryLog>(LOSSY_LOG_CHANNEL_CAPACITY);
             let v6_addr = SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, 53));
-            let mut cfg53_v6 = DnsProxyConfig::loopback_with_port(53);
+            let mut cfg53_v6 = DnsProxyConfig::loopback_with_port(53)
+                .with_local_upstreams(local_upstreams);
             cfg53_v6.udp_bind = v6_addr;
             cfg53_v6.tcp_bind = v6_addr;
             cfg53_v6.safesearch_enabled = inner.safesearch_enabled.load(Ordering::Relaxed);
@@ -3176,11 +3232,59 @@ pub fn remove_custom_filter_or_rule_inner(
     get_dashboard_state_inner(inner)
 }
 
+fn is_user_paired_to_admin(inner: &Arc<EngineInner>) -> bool {
+    let role = inner
+        .device_role
+        .read()
+        .unwrap_or_else(|p| p.into_inner());
+    if !role.eq_ignore_ascii_case("user") {
+        return false;
+    }
+    inner
+        .last_sync_peer_name
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .as_deref()
+        .map(|name| !name.trim().is_empty())
+        .unwrap_or(false)
+}
+
+fn ensure_paired_admin_matches(
+    inner: &Arc<EngineInner>,
+    payload_dev_name: &str,
+) -> Result<(), BridgeError> {
+    let local_role = inner
+        .device_role
+        .read()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
+    if local_role.eq_ignore_ascii_case("user") {
+        let approved_admin = inner
+            .last_sync_peer_name
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        if let Some(ref admin_name) = approved_admin {
+            if !admin_name.trim().is_empty() && admin_name != payload_dev_name {
+                return Err(BridgeError::Crypto(format!(
+                    "Only sync codes from your paired Admin ({admin_name}) are allowed"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn set_lan_sync_enabled_inner(
     inner: &Arc<EngineInner>,
     enabled: bool,
 ) -> Result<DashboardStateDto, BridgeError> {
     inner.ensure_not_shutdown()?;
+    if !enabled && is_user_paired_to_admin(inner) {
+        return Err(BridgeError::Crypto(
+            "Wi-Fi Sync is locked ON while synced with an Admin".to_string(),
+        ));
+    }
     inner.lan_sync_enabled.store(enabled, Ordering::Relaxed);
     if enabled {
         let _ = start_lan_sync_services(inner, 15354);
@@ -3315,6 +3419,9 @@ pub fn config_sync_export_inner(
     include_settings: bool,
 ) -> Result<ConfigSyncExportDto, BridgeError> {
     inner.ensure_not_shutdown()?;
+    inner
+        .sync_include_settings
+        .store(include_settings, Ordering::Relaxed);
     let dark_theme = *inner
         .theme
         .read()
@@ -3406,6 +3513,7 @@ pub fn config_sync_inspect_inner(
     inner.ensure_not_shutdown()?;
     let now = inner.current_unix_secs();
     let payload = QrConfigSyncPayload::from_raw_and_verify(&raw_payload, now)?;
+    ensure_paired_admin_matches(inner, &payload.dev_name)?;
     Ok(ConfigSyncInspectDto {
         dev_name: payload.dev_name.clone(),
         ts: payload.ts,
@@ -3485,6 +3593,11 @@ pub fn config_sync_apply_inner(
         .lock()
         .unwrap_or_else(|p| p.into_inner()) = Some(payload.dev_name.clone());
 
+    if is_user_paired_to_admin(inner) {
+        inner.lan_sync_enabled.store(true, Ordering::Relaxed);
+        let _ = start_lan_sync_services(inner, 15354);
+    }
+
     inner.persist_dns_rules()?;
     inner.persist_firewall_rules()?;
     inner.persist_settings()?;
@@ -3518,6 +3631,10 @@ pub fn start_lan_sync_services(inner: &Arc<EngineInner>, tcp_port: u16) -> Resul
                         let mut disc_cfg = DiscoveryConfig::lan(dev_id, device_name, p, &identity);
                         disc_cfg.peer_change_notify = Some(Arc::clone(&eng.lan_peer_notify));
                         if let Ok(disc) = LanDiscoveryService::bind(disc_cfg).await {
+                            if !eng.lan_sync_enabled.load(Ordering::Relaxed) {
+                                disc.shutdown().await;
+                                return;
+                            }
                             *eng.lan_discovery.lock().unwrap_or_else(|p| p.into_inner()) =
                                 Some(disc);
                         }
@@ -3563,6 +3680,10 @@ pub fn start_lan_sync_services(inner: &Arc<EngineInner>, tcp_port: u16) -> Resul
                 disc_cfg.peer_change_notify = Some(Arc::clone(&eng.lan_peer_notify));
                 tokio::spawn(async move {
                     if let Ok(disc) = LanDiscoveryService::bind(disc_cfg).await {
+                        if !eng.lan_sync_enabled.load(Ordering::Relaxed) {
+                            disc.shutdown().await;
+                            return;
+                        }
                         *eng.lan_discovery.lock().unwrap_or_else(|p| p.into_inner()) = Some(disc);
                     }
                 });
@@ -3591,7 +3712,7 @@ pub fn start_lan_sync_services(inner: &Arc<EngineInner>, tcp_port: u16) -> Resul
         }
     });
 
-    Ok(tcp_port)
+    Ok(actual_port)
 }
 
 async fn handle_incoming_lan_sync(
@@ -3658,6 +3779,7 @@ async fn handle_incoming_lan_sync(
             let _ = inner.persist_dns_rules();
             let ack = format!("OK:{cfg_hash}\n");
             let _ = stream.write_all(ack.as_bytes()).await;
+            inner.lan_peer_notify.notify_waiters();
             Ok(())
         }
         Err(err) => {
@@ -3792,7 +3914,8 @@ pub fn send_config_to_lan_peer_inner(
         ));
     }
     let target_port = if peer_port == 0 { 15354 } else { peer_port };
-    let exported = config_sync_export_inner(inner, true)?;
+    let include_settings = inner.sync_include_settings.load(Ordering::Relaxed);
+    let exported = config_sync_export_inner(inner, include_settings)?;
     let cfg_hash = compute_v02_config_hash(&inner.snapshot_v02_config());
     let payload_line = format!("{}\n", exported.sync_code);
     let addr = SocketAddr::new(parsed_ip, target_port);
@@ -5079,5 +5202,175 @@ mod lan_gating_tests {
             domains.iter().any(|d| d.domain == "keep-existing.example"),
             "failed sync apply must never clobber existing DNS rules"
         );
+    }
+
+    #[test]
+    fn test_paired_user_locks_wifi_sync_and_rejects_other_admin_manual_code() {
+        let admin_a_dir = tempfile::tempdir().expect("admin a dir");
+        let admin_b_dir = tempfile::tempdir().expect("admin b dir");
+        let user_dir = tempfile::tempdir().expect("user dir");
+
+        let admin_a = global_runtime()
+            .block_on(init_engine_inner_with_options(
+                admin_a_dir.path().to_string_lossy().to_string(),
+                "Admin-Alpha".to_string(),
+                0,
+                false,
+            ))
+            .expect("init admin a");
+        let admin_b = global_runtime()
+            .block_on(init_engine_inner_with_options(
+                admin_b_dir.path().to_string_lossy().to_string(),
+                "Admin-Beta".to_string(),
+                0,
+                false,
+            ))
+            .expect("init admin b");
+        let user = global_runtime()
+            .block_on(init_engine_inner_with_options(
+                user_dir.path().to_string_lossy().to_string(),
+                "User-Phone".to_string(),
+                0,
+                false,
+            ))
+            .expect("init user");
+        set_device_role_inner(&user, "user".to_string()).expect("set user role");
+
+        let code_a = config_sync_export_inner(&admin_a, true).expect("export a");
+        let dash = config_sync_apply_inner(&user, code_a.sync_code.clone(), "Replace".to_string())
+            .expect("pair with admin a");
+        assert!(dash.lan_sync_enabled, "pairing must force Wi-Fi Sync ON");
+
+        // Paired user cannot disable Wi-Fi Sync
+        let disable_res = set_lan_sync_enabled_inner(&user, false);
+        assert!(
+            disable_res.is_err(),
+            "paired user must not be allowed to disable Wi-Fi Sync"
+        );
+
+        // Another Admin's code must be rejected by inspect (UI QR & Manual gate)
+        let code_b = config_sync_export_inner(&admin_b, true).expect("export b");
+        assert!(
+            config_sync_inspect_inner(&user, code_b.sync_code).is_err(),
+            "inspect must reject code from a different Admin"
+        );
+
+        // Paired Admin A's code is still accepted
+        assert!(config_sync_inspect_inner(&user, code_a.sync_code).is_ok());
+
+        stop_lan_sync_services(&user);
+    }
+
+    #[test]
+    fn test_incoming_lan_push_wakes_user_notify_and_respects_include_settings_false() {
+        let admin_dir = tempfile::tempdir().expect("admin dir");
+        let user_dir = tempfile::tempdir().expect("user dir");
+
+        let admin = global_runtime()
+            .block_on(init_engine_inner_with_options(
+                admin_dir.path().to_string_lossy().to_string(),
+                "Admin-PC".to_string(),
+                0,
+                false,
+            ))
+            .expect("init admin");
+        let user = global_runtime()
+            .block_on(init_engine_inner_with_options(
+                user_dir.path().to_string_lossy().to_string(),
+                "User-Phone".to_string(),
+                0,
+                false,
+            ))
+            .expect("init user");
+
+        admin.lan_sync_enabled.store(true, Ordering::Relaxed);
+        set_device_role_inner(&user, "user".to_string()).expect("set user role");
+        user.lan_sync_enabled.store(true, Ordering::Relaxed);
+        let bound_port = start_lan_sync_services(&user, 0).expect("start user lan");
+
+        // Pair User with Admin first
+        let init_code = config_sync_export_inner(&admin, true).expect("init export");
+        config_sync_apply_inner(&user, init_code.sync_code, "Replace".to_string())
+            .expect("pair user");
+
+        // User sets Light theme, Admin has Dark theme + include_settings = false
+        *user.theme.write().unwrap() = ThemeModePreference::Light;
+        *admin.theme.write().unwrap() = ThemeModePreference::Dark;
+        admin
+            .dns_filter
+            .write()
+            .unwrap()
+            .add_custom_domain("pushed-live.example")
+            .expect("add domain");
+        let _ = config_sync_export_inner(&admin, false).expect("set include_settings false");
+
+        let user_waiter = Arc::clone(&user);
+        let wait_handle = global_runtime().spawn(async move {
+            wait_lan_peers_changed_inner(&user_waiter, 5000).await
+        });
+        std::thread::sleep(Duration::from_millis(60));
+
+        let push_res = send_config_to_lan_peer_inner(
+            &admin,
+            "127.0.0.1".to_string(),
+            bound_port,
+            "User-Phone".to_string(),
+            user.dev_id_str(),
+        )
+        .expect("push to user");
+        assert!(push_res.success);
+
+        let (changed, _) = global_runtime()
+            .block_on(wait_handle)
+            .expect("join waiter")
+            .expect("wait result");
+        assert!(changed, "User wait_lan_peers_changed must wake up on incoming push");
+
+        assert!(
+            user.dns_filter
+                .read()
+                .unwrap()
+                .custom_domains()
+                .iter()
+                .any(|d| d.domain == "pushed-live.example"),
+            "User must receive pushed custom domain"
+        );
+        assert_eq!(
+            *user.theme.read().unwrap(),
+            ThemeModePreference::Light,
+            "User theme must be preserved when Admin disabled Include Security & Theme Settings"
+        );
+
+        stop_lan_sync_services(&admin);
+        stop_lan_sync_services(&user);
+    }
+
+    #[test]
+    fn test_init_dns_only_does_not_bind_lan_sync_or_mutate_persisted_flag() {
+        let dir = tempfile::tempdir().expect("vpn dir");
+        let ui = global_runtime()
+            .block_on(init_engine_inner_with_options(
+                dir.path().to_string_lossy().to_string(),
+                "Phone-UI".to_string(),
+                0,
+                false,
+            ))
+            .expect("init ui");
+        ui.onboarding_completed.store(true, Ordering::Relaxed);
+        ui.lan_sync_enabled.store(true, Ordering::Relaxed);
+        ui.persist_dns_rules().expect("persist");
+        drop(ui);
+
+        let vpn = global_runtime()
+            .block_on(init_engine_inner_with_options(
+                dir.path().to_string_lossy().to_string(),
+                "AdSinkDNS-VPN".to_string(),
+                0,
+                false,
+            ))
+            .expect("init vpn dns only");
+        assert!(vpn.lan_sync_enabled.load(Ordering::Relaxed));
+        assert!(vpn.lan_tcp_port.lock().unwrap().is_none());
+        assert!(vpn.lan_discovery.lock().unwrap().is_none());
     }
 }

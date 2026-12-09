@@ -38,7 +38,7 @@ pub extern "system" fn Java_com_adsinkdns_app_VpnRustBridge_nativeStartDnsEngine
     }
 
     let rt = global_runtime();
-    let engine = match rt.block_on(AdSinkDnsEngine::init(
+    let engine = match rt.block_on(AdSinkDnsEngine::init_dns_only(
         dir_str,
         "AdSinkDNS-VPN".to_string(),
         port,

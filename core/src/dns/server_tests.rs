@@ -645,3 +645,37 @@ async fn tcp_framed_safesearch_query_rewrites_google_fr_to_strict_vip() {
     let _ = shutdown_tx.send(true);
     handle.await.expect("invariant: join").expect("invariant: shutdown");
 }
+
+#[tokio::test]
+async fn split_horizon_forwards_local_printer_queries_to_local_upstream() {
+    // Mock local LAN DNS responder returning 192.168.128.42 for hp47cf6c.local
+    let local_sock = UdpSocket::bind("127.0.0.1:0")
+        .await
+        .expect("invariant: bind mock local DNS");
+    let local_addr = local_sock.local_addr().expect("invariant: local addr");
+    let local_task = tokio::spawn(async move {
+        let mut buf = [0u8; 512];
+        if let Ok((n, src)) = local_sock.recv_from(&mut buf).await {
+            if let Some(parsed) = parse_dns_query(&buf[..n]) {
+                let resp = build_dns_response(
+                    &parsed,
+                    RCODE_NOERROR,
+                    ResponseAnswer::A(Ipv4Addr::new(192, 168, 128, 42)),
+                    60,
+                );
+                let _ = local_sock.send_to(&resp, src).await;
+            }
+        }
+    });
+
+    let mut c = Ctx::off(false);
+    c.config = c.config.with_local_upstreams(vec![local_addr]);
+    let pkt = q(0x5512, "hp47cf6c.local", A);
+    let (resp, log) = c.send_log(&pkt).await;
+
+    hdr(&resp, 0x5512, RCODE_NOERROR, 1);
+    assert_eq!(ipv4(&resp), [192, 168, 128, 42]);
+    assert!(!log.blocked);
+    assert_eq!(log.rule_tag, "Local LAN");
+    let _ = local_task.await;
+}

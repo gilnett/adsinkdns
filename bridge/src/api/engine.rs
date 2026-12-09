@@ -15,6 +15,7 @@ use crate::internal_helpers::{
     create_qr_payload_inner, decode_qr_image_bytes_inner, decode_qr_rgba_inner,
     dns_lookup_test_inner, get_dashboard_state_inner, get_theme_preference_inner,
     grant_temp_allow_inner, import_qr_payload_inner, init_engine_inner,
+    init_engine_inner_with_options,
     inject_simulated_chunk_corruption_inner, isolate_app_inner, list_app_firewall_rules_inner,
     list_dns_allow_rules_inner, list_dns_block_rules_inner, list_lan_peers_inner,
     list_trusted_peers_inner, pack_air_gapped_capsule_inner, pause_protection_millis_inner,
@@ -62,6 +63,15 @@ impl AdSinkDnsEngine {
         dns_port: u16,
     ) -> Result<AdSinkDnsEngine, BridgeError> {
         let inner = init_engine_inner(data_dir, device_name, dns_port).await?;
+        Ok(Self { inner })
+    }
+
+    pub async fn init_dns_only(
+        data_dir: String,
+        device_name: String,
+        dns_port: u16,
+    ) -> Result<AdSinkDnsEngine, BridgeError> {
+        let inner = init_engine_inner_with_options(data_dir, device_name, dns_port, false).await?;
         Ok(Self { inner })
     }
 

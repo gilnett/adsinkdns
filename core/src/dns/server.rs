@@ -12,7 +12,7 @@ use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::sync::{mpsc, watch};
 use tracing::{debug, warn};
 
-use crate::dns::filter::{DnsFilterEngine, DnsVerdict};
+use crate::dns::filter::{is_local_lan_domain, DnsFilterEngine, DnsVerdict};
 use crate::dns::safesearch::SafeSearchEngine;
 use crate::error::{Error, Result};
 
@@ -52,6 +52,7 @@ pub struct DnsProxyConfig {
     pub sinkhole_ipv6: Ipv6Addr,
     pub response_ttl: u32,
     pub upstream_servers: Vec<SocketAddr>,
+    pub local_upstreams: Vec<SocketAddr>,
 }
 
 impl Default for DnsProxyConfig {
@@ -73,6 +74,7 @@ impl DnsProxyConfig {
             sinkhole_ipv6: Ipv6Addr::UNSPECIFIED,
             response_ttl: 60,
             upstream_servers: Vec::new(),
+            local_upstreams: Vec::new(),
         }
     }
 
@@ -92,11 +94,17 @@ impl DnsProxyConfig {
                 SocketAddr::from((Ipv4Addr::new(1, 1, 1, 1), 53)),
                 SocketAddr::from((Ipv4Addr::new(8, 8, 8, 8), 53)),
             ],
+            local_upstreams: Vec::new(),
         }
     }
 
     pub fn with_upstreams(mut self, upstreams: Vec<SocketAddr>) -> Self {
         self.upstream_servers = upstreams;
+        self
+    }
+
+    pub fn with_local_upstreams(mut self, local_upstreams: Vec<SocketAddr>) -> Self {
+        self.local_upstreams = local_upstreams;
         self
     }
 }
@@ -695,6 +703,62 @@ async fn process_dns_packet_async(
                             None,
                             format!("SafeSearch IPv6/other suppressed -> {canonical}"),
                             "SafeSearch".to_string(),
+                        )
+                    }
+                } else if is_local_lan_domain(&query.domain)
+                    && !config.local_upstreams.is_empty()
+                {
+                    if let Some(up_bytes) =
+                        forward_to_upstreams(pkt, &config.local_upstreams, prefer_tcp).await
+                    {
+                        let up_rcode = up_bytes[3] & 0x0F;
+                        let first_ip = extract_first_answer_ip(&up_bytes);
+                        raw_upstream_response = Some(up_bytes);
+                        (
+                            up_rcode,
+                            ResponseAnswer::None,
+                            false,
+                            false,
+                            first_ip,
+                            "Resolved via local LAN DNS".to_string(),
+                            "Local LAN".to_string(),
+                        )
+                    } else if !config.upstream_servers.is_empty() {
+                        if let Some(up_bytes) =
+                            forward_to_upstreams(pkt, &config.upstream_servers, prefer_tcp).await
+                        {
+                            let up_rcode = up_bytes[3] & 0x0F;
+                            let first_ip = extract_first_answer_ip(&up_bytes);
+                            raw_upstream_response = Some(up_bytes);
+                            (
+                                up_rcode,
+                                ResponseAnswer::None,
+                                false,
+                                false,
+                                first_ip,
+                                "Resolved via upstream DNS".to_string(),
+                                "Upstream Allowed".to_string(),
+                            )
+                        } else {
+                            (
+                                RCODE_SERVFAIL,
+                                ResponseAnswer::None,
+                                false,
+                                false,
+                                None,
+                                "Local LAN DNS timeout".to_string(),
+                                "Local LAN".to_string(),
+                            )
+                        }
+                    } else {
+                        (
+                            RCODE_SERVFAIL,
+                            ResponseAnswer::None,
+                            false,
+                            false,
+                            None,
+                            "Local LAN DNS timeout".to_string(),
+                            "Local LAN".to_string(),
                         )
                     }
                 } else if !config.upstream_servers.is_empty() {

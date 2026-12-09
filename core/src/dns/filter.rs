@@ -231,6 +231,77 @@ const ADSINKDNS_CORE_SEED_DOMAINS: &[&str] = &[
     "advertising.com",
 ];
 
+/// Essential printer driver, setup, and OS driver update domains protected from
+/// accidental blocking by third-party filter catalogs (explicit user Custom Rules
+/// still take precedence).
+const ESSENTIAL_PRINTER_AND_DRIVER_ALLOWLIST: &[&str] = &[
+    // Windows Update & OS driver / certificate delivery
+    "windowsupdate.com",
+    "update.microsoft.com",
+    "delivery.mp.microsoft.com",
+    "ctldl.windowsupdate.com",
+    // HP / HP Smart / DeskJet / OfficeJet / LaserJet
+    "hpsmart.com",
+    "hpeprint.com",
+    "hpconnected.com",
+    "hpbp.io",
+    "wpp.api.hp.com",
+    "support.hp.com",
+    "ftp.hp.com",
+    "hpcloud.hp.com",
+    "print.hp.com",
+    // Epson, Brother, Canon, Lexmark driver & print endpoints
+    "download.ebz.epson.net",
+    "epsonconnect.com",
+    "support.brother.com",
+    "download.brother.com",
+    "gdlp01.c-wss.com",
+    "download.lexmark.com",
+];
+
+/// Returns true for local LAN, mDNS, WSD/IPP printer, single-label, and reverse-DNS
+/// domains that must never be sinkholed and should be resolved via local LAN DNS.
+pub fn is_local_lan_domain(domain: &str) -> bool {
+    let cleaned = normalize_domain(domain);
+    if cleaned.is_empty() {
+        return false;
+    }
+    if !cleaned.contains('.') {
+        return true;
+    }
+    const LOCAL_SUFFIXES: &[&str] = &[
+        ".local",
+        ".lan",
+        ".home",
+        ".home.arpa",
+        ".localdomain",
+        ".internal",
+        ".box",
+        ".fritz.box",
+        ".in-addr.arpa",
+        ".ip6.arpa",
+    ];
+    if LOCAL_SUFFIXES.iter().any(|suffix| cleaned.ends_with(suffix)) {
+        return true;
+    }
+    const DNS_SD_PREFIXES: &[&str] = &[
+        "_ipp._tcp.",
+        "_ipps._tcp.",
+        "_printer._tcp.",
+        "_pdl-datastream._tcp.",
+        "_scanner._tcp.",
+    ];
+    DNS_SD_PREFIXES
+        .iter()
+        .any(|prefix| cleaned.starts_with(prefix))
+}
+
+fn is_essential_printer_or_driver_domain(domain: &str) -> bool {
+    matches_domain_or_parent(domain, |candidate| {
+        ESSENTIAL_PRINTER_AND_DRIVER_ALLOWLIST.contains(&candidate)
+    })
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DnsVerdict {
     Allow,
@@ -1080,7 +1151,11 @@ impl DnsFilterEngine {
             return (DnsVerdict::Allow, "Allowed".to_string());
         };
 
-        if tag != TAG_CUSTOM_RULE && self.lookup_active_exception(&domain) {
+        if tag != TAG_CUSTOM_RULE
+            && (self.lookup_active_exception(&domain)
+                || is_local_lan_domain(&domain)
+                || is_essential_printer_or_driver_domain(&domain))
+        {
             return (DnsVerdict::Allow, "Allowed".to_string());
         }
 
@@ -1111,7 +1186,11 @@ impl DnsFilterEngine {
         }
 
         if let Some(tag) = self.lookup_active_tag(&domain) {
-            if tag != TAG_CUSTOM_RULE && self.lookup_active_exception(&domain) {
+            if tag != TAG_CUSTOM_RULE
+                && (self.lookup_active_exception(&domain)
+                    || is_local_lan_domain(&domain)
+                    || is_essential_printer_or_driver_domain(&domain))
+            {
                 return DnsVerdict::Allow;
             }
             return DnsVerdict::Block("Blocked by DNS filter ruleset");
@@ -1888,5 +1967,61 @@ mod tests {
         let (verdict, tag) = filter.evaluate_with_tag("safe.parent.example");
         assert!(matches!(verdict, DnsVerdict::Block(_)));
         assert_eq!(tag, "Custom Rule");
+    }
+
+    #[test]
+    fn test_local_lan_and_printer_domains_are_never_blocked() {
+        let mut filter = DnsFilterEngine::new();
+        filter
+            .import_url_rules_returning_parsed("REF #4", "||hp47cf6c.local^\n||printer.lan^\n")
+            .expect("import local rules into REF #4");
+
+        for local_name in [
+            "HP47CF6C",
+            "hp47cf6c.local",
+            "printer.lan",
+            "myprinter.home.arpa",
+            "10.128.168.192.in-addr.arpa",
+            "_ipp._tcp.local",
+        ] {
+            assert!(
+                is_local_lan_domain(local_name),
+                "expected '{local_name}' to be classified as local LAN"
+            );
+            assert_eq!(filter.evaluate(local_name), DnsVerdict::Allow);
+        }
+        assert!(!is_local_lan_domain("ads.google.com"));
+    }
+
+    #[test]
+    fn test_essential_printer_and_windows_driver_domains_protected_from_catalog_blocks() {
+        let mut filter = DnsFilterEngine::new();
+        let aggressive_list = "\
+            ||hpsmart.com^\n\
+            ||authz.wpp.api.hp.com^\n\
+            ||download.windowsupdate.com^\n\
+            ||dl.delivery.mp.microsoft.com^\n\
+            ||tracker.bad-ad.example^\n";
+        filter
+            .import_url_rules_returning_parsed("REF #4", aggressive_list)
+            .expect("import aggressive list");
+
+        for safe_domain in [
+            "hpsmart.com",
+            "directory.hpsmart.com",
+            "authz.wpp.api.hp.com",
+            "download.windowsupdate.com",
+            "dl.delivery.mp.microsoft.com",
+        ] {
+            assert_eq!(
+                filter.evaluate(safe_domain),
+                DnsVerdict::Allow,
+                "essential printer/driver domain '{safe_domain}' must not be blocked by catalog"
+            );
+        }
+        assert!(matches!(
+            filter.evaluate("tracker.bad-ad.example"),
+            DnsVerdict::Block(_)
+        ));
     }
 }

@@ -172,6 +172,7 @@ class _AdSinkDnsAppState extends State<AdSinkDnsApp>
   bool _autoDetectLanPeers = true;
   bool _lanPeerWatcherActive = false;
   String? _lastVpnSyncedConfigHash;
+  String? _lastAppliedConfigHash;
   bool _killSwitchArmed = true;
   bool _screenOffCutoff = true;
   bool _safeSearchEnabled = true;
@@ -419,11 +420,12 @@ class _AdSinkDnsAppState extends State<AdSinkDnsApp>
 
   void _selectTab(AdSinkDnsTab tab) {
     setState(() => _currentTab = tab);
-    if (tab == AdSinkDnsTab.sync &&
-        !_isUserRole &&
-        _lanSyncEnabled &&
-        _autoDetectLanPeers) {
-      unawaited(_refreshLanPeers());
+    if (tab == AdSinkDnsTab.sync && _lanSyncEnabled) {
+      if (!_isUserRole && _autoDetectLanPeers) {
+        unawaited(_refreshLanPeers());
+      } else if (_isUserRole) {
+        unawaited(_refreshDashboardOnce());
+      }
       _startLanPeerEventLoop();
     }
   }
@@ -431,7 +433,10 @@ class _AdSinkDnsAppState extends State<AdSinkDnsApp>
   void _startLanPeerEventLoop() {
     if (_lanPeerWatcherActive) return;
     final eng = widget.engine;
-    if (eng == null || _isUserRole || !_lanSyncEnabled || !_autoDetectLanPeers) {
+    if (eng == null || !_lanSyncEnabled) {
+      return;
+    }
+    if (!_isUserRole && !_autoDetectLanPeers) {
       return;
     }
     _lanPeerWatcherActive = true;
@@ -442,12 +447,13 @@ class _AdSinkDnsAppState extends State<AdSinkDnsApp>
     try {
       while (mounted &&
           widget.engine == eng &&
-          !_isUserRole &&
           _lanSyncEnabled &&
-          _autoDetectLanPeers) {
+          (_isUserRole || _autoDetectLanPeers)) {
         final peers = await eng.waitLanPeersChanged(timeoutMs: 25000);
         if (!mounted || widget.engine != eng) break;
-        if (peers != null) {
+        if (_isUserRole) {
+          await _refreshDashboardOnce();
+        } else if (peers != null) {
           final changedPeers = peers.length != _lanPeers.length ||
               peers.asMap().entries.any(
                     (e) =>
@@ -459,6 +465,9 @@ class _AdSinkDnsAppState extends State<AdSinkDnsApp>
             setState(() {
               _lanPeers = peers;
             });
+          }
+          if (_autoSyncEnabled && _needsSync && peers.isNotEmpty) {
+            await _triggerAutoSyncIfNeeded();
           }
         }
       }
@@ -736,11 +745,27 @@ ipconfig /flushdns | Out-Null
           dash.deviceName != _deviceName ||
           dash.customFilterUrls.length != _customFilterUrls.length ||
           dash.customDomains.length != _customDomains.length ||
+          dash.configHash != _lastAppliedConfigHash ||
+          dash.theme != _theme ||
+          dash.killSwitchArmed != _killSwitchArmed ||
+          dash.screenOffCutoff != _screenOffCutoff ||
+          dash.safesearchEnabled != _safeSearchEnabled ||
           catalogRulesSum != currentRulesSum;
+      final syncAdvancedOnUser = _isUserRole &&
+          dash.lastSyncAtUnix != null &&
+          dash.lastSyncAtUnix! > 0 &&
+          dash.lastSyncAtUnix != _lastSyncAtUnix;
       if (changed) {
         setState(() {
           _applyDashboardDto(dash);
         });
+      }
+      if (syncAdvancedOnUser && mounted) {
+        final adminLabel = (dash.lastSyncPeerName != null &&
+                dash.lastSyncPeerName!.isNotEmpty)
+            ? dash.lastSyncPeerName!
+            : 'Admin';
+        _showStatusBanner('Synced from $adminLabel');
       }
       if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
         if (dash.configHash.isNotEmpty) {
@@ -901,6 +926,7 @@ ipconfig /flushdns | Out-Null
     _killSwitchArmed = dash.killSwitchArmed;
     _screenOffCutoff = dash.screenOffCutoff;
     _theme = dash.theme;
+    _lastAppliedConfigHash = dash.configHash;
     if (dash.filterCatalog.isNotEmpty) {
       _filterCatalog = List<FilterCatalogEntryDto>.from(dash.filterCatalog);
     }
@@ -946,18 +972,23 @@ ipconfig /flushdns | Out-Null
 
   bool get _isDark => _theme == ThemeModePreference.dark;
   bool get _isUserRole => _deviceRole == 'user';
+  bool get _isPairedUser =>
+      _isUserRole &&
+      _lastSyncPeerName != null &&
+      _lastSyncPeerName!.trim().isNotEmpty;
   bool get _isAndroid => !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
   bool get _isIOS => !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
 
-  String _formatTimeHHMM(int unixSecs) {
+  String _formatTimeHHMMSS(int unixSecs) {
     final dt = DateTime.fromMillisecondsSinceEpoch(unixSecs * 1000).toLocal();
     final hh = dt.hour.toString().padLeft(2, '0');
     final mm = dt.minute.toString().padLeft(2, '0');
-    return '$hh:$mm';
+    final ss = dt.second.toString().padLeft(2, '0');
+    return '$hh:$mm:$ss';
   }
 
   void _recordSyncActivityAt(int unixSecs, String text) {
-    final entry = '${_formatTimeHHMM(unixSecs)} - $text';
+    final entry = '${_formatTimeHHMMSS(unixSecs)} - $text';
     if (_syncActivityLog.isNotEmpty && _syncActivityLog.first == entry) return;
     _syncActivityLog.insert(0, entry);
     if (_syncActivityLog.length > 3) {
@@ -1529,6 +1560,13 @@ ipconfig /flushdns | Out-Null
   }
 
   Future<void> _toggleLanSync() async {
+    if (_isPairedUser && _lanSyncEnabled) {
+      _showStatusBanner(
+        'Wi-Fi Sync is locked ON while synced with $_lastSyncPeerName.',
+        isError: true,
+      );
+      return;
+    }
     final next = !_lanSyncEnabled;
     setState(() {
       _lanSyncEnabled = next;
@@ -1539,18 +1577,31 @@ ipconfig /flushdns | Out-Null
     if (eng != null) {
       try {
         final dash = await eng.setLanSyncEnabled(enabled: next);
-        final exported = await eng.configSyncExport();
+        final exported = await eng.configSyncExport(
+          includeSettings: _syncIncludeSettings,
+        );
         if (!mounted) return;
         setState(() {
           _applyDashboardDto(dash);
           _applyExportDto(exported);
         });
         if (next) {
+          _startLanPeerEventLoop();
           await _refreshLanPeers();
+          Future<void>.delayed(const Duration(milliseconds: 1500), () {
+            if (mounted && _lanSyncEnabled) {
+              unawaited(_refreshLanPeers());
+            }
+          });
         } else if (mounted) {
           setState(() => _lanPeers = const <LanPeerDto>[]);
         }
-      } catch (_) {}
+      } catch (e) {
+        if (mounted) {
+          setState(() => _lanSyncEnabled = !next);
+          _showStatusBanner(e.toString(), isError: true);
+        }
+      }
     }
   }
 
@@ -1991,19 +2042,45 @@ ipconfig /flushdns | Out-Null
                       ),
                     ),
                     Text(
-                      _isUserRole
-                          ? 'Allow Admin on the same Wi-Fi to push updates'
-                          : 'Discover and sync User devices on the same Wi-Fi',
+                      _isPairedUser
+                          ? 'Managed by Admin ($_lastSyncPeerName) · Always active'
+                          : (_isUserRole
+                              ? 'Allow Admin on the same Wi-Fi to push updates'
+                              : 'Discover and sync User devices on the same Wi-Fi'),
                       style: TextStyle(fontSize: 11, color: _textSub),
                     ),
                   ],
                 ),
               ),
-              _buildPillToggle(
-                key: const Key('lan_sync_toggle'),
-                value: _lanSyncEnabled,
-                onChanged: (_) => _toggleLanSync(),
-              ),
+              if (_isPairedUser)
+                Container(
+                  key: const Key('lan_sync_locked_badge'),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 4,
+                  ),
+                  decoration: BoxDecoration(
+                    color: _greenMain.withValues(alpha: 0.16),
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(
+                      color: _greenMain.withValues(alpha: 0.45),
+                    ),
+                  ),
+                  child: const Text(
+                    'Locked ON',
+                    style: TextStyle(
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w700,
+                      color: _greenMain,
+                    ),
+                  ),
+                )
+              else
+                _buildPillToggle(
+                  key: const Key('lan_sync_toggle'),
+                  value: _lanSyncEnabled,
+                  onChanged: (_) => _toggleLanSync(),
+                ),
             ],
           ),
           if (!_isUserRole) ...<Widget>[
@@ -2033,6 +2110,42 @@ ipconfig /flushdns | Out-Null
                   key: const Key('auto_sync_switch'),
                   value: _autoSyncEnabled,
                   onChanged: (_) => _toggleAutoSync(),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        'Include Security & Theme Settings',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                          color: _textMain,
+                        ),
+                      ),
+                      Text(
+                        _syncIncludeSettings
+                            ? 'Applies to QR Code, Wi-Fi Push & Manual (Theme, Kill-Switch, Screen-Off & SafeSearch)'
+                            : 'Applies to QR Code, Wi-Fi Push & Manual (Filter Lists only)',
+                        style: TextStyle(fontSize: 11, color: _textSub),
+                      ),
+                    ],
+                  ),
+                ),
+                _buildPillToggle(
+                  key: const Key('sync_include_settings_toggle'),
+                  value: _syncIncludeSettings,
+                  onChanged: (val) {
+                    setState(() {
+                      _syncIncludeSettings = val;
+                      _rebuildLocalSyncCode();
+                    });
+                  },
                 ),
               ],
             ),
@@ -2978,7 +3091,12 @@ ipconfig /flushdns | Out-Null
       }
     }
     _pasteSyncCodeController.clear();
-    _recordSyncActivity('Synced from $adminName');
+    if (mounted) {
+      setState(() {
+        _recordSyncActivity('Synced from $adminName');
+      });
+    }
+    _startLanPeerEventLoop();
   }
 
   Future<void> _inspectAndStageSyncCode(String rawInput) async {
@@ -3078,6 +3196,13 @@ ipconfig /flushdns | Out-Null
       lanIp: _lanSyncEnabled ? '192.168.1.42' : null,
       lanPort: _lanSyncEnabled ? 42424 : null,
     );
+    if (_isPairedUser && fallbackInspected.devName != _lastSyncPeerName) {
+      _showStatusBanner(
+        'Only sync codes from your paired Admin ($_lastSyncPeerName) are allowed',
+        isError: true,
+      );
+      return;
+    }
     setState(() {
       _inspectedSyncPayload = fallbackInspected;
     });
@@ -3180,6 +3305,11 @@ ipconfig /flushdns | Out-Null
         _killSwitchArmed = staged.killSwitch;
         _screenOffCutoff = staged.screenOffCutoff;
         _safeSearchEnabled = staged.safeSearch;
+      }
+      _lastSyncPeerName = staged.devName;
+      _lastSyncAtUnix = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      if (_isUserRole) {
+        _lanSyncEnabled = true;
       }
       _inspectedSyncPayload = null;
       _rebuildLocalSyncCode();
@@ -4582,7 +4712,7 @@ ipconfig /flushdns | Out-Null
                                       ? _lastSyncAtUnix
                                       : null);
                               return syncedAt != null
-                                  ? '${peer.ip} · Synced ${_formatTimeHHMM(syncedAt)}'
+                                  ? '${peer.ip} · Synced ${_formatTimeHHMMSS(syncedAt)}'
                                   : peer.ip;
                             }(),
                             style: TextStyle(
@@ -4655,7 +4785,7 @@ ipconfig /flushdns | Out-Null
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
                       Text(
-                        'Manual / Offline Code',
+                        'Manual',
                         style: TextStyle(
                           fontSize: 13,
                           fontWeight: FontWeight.w600,
@@ -4663,9 +4793,11 @@ ipconfig /flushdns | Out-Null
                         ),
                       ),
                       Text(
-                        _isUserRole
-                            ? 'Paste a signed Admin sync code without Wi-Fi'
-                            : 'Copy or paste a signed PS1 sync code without Wi-Fi',
+                        _isPairedUser
+                            ? 'Only signed codes from your paired Admin ($_lastSyncPeerName) are accepted'
+                            : (_isUserRole
+                                ? 'Paste a signed Admin sync code without Wi-Fi'
+                                : 'Copy a signed PS1 sync code without Wi-Fi'),
                         style: TextStyle(fontSize: 11, color: _textSub),
                       ),
                     ],
@@ -4790,7 +4922,7 @@ ipconfig /flushdns | Out-Null
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
           Text(
-            _isUserRole ? 'Paste Admin Sync Code' : 'Offline Sync Code (Zero Network)',
+            _isUserRole ? 'Paste Admin Sync Code' : 'Manual Sync Code',
             style: TextStyle(
               fontSize: 13.5,
               fontWeight: FontWeight.w600,
@@ -4799,58 +4931,14 @@ ipconfig /flushdns | Out-Null
           ),
           const SizedBox(height: 4),
           Text(
-            _isUserRole
-                ? 'Paste the signed code or link provided by your Admin'
-                : 'Compact BLAKE3-authenticated sync code for filter lists and options',
+            _isPairedUser
+                ? 'Only signed sync codes from your paired Admin ($_lastSyncPeerName) are accepted'
+                : (_isUserRole
+                    ? 'Paste the signed code or link provided by your Admin'
+                    : 'Compact BLAKE3-authenticated sync code for filter lists and options'),
             style: TextStyle(fontSize: 11.5, color: _textSub),
           ),
           const SizedBox(height: 8),
-          if (!_isUserRole)
-            Container(
-              margin: const EdgeInsets.only(bottom: 8),
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-              decoration: BoxDecoration(
-                color: const Color(0xFF101418),
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: _borderSubtle),
-              ),
-              child: Row(
-                children: <Widget>[
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: <Widget>[
-                        Text(
-                          'Include Security & Theme Settings',
-                          style: TextStyle(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w600,
-                            color: _textMain,
-                          ),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          _syncIncludeSettings
-                              ? 'Syncs Theme, Kill-Switch, Screen-Off & SafeSearch'
-                              : 'Syncs Filter Lists only (device settings preserved)',
-                          style: TextStyle(fontSize: 11, color: _textSub),
-                        ),
-                      ],
-                    ),
-                  ),
-                  _buildPillToggle(
-                    key: const Key('sync_include_settings_toggle'),
-                    value: _syncIncludeSettings,
-                    onChanged: (val) {
-                      setState(() {
-                        _syncIncludeSettings = val;
-                        _rebuildLocalSyncCode();
-                      });
-                    },
-                  ),
-                ],
-              ),
-            ),
           LayoutBuilder(
             builder: (BuildContext context, BoxConstraints constraints) {
               final copyBtn = _buildActionButton(
@@ -6365,7 +6453,7 @@ ipconfig /flushdns | Out-Null
                       padding: const EdgeInsets.all(16),
                       child: _isUserRole
                           ? Text(
-                              'This device is in User mode.\nWait for an Admin device on the same Wi-Fi to push updates, or paste an Admin code in Manual / Offline Code.',
+                              'This device is in User mode.\nWait for an Admin device on the same Wi-Fi to push updates, or paste an Admin code in Manual.',
                               textAlign: TextAlign.center,
                               style: TextStyle(
                                 fontSize: 12.5,
