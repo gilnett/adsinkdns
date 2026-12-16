@@ -6,6 +6,7 @@ use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use rand::rngs::OsRng;
 use rand::RngCore;
 use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret};
+use zeroize::Zeroize;
 
 use crate::error::{Error, Result};
 
@@ -53,8 +54,10 @@ impl std::fmt::Debug for IdentityKeyPair {
 
 impl IdentityKeyPair {
     pub fn generate() -> Self {
-        let mut csprng = OsRng;
-        let signing_key = SigningKey::generate(&mut csprng);
+        let mut seed = [0u8; 32];
+        OsRng.fill_bytes(&mut seed);
+        let signing_key = SigningKey::from_bytes(&seed);
+        seed.zeroize();
         let verifying_key = signing_key.verifying_key();
         Self {
             signing_key,
@@ -117,7 +120,10 @@ impl std::fmt::Debug for EphemeralKeyPair {
 
 impl EphemeralKeyPair {
     pub fn generate() -> Self {
-        let secret = StaticSecret::random_from_rng(OsRng);
+        let mut secret_bytes = [0u8; 32];
+        OsRng.fill_bytes(&mut secret_bytes);
+        let secret = StaticSecret::from(secret_bytes);
+        secret_bytes.zeroize();
         let public = X25519PublicKey::from(&secret);
         Self { secret, public }
     }
