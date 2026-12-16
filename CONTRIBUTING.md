@@ -1,6 +1,8 @@
 # Contributing to AdSinkDNS
 
-Thank you for your interest in contributing to **AdSinkDNS**. To maintain code quality, deterministic testing, and zero-telemetry security invariants, please review these guidelines before opening an issue or submitting a pull request on [Codeberg](https://codeberg.org/gilnett/adsinkdns).
+Thank you for your interest in contributing to **AdSinkDNS**. To maintain code quality, deterministic testing, and zero-telemetry security invariants, please review these guidelines before opening an issue or submitting a pull request.
+
+> **Repository & Mirror Policy**: Submit **Pull Requests** on the primary repository on [Codeberg](https://codeberg.org/gilnett/adsinkdns/pulls). Bug reports and feature requests (**Issues**) are welcome on both [Codeberg](https://codeberg.org/gilnett/adsinkdns/issues) and the [GitHub mirror](https://github.com/gilnett/adsinkdns/issues).
 
 ---
 
