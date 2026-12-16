@@ -36,8 +36,8 @@
 
 **AdSinkDNS** is a zero-telemetry, local-first DNS sinkhole and ad/tracker filtering suite built in **Rust** (`adsinkdns-core`, `adsinkdns-bridge`) with a cross-platform **Flutter** interface (`app/`) for **Windows Desktop** and **Android**:
 
-- **Primary Repository (EU)**: [https://codeberg.org/gilnett/adsinkdns](https://codeberg.org/gilnett/adsinkdns)
-- **GitHub Mirror**: *Not available yet (pending mirror setup)*
+- **Primary Repository (EU)**: [https://codeberg.org/gilnett/adsinkdns](https://codeberg.org/gilnett/adsinkdns) *(Pull Requests & Releases)*
+- **GitHub Mirror**: [https://github.com/gilnett/adsinkdns](https://github.com/gilnett/adsinkdns) *(auto-mirrored from Codeberg; GitHub Issues welcome for bug reports)*
 - **Technical Architecture**: See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 
 ---
