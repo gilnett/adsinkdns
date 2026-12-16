@@ -5373,4 +5373,76 @@ mod lan_gating_tests {
         assert!(vpn.lan_tcp_port.lock().unwrap().is_none());
         assert!(vpn.lan_discovery.lock().unwrap().is_none());
     }
+
+    #[test]
+    fn test_windows_startup_restores_all_persisted_options_before_ui() {
+        let dir = tempfile::tempdir().expect("win startup dir");
+        let dir_str = dir.path().to_string_lossy().to_string();
+
+        // First session: configure every persisted option to non-default values
+        let first = global_runtime()
+            .block_on(init_engine_inner_with_options(
+                dir_str.clone(),
+                "Win-Desktop-Admin".to_string(),
+                0,
+                false,
+            ))
+            .expect("init first session");
+        set_onboarding_completed_inner(&first, true).expect("onboarding");
+        set_open_in_background_inner(&first, true).expect("open_in_background");
+        set_launch_at_startup_inner(&first, true).expect("launch_at_startup");
+        set_safesearch_enabled_inner(&first, true).expect("safesearch");
+        set_extended_safesearch_enabled_inner(&first, true).expect("extended_safesearch");
+        set_kill_switch_inner(&first, false).expect("kill_switch");
+        set_screen_off_cutoff_inner(&first, false).expect("screen_off");
+        set_theme_preference_inner(&first, ThemeModePreference::Light).expect("theme");
+        set_lan_sync_enabled_inner(&first, true).expect("lan_sync");
+        set_auto_sync_enabled_inner(&first, true).expect("auto_sync");
+        toggle_filter_list_inner(&first, 5, true).expect("enable ref 5");
+        add_custom_filter_or_rule_inner(&first, "startup-block.example".to_string())
+            .expect("add custom domain");
+        first.desired_shield_active.store(true, Ordering::Relaxed);
+        first.persist_dns_rules().expect("persist dns");
+        first.persist_firewall_rules().expect("persist fw");
+        first.persist_settings().expect("persist settings");
+        stop_lan_sync_services(&first);
+        drop(first);
+
+        // Second session (simulating Windows --startup boot in tray)
+        let restarted = global_runtime()
+            .block_on(init_engine_inner_with_options(
+                dir_str,
+                "Win-Desktop-Admin".to_string(),
+                0,
+                false,
+            ))
+            .expect("init restarted session");
+        let dash = get_dashboard_state_inner(&restarted).expect("dashboard state");
+
+        assert!(dash.onboarding_completed);
+        assert!(dash.desired_shield_active);
+        assert!(dash.open_in_background);
+        assert!(dash.launch_at_startup);
+        assert!(dash.safesearch_enabled);
+        assert!(dash.extended_safesearch_enabled);
+        assert!(!dash.kill_switch_armed);
+        assert!(!dash.screen_off_cutoff);
+        assert_eq!(dash.theme, ThemeModePreference::Light);
+        assert!(dash.lan_sync_enabled);
+        assert!(dash.auto_sync_enabled);
+        assert!(
+            dash.filter_catalog.iter().any(|c| c.id == 5 && c.enabled),
+            "REF #5 must remain enabled across restart"
+        );
+        assert!(
+            dash.custom_domains
+                .iter()
+                .any(|d| d.domain == "startup-block.example" && d.enabled),
+            "custom domain rule must be active immediately on startup"
+        );
+
+        let lookup = dns_lookup_test_inner(&restarted, "startup-block.example".to_string(), None)
+            .expect("dns lookup");
+        assert!(lookup.blocked, "persisted custom rule must block on startup");
+    }
 }
