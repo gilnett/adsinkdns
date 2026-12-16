@@ -5373,4 +5373,91 @@ mod lan_gating_tests {
         assert!(vpn.lan_tcp_port.lock().unwrap().is_none());
         assert!(vpn.lan_discovery.lock().unwrap().is_none());
     }
+
+    #[test]
+    fn test_android_vpn_and_ui_startup_restores_all_persisted_options() {
+        let dir = tempfile::tempdir().expect("android startup dir");
+        let dir_str = dir.path().to_string_lossy().to_string();
+        let admin_dir = tempfile::tempdir().expect("admin dir");
+
+        let admin = global_runtime()
+            .block_on(init_engine_inner_with_options(
+                admin_dir.path().to_string_lossy().to_string(),
+                "Admin-PC".to_string(),
+                0,
+                false,
+            ))
+            .expect("init admin");
+
+        let ui = global_runtime()
+            .block_on(init_engine_inner_with_options(
+                dir_str.clone(),
+                "Android-User".to_string(),
+                0,
+                false,
+            ))
+            .expect("init android ui");
+        set_onboarding_completed_inner(&ui, true).expect("onboarding");
+        set_device_role_inner(&ui, "user".to_string()).expect("user role");
+        set_launch_at_startup_inner(&ui, true).expect("launch_at_startup");
+        set_android_notifications_enabled_inner(&ui, false).expect("notifications off");
+        set_safesearch_enabled_inner(&ui, true).expect("safesearch");
+        set_extended_safesearch_enabled_inner(&ui, true).expect("extended_safesearch");
+        set_kill_switch_inner(&ui, false).expect("kill_switch");
+        set_screen_off_cutoff_inner(&ui, false).expect("screen_off");
+        set_theme_preference_inner(&ui, ThemeModePreference::Light).expect("theme");
+        add_custom_filter_or_rule_inner(&ui, "android-boot-block.example".to_string())
+            .expect("add custom rule");
+
+        let code = config_sync_export_inner(&admin, false).expect("export admin code");
+        config_sync_apply_inner(&ui, code.sync_code, "Merge".to_string()).expect("pair admin");
+        ui.desired_shield_active.store(true, Ordering::Relaxed);
+        ui.persist_dns_rules().expect("persist dns");
+        ui.persist_firewall_rules().expect("persist fw");
+        ui.persist_settings().expect("persist settings");
+        stop_lan_sync_services(&ui);
+        drop(ui);
+
+        // 1) Headless Android :vpn process (init_dns_only)
+        let vpn = global_runtime()
+            .block_on(init_engine_inner_with_options(
+                dir_str.clone(),
+                "AdSinkDNS-VPN".to_string(),
+                0,
+                false,
+            ))
+            .expect("init :vpn");
+        let vpn_dash = get_dashboard_state_inner(&vpn).expect("vpn dash");
+        assert!(vpn_dash.launch_at_startup);
+        assert!(!vpn_dash.android_notifications_enabled);
+        assert!(vpn_dash.desired_shield_active);
+        assert!(vpn_dash.safesearch_enabled);
+        assert!(vpn_dash.extended_safesearch_enabled);
+        assert!(!vpn_dash.kill_switch_armed);
+        assert!(!vpn_dash.screen_off_cutoff);
+        assert_eq!(vpn_dash.theme, ThemeModePreference::Light);
+        assert!(vpn.lan_tcp_port.lock().unwrap().is_none());
+        assert!(vpn.lan_discovery.lock().unwrap().is_none());
+        let lookup = dns_lookup_test_inner(&vpn, "android-boot-block.example".to_string(), None)
+            .expect("vpn lookup");
+        assert!(lookup.blocked, ":vpn must enforce persisted custom rules on boot");
+        drop(vpn);
+
+        // 2) Android Flutter UI process restores paired-User Wi-Fi Sync ON
+        let ui_restarted = global_runtime()
+            .block_on(init_engine_inner_with_options(
+                dir_str,
+                "Android-User".to_string(),
+                0,
+                false,
+            ))
+            .expect("init restarted ui");
+        let ui_dash = get_dashboard_state_inner(&ui_restarted).expect("ui dash");
+        assert!(ui_dash.lan_sync_enabled);
+        assert_eq!(ui_dash.last_sync_peer_name.as_deref(), Some("Admin-PC"));
+        assert!(
+            set_lan_sync_enabled_inner(&ui_restarted, false).is_err(),
+            "paired Android user must keep Wi-Fi Sync locked ON after restart"
+        );
+    }
 }
