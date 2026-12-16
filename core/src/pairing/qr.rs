@@ -1827,4 +1827,61 @@ mod tests {
         );
         assert!(bad_ip.is_err());
     }
+
+    #[test]
+    fn test_ps1_sync_payload_flags_and_roundtrip_baseline_contract() {
+        let identity = IdentityKeyPair::generate();
+        let ts = 1_750_000_000u64;
+
+        let flags_with_settings =
+            QrConfigSyncPayload::pack_flags_with_settings(true, true, false, true, true);
+        let payload = QrConfigSyncPayload::create_signed(
+            &identity,
+            "Admin-Desktop",
+            ts,
+            flags_with_settings,
+            vec![1, 2, 3, 4],
+            vec!["https://example.org/hosts.txt".to_string()],
+            vec!["ads.custom.example".to_string()],
+            Some("192.168.1.42".to_string()),
+            Some(15354),
+        )
+        .expect("create signed PS1 payload");
+
+        let code = payload.to_sync_code().expect("encode PS1");
+        assert!(code.starts_with(CONFIG_SYNC_CODE_PREFIX));
+
+        let decoded =
+            QrConfigSyncPayload::from_raw_and_verify(&code, ts + 30).expect("verify PS1");
+        assert_eq!(decoded.dev_name, "Admin-Desktop");
+        assert_eq!(decoded.filter_ids, vec![1, 2, 3, 4]);
+        assert!(decoded.include_settings());
+        assert!(decoded.dark_theme());
+        assert!(decoded.kill_switch());
+        assert!(!decoded.screen_off_cutoff());
+        assert!(decoded.safe_search());
+
+        let flags_filters_only =
+            QrConfigSyncPayload::pack_flags_with_settings(false, false, false, false, false);
+        let payload_no_settings = QrConfigSyncPayload::create_signed(
+            &identity,
+            "Admin-Desktop",
+            ts,
+            flags_filters_only,
+            vec![2, 3],
+            vec![],
+            vec![],
+            None,
+            None,
+        )
+        .expect("create filters-only PS1");
+        let code_no_settings = payload_no_settings
+            .to_sync_code()
+            .expect("encode filters-only PS1");
+        let decoded_no_settings =
+            QrConfigSyncPayload::from_raw_and_verify(&code_no_settings, ts + 10)
+                .expect("verify filters-only PS1");
+        assert!(!decoded_no_settings.include_settings());
+        assert_eq!(decoded_no_settings.filter_ids, vec![2, 3]);
+    }
 }

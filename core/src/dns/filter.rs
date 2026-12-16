@@ -2024,4 +2024,59 @@ mod tests {
             DnsVerdict::Block(_)
         ));
     }
+
+    #[test]
+    fn test_filter_reimport_replaces_stale_rules_and_preserves_custom_domains() {
+        let mut filter = DnsFilterEngine::new();
+        filter
+            .add_custom_domain("keep-custom.example")
+            .expect("add custom domain");
+
+        let v1_list = "||old-tracker.example^\n||shared-ad.example^\n";
+        filter
+            .import_url_rules_returning_parsed("REF #2", v1_list)
+            .expect("import v1");
+        assert!(matches!(
+            filter.evaluate("old-tracker.example"),
+            DnsVerdict::Block(_)
+        ));
+
+        // Simulate list refresh with updated upstream content
+        let v2_list = "||new-tracker.example^\n||shared-ad.example^\n";
+        let (blocked, _) = filter
+            .import_url_rules_returning_parsed("REF #2", v2_list)
+            .expect("import v2");
+        assert_eq!(blocked.len(), 2);
+        assert_eq!(
+            filter.evaluate("old-tracker.example"),
+            DnsVerdict::Allow,
+            "removed domain must stop blocking after list refresh"
+        );
+        assert!(matches!(
+            filter.evaluate("new-tracker.example"),
+            DnsVerdict::Block(_)
+        ));
+        assert!(matches!(
+            filter.evaluate("keep-custom.example"),
+            DnsVerdict::Block(_)
+        ));
+    }
+
+    #[test]
+    fn test_filter_disabled_catalog_entries_never_block_queries() {
+        let mut filter = DnsFilterEngine::new();
+        filter
+            .import_url_rules_returning_parsed("REF #2", "||only-ref2.example^\n")
+            .expect("import REF #2");
+        filter
+            .import_url_rules_returning_parsed("REF #3", "||only-ref3.example^\n")
+            .expect("import REF #3");
+
+        filter.toggle_catalog_entry(2, false).expect("disable REF #2");
+        assert_eq!(filter.evaluate("only-ref2.example"), DnsVerdict::Allow);
+        assert!(matches!(
+            filter.evaluate("only-ref3.example"),
+            DnsVerdict::Block(_)
+        ));
+    }
 }
