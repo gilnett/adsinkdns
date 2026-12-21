@@ -167,11 +167,6 @@ extension _CommonControlsUI on _AdSinkDnsAppState {
         : primary
             ? _greenMain
             : (_isDark ? const Color(0xFF1E242B) : const Color(0xFFE5E7EB));
-    final borderColor = danger
-        ? _redBlock.withValues(alpha: 0.28)
-        : primary
-            ? _greenMain
-            : (_isDark ? const Color(0xFF2E3640) : const Color(0xFFCBD5E1));
     final textColor = danger
         ? (_isDark ? const Color(0xFFF87171) : const Color(0xFFDC2626))
         : primary
@@ -183,11 +178,10 @@ extension _CommonControlsUI on _AdSinkDnsAppState {
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
         decoration: BoxDecoration(
           color: bgColor,
-          borderRadius: BorderRadius.circular(7),
-          border: Border.all(color: borderColor, width: 1),
+          borderRadius: BorderRadius.circular(8),
         ),
         child: Text(
           label,

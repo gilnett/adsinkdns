@@ -665,8 +665,9 @@ class _AdSinkDnsAppState extends State<AdSinkDnsApp>
     }
 
     final targetEnable = !_systemDnsRouted;
+    final nonce = '${pid}_${DateTime.now().microsecondsSinceEpoch}';
     final scriptPath =
-        '${Directory.systemTemp.path}${Platform.pathSeparator}adsinkdns_set_dns.ps1';
+        '${Directory.systemTemp.path}${Platform.pathSeparator}adsinkdns_dns_$nonce.ps1';
     final scriptBody = targetEnable
         ? r'''
 $adapters = Get-NetAdapter | Where-Object { $_.Status -eq 'Up' }
@@ -720,6 +721,13 @@ ipconfig /flushdns | Out-Null
         'Could not update Windows System DNS: $e',
         isError: true,
       );
+    } finally {
+      try {
+        final scriptFile = File(scriptPath);
+        if (await scriptFile.exists()) {
+          await scriptFile.delete();
+        }
+      } catch (_) {}
     }
   }
 
