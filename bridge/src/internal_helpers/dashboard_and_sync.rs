@@ -12,7 +12,7 @@ use adsinkdns_core::crypto::admin_auth::AdminRoleLinkMode;
 use adsinkdns_core::dns::{format_hms_from_unix_ms, DnsQueryLog, DnsVerdict, SafeSearchEngine};
 use adsinkdns_core::net::{DiscoveryConfig, LanDiscoveryService};
 use adsinkdns_core::pairing::{qr_matrix_from_text, QrConfigSyncPayload};
-use adsinkdns_core::storage::compute_v02_config_hash;
+use adsinkdns_core::storage::{compute_v02_config_hash, TrustedPeer};
 
 use crate::api::dto::{
     BridgeError, ConfigSyncExportDto, ConfigSyncInspectDto, CustomDomainRuleDto,
@@ -930,7 +930,34 @@ pub fn list_lan_peers_inner(inner: &Arc<EngineInner>) -> Result<Vec<LanPeerDto>,
         .clone();
     let now = now_unix_secs();
     let mut out = filter_lan_peers(peers, &revoked, &inner.dev_id_str(), onboarding_completed, now);
-    out.sort_by_key(|p| p.last_seen_secs_ago);
+    let own_dev_id = inner.dev_id_str();
+    if let Ok(trusted) = inner.store.load_trusted_peers() {
+        for tp in trusted {
+            if tp.dev_id.is_empty()
+                || tp.dev_id == own_dev_id
+                || revoked.iter().any(|r| r == &tp.dev_id)
+                || out.iter().any(|online| online.dev_id == tp.dev_id)
+            {
+                continue;
+            }
+            out.push(LanPeerDto {
+                dev_id: tp.dev_id,
+                dev_name: tp.dev_name,
+                role: "user".to_string(),
+                ip: tp.last_ip,
+                port: 0,
+                last_seen_secs_ago: now.saturating_sub(tp.paired_at_unix),
+            });
+        }
+    }
+    out.sort_by(|a, b| {
+        let a_offline = a.port == 0;
+        let b_offline = b.port == 0;
+        a_offline
+            .cmp(&b_offline)
+            .then_with(|| a.last_seen_secs_ago.cmp(&b.last_seen_secs_ago))
+            .then_with(|| a.dev_name.cmp(&b.dev_name))
+    });
     Ok(out)
 }
 
@@ -1008,6 +1035,14 @@ pub fn send_config_to_lan_peer_inner(
     }
 
     let now = now_unix_secs();
+    let _ = inner.store.upsert_trusted_peer(TrustedPeer {
+        dev_id: peer_id.clone(),
+        dev_name: peer_name.clone(),
+        pk_hex: peer_id.clone(),
+        last_ip: peer_ip.clone(),
+        last_port: target_port,
+        paired_at_unix: now,
+    });
     *inner
         .last_sync_at_unix
         .lock()
@@ -1068,6 +1103,9 @@ pub fn sync_if_needed_inner(inner: &Arc<EngineInner>) -> Result<Option<LanSyncRe
     let mut last_res: Option<LanSyncResultDto> = None;
     let mut first_err: Option<BridgeError> = None;
     for target in &peers {
+        if target.port == 0 {
+            continue;
+        }
         match send_config_to_lan_peer_inner(
             inner,
             target.ip.clone(),

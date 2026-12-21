@@ -83,86 +83,127 @@ extension _SyncAndSettingsTabsUI on _AdSinkDnsAppState {
             )
           else
             for (final peer in _lanPeers)
-              Container(
-                margin: const EdgeInsets.only(top: 6),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 8,
-                ),
-                decoration: BoxDecoration(
-                  color: _bgInput,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: _borderSubtle),
-                ),
-                child: Row(
-                  children: <Widget>[
-                    const Icon(Icons.devices, color: _greenMain, size: 18),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: <Widget>[
-                          Text(
-                            peer.devName,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w600,
-                              color: _textMain,
-                            ),
-                          ),
-                          Text(
-                            () {
-                              final syncedAt = _peerLastSyncAtUnix[peer.devId] ??
-                                  _peerLastSyncAtUnix[peer.devName] ??
-                                  (_lastSyncPeerName == peer.devName
-                                      ? _lastSyncAtUnix
-                                      : null);
-                              return syncedAt != null
-                                  ? '${peer.ip} · Synced ${_formatTimeHHMMSS(syncedAt)}'
-                                  : peer.ip;
-                            }(),
-                            style: TextStyle(
-                              fontSize: 11,
-                              fontFamily: 'Consolas',
-                              color: _textSub,
-                            ),
-                          ),
-                        ],
-                      ),
+              Builder(
+                builder: (BuildContext context) {
+                  final bool isOnline = peer.port > 0;
+                  final syncedAt = _peerLastSyncAtUnix[peer.devId] ??
+                      _peerLastSyncAtUnix[peer.devName] ??
+                      (_lastSyncPeerName == peer.devName
+                          ? _lastSyncAtUnix
+                          : null);
+                  final String subtitle = isOnline
+                      ? (syncedAt != null
+                          ? '${peer.ip} · Synced ${_formatTimeHHMMSS(syncedAt)}'
+                          : peer.ip)
+                      : (syncedAt != null
+                          ? 'Offline · ${peer.ip} · Last synced ${_formatTimeHHMMSS(syncedAt)}'
+                          : 'Offline · ${peer.ip}');
+                  return Container(
+                    margin: const EdgeInsets.only(top: 6),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 8,
                     ),
-                    _buildActionButton(
-                      key: sendKey,
-                      label: _isSendingLanSync ? 'Syncing...' : 'Push Sync',
-                      primary: true,
-                      onTap: _isSendingLanSync
-                          ? null
-                          : () => _sendToActiveLanPeer(peer),
+                    decoration: BoxDecoration(
+                      color: _bgInput,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: _borderSubtle),
                     ),
-                    const SizedBox(width: 6),
-                    InkWell(
-                      key: Key('remove_lan_peer_btn_${peer.devId}'),
-                      mouseCursor: WidgetStateMouseCursor.clickable,
-                      borderRadius: BorderRadius.circular(8),
-                      onTap: () => _confirmRemoveLanPeer(peer),
-                      child: Container(
-                        padding: const EdgeInsets.all(7),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFF87171).withValues(alpha: 0.14),
+                    child: Row(
+                      children: <Widget>[
+                        Icon(
+                          Icons.devices,
+                          color: isOnline ? _greenMain : _textSub,
+                          size: 18,
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: <Widget>[
+                              Row(
+                                children: <Widget>[
+                                  Flexible(
+                                    child: Text(
+                                      peer.devName,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: isOnline ? _textMain : _textSub,
+                                      ),
+                                    ),
+                                  ),
+                                  if (!isOnline) ...<Widget>[
+                                    const SizedBox(width: 6),
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 6,
+                                        vertical: 1.5,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: _borderSubtle.withValues(alpha: 0.45),
+                                        borderRadius: BorderRadius.circular(6),
+                                      ),
+                                      child: Text(
+                                        'Offline',
+                                        style: TextStyle(
+                                          fontSize: 10,
+                                          fontWeight: FontWeight.w600,
+                                          color: _textSub,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                              Text(
+                                subtitle,
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontFamily: 'Consolas',
+                                  color: _textSub,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        _buildActionButton(
+                          key: sendKey,
+                          label: !isOnline
+                              ? 'Offline'
+                              : (_isSendingLanSync ? 'Syncing...' : 'Push Sync'),
+                          primary: isOnline,
+                          onTap: (!isOnline || _isSendingLanSync)
+                              ? null
+                              : () => _sendToActiveLanPeer(peer),
+                        ),
+                        const SizedBox(width: 6),
+                        InkWell(
+                          key: Key('remove_lan_peer_btn_${peer.devId}'),
+                          mouseCursor: WidgetStateMouseCursor.clickable,
                           borderRadius: BorderRadius.circular(8),
-                          border: Border.all(
-                            color: const Color(0xFFF87171).withValues(alpha: 0.35),
+                          onTap: () => _confirmRemoveLanPeer(peer),
+                          child: Container(
+                            padding: const EdgeInsets.all(7),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFF87171).withValues(alpha: 0.14),
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(
+                                color: const Color(0xFFF87171).withValues(alpha: 0.35),
+                              ),
+                            ),
+                            child: const Icon(
+                              Icons.close_rounded,
+                              size: 16,
+                              color: Color(0xFFF87171),
+                            ),
                           ),
                         ),
-                        child: const Icon(
-                          Icons.close_rounded,
-                          size: 16,
-                          color: Color(0xFFF87171),
-                        ),
-                      ),
+                      ],
                     ),
-                  ],
-                ),
+                  );
+                },
               ),
         ],
       ),

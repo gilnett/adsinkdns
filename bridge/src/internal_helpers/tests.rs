@@ -994,11 +994,14 @@ mod lan_gating_tests {
         assert!(!vpn_dash.kill_switch_armed);
         assert!(!vpn_dash.screen_off_cutoff);
         assert_eq!(vpn_dash.theme, ThemeModePreference::Light);
-        assert!(vpn.lan_tcp_port.lock().unwrap().is_none());
-        assert!(vpn.lan_discovery.lock().unwrap().is_none());
+        assert!(
+            vpn.lan_tcp_port.lock().unwrap().is_some(),
+            ":vpn must bind background LAN sync for paired User devices"
+        );
         let lookup = dns_lookup_test_inner(&vpn, "android-boot-block.example".to_string(), None)
             .expect("vpn lookup");
         assert!(lookup.blocked, ":vpn must enforce persisted custom rules on boot");
+        stop_lan_sync_services(&vpn);
         drop(vpn);
 
         // 2) Android Flutter UI process restores paired-User Wi-Fi Sync ON
