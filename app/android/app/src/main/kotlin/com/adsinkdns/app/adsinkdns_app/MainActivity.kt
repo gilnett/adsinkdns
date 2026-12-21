@@ -16,6 +16,8 @@ import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
 import android.util.Log
+import androidx.core.content.FileProvider
+import java.io.File
 import com.adsinkdns.app.AdSinkDnsVpnService
 import com.adsinkdns.app.BootAutoStartHelper
 import com.adsinkdns.app.ChannelContract
@@ -348,7 +350,64 @@ class MainActivity : FlutterActivity() {
                 result.success(msg)
             }
 
+            "installApkUpdate" -> {
+                val rawPath = call.argument<String>("apkPath")?.trim().orEmpty()
+                installVerifiedApkUpdate(rawPath, result)
+            }
+
             else -> result.notImplemented()
+        }
+    }
+
+    private fun installVerifiedApkUpdate(rawPath: String, result: MethodChannel.Result) {
+        if (rawPath.isEmpty()) {
+            result.error("INVALID_APK_PATH", "APK path is empty", null)
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            !packageManager.canRequestPackageInstalls()
+        ) {
+            val settingsIntent = Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:$packageName"),
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            try {
+                startActivity(settingsIntent)
+            } catch (_: Exception) {}
+            result.error(
+                "INSTALL_PERMISSION_REQUIRED",
+                "Allow installing unknown apps for AdSinkDNS, then retry",
+                null,
+            )
+            return
+        }
+        try {
+            val updatesDir = File(cacheDir, "updates").canonicalFile
+            val apkFile = File(rawPath).canonicalFile
+            if (!apkFile.path.startsWith(updatesDir.path + File.separator) || !apkFile.isFile) {
+                result.error(
+                    "INVALID_APK_PATH",
+                    "APK must reside inside the verified updates cache directory",
+                    null,
+                )
+                return
+            }
+            val apkUri = FileProvider.getUriForFile(
+                this,
+                "$packageName.update_provider",
+                apkFile,
+            )
+            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(apkUri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(installIntent)
+            result.success(true)
+        } catch (e: Exception) {
+            result.error("INSTALL_APK_FAILED", "Could not launch APK installer: ${e.message}", null)
         }
     }
 

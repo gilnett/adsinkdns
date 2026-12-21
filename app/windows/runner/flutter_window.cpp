@@ -10,6 +10,8 @@ constexpr UINT kTrayCallbackMsg = WM_APP + 1;
 constexpr UINT kTrayIconId = 1;
 constexpr UINT_PTR kTrayCmdOpen = 1001;
 constexpr UINT_PTR kTrayCmdExit = 1002;
+const UINT kQuitForUpdateMsg =
+    ::RegisterWindowMessageW(L"AdSinkDNS_QuitForUpdate");
 constexpr wchar_t kRunRegistrySubkey[] =
     L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 constexpr wchar_t kRunRegistryValueName[] = L"AdSinkDNS";
@@ -247,6 +249,13 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     if (result) {
       return *result;
     }
+  }
+
+  if (kQuitForUpdateMsg != 0 && message == kQuitForUpdateMsg) {
+    force_quit_ = true;
+    RemoveTrayIcon();
+    DestroyWindow(hwnd);
+    return 0;
   }
 
   switch (message) {

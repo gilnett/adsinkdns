@@ -2,11 +2,157 @@
 #include <flutter/flutter_view_controller.h>
 #include <windows.h>
 
+#include <filesystem>
+#include <string>
+
 #include "flutter_window.h"
 #include "utils.h"
 
+namespace {
+
+std::wstring Utf8ToWide(const std::string& utf8) {
+  if (utf8.empty()) return L"";
+  int len = ::MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), -1, nullptr, 0);
+  if (len <= 1) return L"";
+  std::wstring wide(static_cast<size_t>(len - 1), L'\0');
+  ::MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), -1, &wide[0], len);
+  return wide;
+}
+
+int RunInstallUpdateHandoff(const std::wstring& target_dir_str) {
+  namespace fs = std::filesystem;
+  wchar_t self_path_buf[MAX_PATH]{};
+  DWORD self_len = ::GetModuleFileNameW(nullptr, self_path_buf, MAX_PATH);
+  if (self_len == 0 || self_len >= MAX_PATH) {
+    return EXIT_FAILURE;
+  }
+  fs::path self_path(self_path_buf);
+  fs::path source_dir = self_path.parent_path();
+  fs::path target_dir(target_dir_str);
+
+  // Ask any running AdSinkDNS instance to quit cleanly (including tray mode).
+  const UINT quit_msg = ::RegisterWindowMessageW(L"AdSinkDNS_QuitForUpdate");
+  for (int attempt = 0; attempt < 3; ++attempt) {
+    HWND existing =
+        ::FindWindowW(L"FLUTTER_RUNNER_WIN32_WINDOW", L"AdSinkDNS");
+    if (existing == nullptr) {
+      break;
+    }
+    DWORD pid = 0;
+    ::GetWindowThreadProcessId(existing, &pid);
+    if (pid == 0 || pid == ::GetCurrentProcessId()) {
+      break;
+    }
+    HANDLE proc = ::OpenProcess(SYNCHRONIZE | PROCESS_TERMINATE, FALSE, pid);
+    if (quit_msg != 0) {
+      ::PostMessageW(existing, quit_msg, 0, 0);
+    }
+    ::PostMessageW(existing, WM_CLOSE, 0, 0);
+    if (proc != nullptr) {
+      DWORD wait_res = ::WaitForSingleObject(proc, 4000);
+      if (wait_res != WAIT_OBJECT_0) {
+        ::TerminateProcess(proc, 0);
+        ::WaitForSingleObject(proc, 2000);
+      }
+      ::CloseHandle(proc);
+    } else {
+      ::Sleep(500);
+    }
+  }
+
+  // Wait briefly for OS file locks on adsinkdns_app.exe / adsinkdns_bridge.dll.
+  ::Sleep(300);
+
+  std::error_code ec;
+  if (target_dir.empty() || fs::is_symlink(target_dir, ec)) {
+    return EXIT_FAILURE;
+  }
+  fs::create_directories(target_dir, ec);
+  if (ec || fs::is_symlink(target_dir, ec)) {
+    return EXIT_FAILURE;
+  }
+  fs::path canon_src = fs::weakly_canonical(source_dir, ec);
+  fs::path canon_dst = fs::weakly_canonical(target_dir, ec);
+  if (ec || canon_src == canon_dst) {
+    return EXIT_FAILURE;
+  }
+
+  bool copied_ok = false;
+  for (int retry = 0; retry < 5; ++retry) {
+    ec.clear();
+    bool pass_ok = true;
+    for (const auto& entry : fs::recursive_directory_iterator(
+             source_dir, fs::directory_options::skip_permission_denied, ec)) {
+      if (ec) {
+        pass_ok = false;
+        break;
+      }
+      if (entry.is_symlink(ec)) {
+        continue;
+      }
+      fs::path rel = fs::relative(entry.path(), source_dir, ec);
+      if (ec) {
+        pass_ok = false;
+        break;
+      }
+      fs::path dst = target_dir / rel;
+      if (entry.is_directory(ec)) {
+        fs::create_directories(dst, ec);
+      } else if (entry.is_regular_file(ec)) {
+        fs::create_directories(dst.parent_path(), ec);
+        fs::copy_file(entry.path(), dst, fs::copy_options::overwrite_existing,
+                      ec);
+      }
+      if (ec) {
+        pass_ok = false;
+        break;
+      }
+    }
+    if (pass_ok && !ec) {
+      copied_ok = true;
+      break;
+    }
+    ::Sleep(400);
+  }
+  if (!copied_ok) {
+    return EXIT_FAILURE;
+  }
+
+  // Relaunch the newly installed executable cleanly.
+  fs::path installed_exe = target_dir / self_path.filename();
+  std::wstring cmd = L"\"" + installed_exe.wstring() + L"\"";
+  STARTUPINFOW si{};
+  si.cb = sizeof(si);
+  PROCESS_INFORMATION pi{};
+  if (::CreateProcessW(installed_exe.c_str(), &cmd[0], nullptr, nullptr, FALSE,
+                       DETACHED_PROCESS, nullptr, target_dir.c_str(), &si,
+                       &pi)) {
+    ::CloseHandle(pi.hThread);
+    ::CloseHandle(pi.hProcess);
+    return EXIT_SUCCESS;
+  }
+  return EXIT_FAILURE;
+}
+
+}  // namespace
+
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command) {
+  std::vector<std::string> command_line_arguments =
+      GetCommandLineArguments();
+
+  // Built-in self-update handoff: --install-update <target_dir>
+  for (size_t i = 0; i < command_line_arguments.size(); ++i) {
+    const std::string& arg = command_line_arguments[i];
+    if (arg == "--install-update" && i + 1 < command_line_arguments.size()) {
+      return RunInstallUpdateHandoff(Utf8ToWide(command_line_arguments[i + 1]));
+    }
+    const std::string prefix = "--install-update=";
+    if (arg.rfind(prefix, 0) == 0 && arg.size() > prefix.size()) {
+      return RunInstallUpdateHandoff(Utf8ToWide(arg.substr(prefix.size())));
+    }
+  }
+
   // Enforce a single desktop instance; bring the existing window to front.
   HANDLE single_instance_mutex = ::CreateMutexW(
       nullptr, TRUE, L"Local\\AdSinkDNS_SingleInstance_Mutex");
@@ -33,9 +179,6 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
   flutter::DartProject project(L"data");
-
-  std::vector<std::string> command_line_arguments =
-      GetCommandLineArguments();
 
   bool started_at_boot = false;
   for (const auto& arg : command_line_arguments) {
