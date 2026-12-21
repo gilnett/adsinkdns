@@ -269,7 +269,7 @@ class _AdSinkDnsAppState extends State<AdSinkDnsApp>
   bool _syncIncludeSettings = true;
   bool _pcQrCodeAuthorized = false;
 
-  String _appVersion = '0.2.2';
+  String _appVersion = '0.3.0';
   String _deviceName = 'AdSinkDNS';
   String _dnsListenAddr = '127.0.0.1:15353';
   int _totalQueries = 485;
