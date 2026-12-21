@@ -164,6 +164,15 @@ const Map<int, int> _catalogEstimatedRules = <int, int>{
   3: 76100,
   4: 190000,
   5: 18500,
+  6: 215000,
+  7: 260000,
+  8: 3700,
+  9: 12000,
+  10: 9500,
+  11: 6800,
+  12: 4200,
+  13: 5100,
+  14: 32000,
 };
 
 const Map<int, String> _catalogDescriptions = <int, String>{
@@ -172,6 +181,15 @@ const Map<int, String> _catalogDescriptions = <int, String>{
   3: '76.1K rules · Unified hosts (ads & malware)',
   4: '190.0K rules · Comprehensive mobile & desktop ad block',
   5: '18.5K rules · Phishing & malicious domain guard',
+  6: '215.0K rules · HaGeZi Multi PRO ads & trackers',
+  7: '260.0K rules · OISD Big balanced blocklist',
+  8: '3.7K rules · Lightweight ad & tracking servers',
+  9: '12.0K rules · Office & telemetry tracker shield',
+  10: '9.5K rules · URLHaus active malware domains',
+  11: '6.8K rules · Windows & OS spy/telemetry guard',
+  12: '4.2K rules · Smart TV & IoT telemetry shield',
+  13: '5.1K rules · Social media tracker shield (Opt-In)',
+  14: '32.0K rules · Adult & gambling family shield (Opt-In)',
 };
 
 class _AdSinkDnsAppState extends State<AdSinkDnsApp>

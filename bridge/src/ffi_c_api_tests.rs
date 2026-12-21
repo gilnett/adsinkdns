@@ -436,7 +436,7 @@ fn ffi_get_dashboard_state_defaults_to_four_enabled_lists_and_zero_metrics() {
             .as_array()
             .expect("invariant: catalog array")
             .len(),
-        5
+        14
     );
     assert_eq!(dash["data"]["total_queries"], json!(0));
     assert_eq!(dash["data"]["blocked_queries"], json!(0));

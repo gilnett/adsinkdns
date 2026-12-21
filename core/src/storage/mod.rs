@@ -27,6 +27,13 @@ const V02_CONFIG_FILE: &str = "v02_config.json";
 const ADMIN_VAULT_FILE: &str = "admin_vault.enc";
 const ADMIN_SESSION_FILE: &str = "admin_session.enc";
 const FILTER_CACHE_DIR: &str = "filter_cache";
+const FILTER_INDEX_FILE: &str = "filter_index.bin";
+
+pub const CURRENT_CONFIG_SCHEMA_VERSION: u32 = 2;
+
+fn default_legacy_schema_version() -> u32 {
+    1
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrustedPeer {
@@ -241,6 +248,8 @@ fn default_standalone_link_mode() -> String {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PersistedV02Config {
+    #[serde(default = "default_legacy_schema_version")]
+    pub schema_version: u32,
     #[serde(default)]
     pub lan_sync_enabled: bool,
     #[serde(default = "default_true")]
@@ -288,6 +297,7 @@ pub struct PersistedV02Config {
 impl Default for PersistedV02Config {
     fn default() -> Self {
         Self {
+            schema_version: CURRENT_CONFIG_SCHEMA_VERSION,
             lan_sync_enabled: false,
             safe_search_enabled: true,
             extended_safesearch_enabled: false,
@@ -314,6 +324,21 @@ impl Default for PersistedV02Config {
 }
 
 /// Computes a deterministic BLAKE3 hash of the syncable DNS/filter configuration.
+/// Deterministically migrates a persisted config across schema versions (`v1 -> v2`).
+/// Returns `true` when a migration occurred so callers can invalidate and rebuild
+/// derived caches such as `filter_index.bin`.
+pub fn migrate_v02_config(config: &mut PersistedV02Config) -> bool {
+    if config.schema_version >= CURRENT_CONFIG_SCHEMA_VERSION {
+        return false;
+    }
+    if config.schema_version < 2 {
+        config.enabled_catalog_ids.sort_unstable();
+        config.enabled_catalog_ids.dedup();
+        config.schema_version = CURRENT_CONFIG_SCHEMA_VERSION;
+    }
+    true
+}
+
 pub fn compute_v02_config_hash(config: &PersistedV02Config) -> String {
     let mut hasher = blake3::Hasher::new();
     hasher.update(b"adsinkdns-v02-cfg-v1");
@@ -555,8 +580,21 @@ impl LocalStore {
 
     // --- 7. v0.2 Config & Remote Filter List Cache ---
 
+    pub fn filter_index_path(&self) -> PathBuf {
+        self.data_dir.join(FILTER_INDEX_FILE)
+    }
+
     pub fn load_v02_config(&self) -> Result<PersistedV02Config> {
-        read_json_or_default(&self.data_dir.join(V02_CONFIG_FILE))
+        let path = self.data_dir.join(V02_CONFIG_FILE);
+        let existed = path.exists();
+        let mut config: PersistedV02Config = read_json_or_default(&path)?;
+        if migrate_v02_config(&mut config) {
+            let _ = fs::remove_file(self.filter_index_path());
+            if existed {
+                let _ = self.save_v02_config(&config);
+            }
+        }
+        Ok(config)
     }
 
     pub fn save_v02_config(&self, config: &PersistedV02Config) -> Result<()> {
@@ -1090,6 +1128,7 @@ mod tests {
         assert_eq!(migrated, defaults);
 
         let custom = PersistedV02Config {
+            schema_version: CURRENT_CONFIG_SCHEMA_VERSION,
             lan_sync_enabled: true,
             safe_search_enabled: false,
             extended_safesearch_enabled: true,

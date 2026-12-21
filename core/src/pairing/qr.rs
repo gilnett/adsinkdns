@@ -15,6 +15,8 @@ pub const PAIRING_WINDOW_SECONDS: u64 = 180;
 
 pub const CONFIG_SYNC_VERSION: u8 = 1;
 pub const CONFIG_SYNC_CODE_PREFIX: &str = "PS1:";
+pub const CONFIG_SYNC_AD2_PREFIX: &str = "AD2:";
+pub const CONFIG_SYNC_AD2_MAGIC: u8 = 0xAD;
 pub const CONFIG_FLAG_DARK_THEME: u8 = 0x01;
 pub const CONFIG_FLAG_KILL_SWITCH: u8 = 0x02;
 pub const CONFIG_FLAG_SCREEN_OFF_CUTOFF: u8 = 0x04;
@@ -939,6 +941,131 @@ impl QrConfigSyncPayload {
             ))
         }
 
+        /// Encodes a v0.3.0 `AD2:` compact sync code with a 16-bit catalog bitmask
+        /// (supporting catalog IDs 1..=16 natively) and an 8-byte BLAKE3 MAC.
+        pub fn to_ad2_sync_code(&self) -> Result<String> {
+            let compact = self.encode_ad2_sync_binary()?;
+            Ok(format!(
+                "{CONFIG_SYNC_AD2_PREFIX}{}",
+                encode_base64url_nopad(&compact)
+            ))
+        }
+
+    fn encode_ad2_sync_binary(&self) -> Result<Vec<u8>> {
+        let mut out = Vec::with_capacity(72);
+        out.push(CONFIG_SYNC_AD2_MAGIC);
+        out.push(2u8); // AD2 format version
+        push_u16_str(&mut out, &self.dev_name, "dev_name")?;
+        let ts_u32 = u32::try_from(self.ts & 0xFFFF_FFFF).unwrap_or(0);
+        out.extend_from_slice(&ts_u32.to_le_bytes());
+        out.push(self.flags);
+
+        let mut catalog_mask = 0u16;
+        let mut extra_ids = Vec::new();
+        for &id in &self.filter_ids {
+            if (1..=16).contains(&id) {
+                catalog_mask |= 1u16 << (id - 1);
+            } else {
+                extra_ids.push(id);
+            }
+        }
+        out.extend_from_slice(&catalog_mask.to_le_bytes());
+
+        let has_extras = !extra_ids.is_empty()
+            || !self.custom_filter_urls.is_empty()
+            || !self.custom_domains.is_empty();
+        out.push(u8::from(has_extras));
+        if has_extras {
+            let extra_cnt = u8::try_from(extra_ids.len())
+                .map_err(|_| Error::MalformedPayload("Too many extra filter IDs".into()))?;
+            out.push(extra_cnt);
+            for id in extra_ids {
+                out.extend_from_slice(&id.to_le_bytes());
+            }
+            let url_cnt = u8::try_from(self.custom_filter_urls.len())
+                .map_err(|_| Error::MalformedPayload("Too many custom filter URLs".into()))?;
+            out.push(url_cnt);
+            for url in &self.custom_filter_urls {
+                push_u16_str(&mut out, url, "custom_filter_url")?;
+            }
+            let dom_cnt = u8::try_from(self.custom_domains.len())
+                .map_err(|_| Error::MalformedPayload("Too many custom domains".into()))?;
+            out.push(dom_cnt);
+            for dom in &self.custom_domains {
+                push_u16_str(&mut out, dom, "custom_domain")?;
+            }
+        }
+
+        let mac = self.compute_short_mac();
+        out.extend_from_slice(&mac);
+        Ok(out)
+    }
+
+    fn decode_ad2_sync_binary(bytes: &[u8]) -> Result<Self> {
+        let mut reader = ByteReader::new(bytes);
+        let magic = reader.read_u8()?;
+        let version = reader.read_u8()?;
+        if magic != CONFIG_SYNC_AD2_MAGIC || version != 2u8 {
+            return Err(Error::MalformedPayload(
+                "Invalid AD2 sync code header".into(),
+            ));
+        }
+        let dev_name = reader.read_u16_str("dev_name")?;
+        let ts_bytes = reader.read_exact_array::<4>()?;
+        let ts = u64::from(u32::from_le_bytes(ts_bytes));
+        let flags = reader.read_u8()?;
+        let catalog_mask = reader.read_u16_le()?;
+
+        let mut filter_ids = Vec::new();
+        for bit in 0..16u16 {
+            if (catalog_mask & (1u16 << bit)) != 0 {
+                filter_ids.push(bit + 1);
+            }
+        }
+
+        let has_extras = reader.read_u8()?;
+        let mut custom_filter_urls = Vec::new();
+        let mut custom_domains = Vec::new();
+        if has_extras != 0 {
+            let extra_cnt = reader.read_u8()? as usize;
+            for _ in 0..extra_cnt {
+                filter_ids.push(reader.read_u16_le()?);
+            }
+            let url_cnt = reader.read_u8()? as usize;
+            for _ in 0..url_cnt {
+                custom_filter_urls.push(reader.read_u16_str("custom_filter_url")?);
+            }
+            let dom_cnt = reader.read_u8()? as usize;
+            for _ in 0..dom_cnt {
+                custom_domains.push(reader.read_u16_str("custom_domain")?);
+            }
+        }
+
+        let mac = reader.read_exact_array::<8>()?;
+        if reader.remaining() != 0 {
+            return Err(Error::MalformedPayload(
+                "Trailing bytes in AD2 sync code".into(),
+            ));
+        }
+
+        let mut sig = [0u8; 64];
+        sig[..8].copy_from_slice(&mac);
+
+        Ok(Self {
+            v: CONFIG_SYNC_VERSION,
+            dev_name,
+            ts,
+            flags,
+            filter_ids,
+            custom_filter_urls,
+            custom_domains,
+            lan_ip: None,
+            lan_port: None,
+            ed25519_pub: [0u8; 32],
+            sig,
+        })
+    }
+
     fn encode_short_sync_binary(&self) -> Result<Vec<u8>> {
         let mut out = Vec::with_capacity(64);
         out.push(0xA2); // Short PS1 v2 magic byte
@@ -1056,7 +1183,15 @@ impl QrConfigSyncPayload {
             ));
         }
 
-        let payload = if let Some(encoded) = trimmed.strip_prefix(CONFIG_SYNC_CODE_PREFIX) {
+        let payload = if let Some(encoded) = trimmed.strip_prefix(CONFIG_SYNC_AD2_PREFIX) {
+            if encoded.is_empty() {
+                return Err(Error::MalformedPayload(
+                    "Empty AD2 config sync code payload".into(),
+                ));
+            }
+            let binary = decode_base64url_nopad(encoded)?;
+            Self::decode_ad2_sync_binary(&binary)?
+        } else if let Some(encoded) = trimmed.strip_prefix(CONFIG_SYNC_CODE_PREFIX) {
             if encoded.is_empty() {
                 return Err(Error::MalformedPayload(
                     "Empty PS1 config sync code payload".into(),
