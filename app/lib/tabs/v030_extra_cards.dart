@@ -110,4 +110,189 @@ extension _V030ExtraCardsUI on _AdSinkDnsAppState {
       ),
     );
   }
+
+  Future<void> _addAllowlistDomain(String rawInput) async {
+    final cleaned = rawInput.trim().toLowerCase().replaceAll(RegExp(r'\.+$'), '');
+    final domainRegex = RegExp(r'^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$');
+    if (cleaned.isEmpty ||
+        cleaned.contains('://') ||
+        cleaned.contains(' ') ||
+        !domainRegex.hasMatch(cleaned)) {
+      _showStatusBanner(
+        'Enter a valid domain to allow (e.g. example.com)',
+        isError: true,
+      );
+      return;
+    }
+    if (_isUserRole && _lastSyncPeerName != null && _lastSyncPeerName!.isNotEmpty) {
+      _showStatusBanner(
+        'Allowlist is managed by your paired Admin device',
+        isError: true,
+      );
+      return;
+    }
+
+    final eng = widget.engine;
+    if (eng != null) {
+      try {
+        await eng.addDnsAllowRule(domain: cleaned);
+        await _refreshDashboardOnce();
+        unawaited(_triggerAutoSyncIfNeeded());
+      } catch (e) {
+        _showStatusBanner('Could not allow $cleaned: $e', isError: true);
+        return;
+      }
+    }
+
+    _updateState(() {
+      if (!_allowlistDomains.contains(cleaned)) {
+        _allowlistDomains = <String>[..._allowlistDomains, cleaned]..sort();
+      }
+      _allowlistInputController.clear();
+    });
+    _showStatusBanner('Allowed $cleaned (and subdomains)');
+  }
+
+  Future<void> _removeAllowlistDomain(String domain) async {
+    if (_isUserRole && _lastSyncPeerName != null && _lastSyncPeerName!.isNotEmpty) {
+      _showStatusBanner(
+        'Allowlist is managed by your paired Admin device',
+        isError: true,
+      );
+      return;
+    }
+    final eng = widget.engine;
+    if (eng != null) {
+      try {
+        await eng.removeDnsAllowRule(domain: domain);
+        await _refreshDashboardOnce();
+        unawaited(_triggerAutoSyncIfNeeded());
+      } catch (e) {
+        _showStatusBanner('Could not remove $domain: $e', isError: true);
+        return;
+      }
+    }
+    _updateState(() {
+      _allowlistDomains =
+          _allowlistDomains.where((d) => d != domain).toList();
+    });
+    _showStatusBanner('Removed $domain from Allowlist');
+  }
+
+  Widget _buildAllowlistSection({bool isDesktop = true}) {
+    final content = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Text(
+          'Allowlist',
+          style: TextStyle(
+            fontSize: isDesktop ? 13 : 12,
+            fontWeight: FontWeight.w700,
+            color: _textMain,
+          ),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          'Add a domain to always allow (overrides all filter lists, including subdomains). '
+          'Allowed domains are included when syncing with your phone.',
+          style: TextStyle(fontSize: 12, color: _textSub),
+        ),
+        const SizedBox(height: 8),
+        LayoutBuilder(
+          builder: (BuildContext context, BoxConstraints constraints) {
+            final input = _buildMonoTextField(
+              key: const Key('allowlist_domain_input'),
+              controller: _allowlistInputController,
+              hintText: 'example.com',
+            );
+            final addBtn = _buildActionButton(
+              key: const Key('add_allowlist_domain_btn'),
+              label: '+ Allow',
+              primary: true,
+              onTap: () => _addAllowlistDomain(_allowlistInputController.text),
+            );
+            if (constraints.maxWidth < 210) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  input,
+                  const SizedBox(height: 6),
+                  addBtn,
+                ],
+              );
+            }
+            return Row(
+              children: <Widget>[
+                Expanded(child: input),
+                const SizedBox(width: 6),
+                addBtn,
+              ],
+            );
+          },
+        ),
+        const SizedBox(height: 10),
+        for (final domain in _allowlistDomains) _buildAllowlistRowCard(domain),
+      ],
+    );
+
+    if (isDesktop) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Divider(color: _borderSubtle, height: 1),
+            const SizedBox(height: 14),
+            content,
+          ],
+        ),
+      );
+    }
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: _bgCard,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: _borderSubtle),
+      ),
+      child: content,
+    );
+  }
+
+  Widget _buildAllowlistRowCard(String domain) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+      decoration: BoxDecoration(
+        color: _bgCard,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: _borderSubtle),
+      ),
+      child: Row(
+        children: <Widget>[
+          Expanded(
+            child: Text(
+              domain,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 12.5,
+                fontFamily: 'Consolas',
+                color: _textMain,
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          _buildActionButton(
+            key: Key('remove_allowlist_domain_$domain'),
+            label: 'Remove',
+            primary: false,
+            danger: true,
+            onTap: () => _removeAllowlistDomain(domain),
+          ),
+        ],
+      ),
+    );
+  }
 }

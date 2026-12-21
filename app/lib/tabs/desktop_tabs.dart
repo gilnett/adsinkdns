@@ -86,14 +86,14 @@ extension _DesktopTabsUI on _AdSinkDnsAppState {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
                 _buildDesktopPanelHeader(
-                  title: 'Custom Filter URLs & Custom Domain Rules (Synced)',
+                  title: 'Blacklist',
                 ),
                 Expanded(
                   child: ListView(
                     padding: const EdgeInsets.all(12),
                     children: <Widget>[
                       Text(
-                        'Add a custom filter list URL (hosts/AdBlock format) or a specific domain. '
+                        'Add a custom filter list URL (hosts/AdBlock format) or a specific domain to block. '
                         'Its reference URL or rule is included when syncing with your phone.',
                         style: TextStyle(fontSize: 12, color: _textSub),
                       ),
@@ -140,6 +140,7 @@ extension _DesktopTabsUI on _AdSinkDnsAppState {
                         _buildCustomUrlRowCard(i + 1, _customFilterUrls[i]),
                       for (final dom in _customDomains)
                         _buildCustomDomainRowCard(dom),
+                      _buildAllowlistSection(isDesktop: true),
                     ],
                   ),
                 ),

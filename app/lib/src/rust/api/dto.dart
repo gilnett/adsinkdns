@@ -564,6 +564,7 @@ class DashboardStateDto {
     required this.filterCatalog,
     required this.customFilterUrls,
     required this.customDomains,
+    this.allowlist = const <String>[],
     required this.recentLogs,
   });
 
@@ -571,6 +572,7 @@ class DashboardStateDto {
     final catalogRaw = json['filter_catalog'] ?? json['filterCatalog'];
     final customUrlsRaw = json['custom_filter_urls'] ?? json['customFilterUrls'];
     final customDomainsRaw = json['custom_domains'] ?? json['customDomains'];
+    final allowlistRaw = json['allowlist'] ?? json['allowlistDomains'];
     final recentLogsRaw = json['recent_logs'] ?? json['recentLogs'];
 
     return DashboardStateDto(
@@ -637,6 +639,9 @@ class DashboardStateDto {
       customDomains: customDomainsRaw is List
           ? customDomainsRaw.whereType<Map<String, dynamic>>().map(CustomDomainRuleDto.fromJson).toList()
           : const <CustomDomainRuleDto>[],
+      allowlist: allowlistRaw is List
+          ? allowlistRaw.map((e) => e.toString()).toList()
+          : const <String>[],
       recentLogs: recentLogsRaw is List
           ? recentLogsRaw.whereType<Map<String, dynamic>>().map(RecentDnsQueryDto.fromJson).toList()
           : const <RecentDnsQueryDto>[],
@@ -680,6 +685,7 @@ class DashboardStateDto {
   final List<FilterCatalogEntryDto> filterCatalog;
   final List<CustomFilterUrlDto> customFilterUrls;
   final List<CustomDomainRuleDto> customDomains;
+  final List<String> allowlist;
   final List<RecentDnsQueryDto> recentLogs;
 }
 

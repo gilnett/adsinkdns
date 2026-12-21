@@ -1168,6 +1168,34 @@ impl DnsFilterEngine {
         self.enabled_catalog_count() + self.custom_lists.iter().filter(|l| l.enabled).count()
     }
 
+    /// Synchronizes allowlist domains in either `replace` or `merge` mode.
+    pub fn apply_allowlist_sync(
+        &mut self,
+        allowlist_domains: &[String],
+        replace: bool,
+    ) -> Result<()> {
+        let mut validated = Vec::with_capacity(allowlist_domains.len());
+        for raw in allowlist_domains {
+            let cleaned = normalize_domain(raw);
+            if cleaned.is_empty()
+                || is_ignorable_host_entry(&cleaned)
+                || !is_valid_host_domain(&cleaned)
+            {
+                return Err(Error::MalformedPayload(format!(
+                    "Invalid allowlist domain in sync payload: {raw}"
+                )));
+            }
+            validated.push(cleaned);
+        }
+        if replace {
+            self.allowlist.clear();
+        }
+        for domain in validated {
+            self.allowlist.insert(domain);
+        }
+        Ok(())
+    }
+
     pub fn apply_config_sync(
         &mut self,
         filter_ids: &[u16],

@@ -807,6 +807,15 @@ extension _DesktopLayoutUI on _AdSinkDnsAppState {
                 ),
               ),
               verdictBadge,
+              if (entry.blocked) ...<Widget>[
+                const SizedBox(width: 6),
+                _buildActionButton(
+                  key: Key('log_allow_btn_${entry.domain}'),
+                  label: 'Allow',
+                  primary: false,
+                  onTap: () => _addAllowlistDomain(entry.domain),
+                ),
+              ],
             ],
           );
         },
