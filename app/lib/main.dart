@@ -341,7 +341,7 @@ class _AdSinkDnsAppState extends State<AdSinkDnsApp>
     _filterCatalog = <FilterCatalogEntryDto>[
       const FilterCatalogEntryDto(
         id: 1,
-        name: 'AdSinkDNS Core Ads & Trackers',
+        name: 'AdSinkDNS Core',
         url: 'builtin://adsinkdns-core',
         rulesCount: 420,
         enabled: true,
@@ -355,7 +355,7 @@ class _AdSinkDnsAppState extends State<AdSinkDnsApp>
       ),
       const FilterCatalogEntryDto(
         id: 3,
-        name: 'StevenBlack Unified',
+        name: 'StevenBlack Unified Hosts',
         url: 'https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts',
         rulesCount: 76100,
         enabled: true,
@@ -369,7 +369,7 @@ class _AdSinkDnsAppState extends State<AdSinkDnsApp>
       ),
       const FilterCatalogEntryDto(
         id: 5,
-        name: 'Security & Anti-Phishing Shield',
+        name: 'Phishing Army',
         url: 'https://phishing.army/download/phishing_army_blocklist.txt',
         rulesCount: 18500,
         enabled: false,
@@ -854,7 +854,9 @@ ipconfig /flushdns | Out-Null
         unawaited(_triggerAutoSyncIfNeeded());
       }
       if (_qrMatrixWidth == 0) {
-        final exported = await eng.configSyncExport();
+        final exported = await eng.configSyncExport(
+          includeSettings: _syncIncludeSettings,
+        );
         if (mounted) {
           setState(() {
             _applyExportDto(exported);

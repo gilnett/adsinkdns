@@ -396,7 +396,7 @@ impl DnsFilterEngine {
         let catalog = vec![
             FilterCatalogEntry {
                 id: 1,
-                name: "AdSinkDNS Core Ads & Trackers".to_string(),
+                name: "AdSinkDNS Core".to_string(),
                 url: "builtin://adsinkdns-core".to_string(),
                 rules_count: seed_count,
                 enabled: true,
@@ -410,7 +410,7 @@ impl DnsFilterEngine {
             },
             FilterCatalogEntry {
                 id: 3,
-                name: "StevenBlack Unified".to_string(),
+                name: "StevenBlack Unified Hosts".to_string(),
                 url: "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts".to_string(),
                 rules_count: 0,
                 enabled: true,
@@ -425,14 +425,14 @@ impl DnsFilterEngine {
             },
             FilterCatalogEntry {
                 id: 5,
-                name: "Security & Anti-Phishing Shield".to_string(),
+                name: "Phishing Army".to_string(),
                 url: "https://phishing.army/download/phishing_army_blocklist.txt".to_string(),
                 rules_count: 0,
                 enabled: false,
             },
             FilterCatalogEntry {
                 id: 6,
-                name: "HaGeZi Multi PRO (Ads & Trackers)".to_string(),
+                name: "HaGeZi Multi PRO".to_string(),
                 url: "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/domains/pro.txt"
                     .to_string(),
                 rules_count: 0,
@@ -440,14 +440,14 @@ impl DnsFilterEngine {
             },
             FilterCatalogEntry {
                 id: 7,
-                name: "OISD Big (Comprehensive Blocklist)".to_string(),
+                name: "OISD Big".to_string(),
                 url: "https://big.oisd.nl/domainswild2".to_string(),
                 rules_count: 0,
                 enabled: false,
             },
             FilterCatalogEntry {
                 id: 8,
-                name: "Peter Lowe's Ad & Tracking List".to_string(),
+                name: "Peter Lowe's List".to_string(),
                 url: "https://pgl.yoyo.org/adservers/serverlist.php?hostformat=hosts&showintro=0&mimetype=plaintext"
                     .to_string(),
                 rules_count: 0,
@@ -455,7 +455,7 @@ impl DnsFilterEngine {
             },
             FilterCatalogEntry {
                 id: 9,
-                name: "NoTracking & Telemetry Shield".to_string(),
+                name: "HaGeZi Windows & Office Tracker".to_string(),
                 url: "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/domains/native.winoffice.txt"
                     .to_string(),
                 rules_count: 0,
@@ -463,14 +463,14 @@ impl DnsFilterEngine {
             },
             FilterCatalogEntry {
                 id: 10,
-                name: "URLHaus Malware Domains".to_string(),
+                name: "URLHaus".to_string(),
                 url: "https://urlhaus.abuse.ch/downloads/hostfile/".to_string(),
                 rules_count: 0,
                 enabled: false,
             },
             FilterCatalogEntry {
                 id: 11,
-                name: "Windows & OS Telemetry Shield".to_string(),
+                name: "WindowsSpyBlocker (Spy)".to_string(),
                 url: "https://raw.githubusercontent.com/crazy-max/WindowsSpyBlocker/master/data/hosts/spy.txt"
                     .to_string(),
                 rules_count: 0,
@@ -478,7 +478,7 @@ impl DnsFilterEngine {
             },
             FilterCatalogEntry {
                 id: 12,
-                name: "Smart TV & IoT Telemetry Shield".to_string(),
+                name: "HaGeZi Samsung Tracker".to_string(),
                 url: "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/domains/native.samsung.txt"
                     .to_string(),
                 rules_count: 0,
@@ -486,7 +486,7 @@ impl DnsFilterEngine {
             },
             FilterCatalogEntry {
                 id: 13,
-                name: "Social Media Trackers (Opt-In)".to_string(),
+                name: "HaGeZi TikTok Tracker".to_string(),
                 url: "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/domains/native.tiktok.txt"
                     .to_string(),
                 rules_count: 0,
@@ -494,7 +494,7 @@ impl DnsFilterEngine {
             },
             FilterCatalogEntry {
                 id: 14,
-                name: "Adult & Gambling Shield (Family Opt-In)".to_string(),
+                name: "HaGeZi Gambling".to_string(),
                 url: "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/domains/gambling.txt"
                     .to_string(),
                 rules_count: 0,

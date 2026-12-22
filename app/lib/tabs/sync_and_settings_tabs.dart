@@ -204,7 +204,7 @@ extension _SyncAndSettingsTabsUI on _AdSinkDnsAppState {
                             ? 'Only signed codes from your paired Admin ($_lastSyncPeerName) are accepted'
                             : (_isUserRole
                                 ? 'Paste a signed Admin sync code without Wi-Fi'
-                                : 'Copy a signed PS1 sync code without Wi-Fi'),
+                                : 'Copy a signed AD2 sync code without Wi-Fi'),
                         style: TextStyle(fontSize: 11, color: _textSub),
                       ),
                     ],
@@ -356,7 +356,7 @@ extension _SyncAndSettingsTabsUI on _AdSinkDnsAppState {
                   Clipboard.setData(
                     ClipboardData(text: _syncCodeController.text),
                   );
-                  _showStatusBanner('Copied signed PS1 sync code to clipboard');
+                  _showStatusBanner('Copied signed AD2 sync code to clipboard');
                 },
               );
               final pasteBtn = _buildActionButton(
@@ -371,7 +371,7 @@ extension _SyncAndSettingsTabsUI on _AdSinkDnsAppState {
                 final pasteField = _buildMonoTextField(
                   key: const Key('offline_sync_code_input'),
                   controller: _pasteSyncCodeController,
-                  hintText: 'Paste Admin PS1:... code',
+                  hintText: 'Paste Admin AD2:... code',
                 );
                 return Row(
                   children: <Widget>[
@@ -385,7 +385,7 @@ extension _SyncAndSettingsTabsUI on _AdSinkDnsAppState {
               final exportField = _buildMonoTextField(
                 key: const Key('offline_sync_code_input'),
                 controller: _syncCodeController,
-                hintText: 'PS1:...',
+                hintText: 'AD2:...',
                 readOnly: true,
               );
 
