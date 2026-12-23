@@ -1,151 +1,134 @@
 # Contributing to AdSinkDNS
 
-Thank you for your interest in contributing to **AdSinkDNS**. To maintain code quality, deterministic testing, and zero-telemetry security invariants, please review these guidelines before opening an issue or submitting a pull request.
-
-> **Repository & Mirror Policy**: Submit **Pull Requests** on the primary repository on [Codeberg](https://codeberg.org/gilnett/adsinkdns/pulls). Bug reports and feature requests (**Issues**) are welcome on both [Codeberg](https://codeberg.org/gilnett/adsinkdns/issues) and the [GitHub mirror](https://github.com/gilnett/adsinkdns/issues).
+Thank you for your interest in contributing to **AdSinkDNS**. Please read these guidelines carefully before opening an issue or submitting a pull request so that changes stay aligned with the project's architecture, deterministic test suite, and zero-telemetry invariants.
 
 ---
 
-## 1. Engineering & Code Standards
+## 1. Repository & Mirror Policy
 
-### Rust Core & FFI Bridge (`core/`, `bridge/`)
-- **Edition**: Rust 2021 Edition.
-- **Compiler Cleanliness**: Zero warnings under `cargo clippy --workspace --all-targets -- -D warnings`.
-- **Error Propagation**: No raw `.unwrap()` in production paths. Propagate errors via `Result` or use documented `.expect("invariant: <reason>")`.
-- **Import Discipline**: Avoid glob imports (`use ...::*;`) outside test modules (`use super::*;`).
-- **Memory Safety**: Minimal `Arc`/`Mutex` sharing on the hot DNS packet processing path; prioritize zero-copy borrowing and channel streaming.
+Submit **Pull Requests** on the primary repository on [Codeberg](https://codeberg.org/gilnett/adsinkdns/pulls). Bug reports and feature requests (**Issues**) are welcome on both [Codeberg](https://codeberg.org/gilnett/adsinkdns/issues) and the [GitHub mirror](https://github.com/gilnett/adsinkdns/issues).
 
-### Flutter Client (`app/`)
-- Single unified Flutter codebase supporting both **Android** (`< 720px`) and **Windows Desktop** (`>= 720px`).
-- Consistent Dark OLED and Light themes.
-- Zero external tracking, analytics, or telemetry SDKs.
+Before proposing larger architectural changes, review [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). All interactions must follow the [Code of Conduct](CODE_OF_CONDUCT.md), and security vulnerabilities must be reported privately as described in [SECURITY.md](SECURITY.md).
 
 ---
 
-## 2. Test Architecture & Organization
+## 2. Base Version, Self-Contained PRs & Maintainer Review
 
-AdSinkDNS strictly separates **Unit Tests** from **Integration Tests** in accordance with Rust and Flutter best practices:
+Every pull request must be **self-contained** and based on the **latest current `main` branch**. Pull or rebase against the most recent `main` commit before opening or updating your branch, and avoid stacked or linked pull requests that depend on another unmerged PR.
 
-```
-adsinkdns/
-├── core/
-│   ├── src/                         # Unit tests (internal algorithms & private helpers)
-│   │   ├── dns/
-│   │   │   ├── server.rs            # Production code
-│   │   │   └── server_tests.rs      # Companion unit tests (Approach 2)
-│   │   └── pairing/
-│   │       ├── qr.rs                # Production code
-│   │       └── qr_tests.rs          # Companion unit tests (Approach 2)
-│   └── tests/                       # Integration tests (black-box API verification)
-│       └── integration_pairing_and_transfer.rs
-├── bridge/
-│   └── src/ffi_c_api.rs             # C-ABI FFI contract & gating tests
-└── app/
-    ├── test/widget_test.dart        # Desktop & mobile UI widget suites
-    └── android/app/src/test/        # Android VpnService packet codec tests
-```
+For any feature (`feat:`), bugfix (`fix:`), or performance change (`perf:`), unit tests must be written **inside that same pull request before the implementation code** (for example, an initial commit adding the unit tests followed by the commit implementing the change so the tests pass). A standalone `test:` pull request is allowed only when it exclusively adds regression or coverage tests for behavior already present on `main` and passes 100% independently on `main`.
 
-### Unit Tests (`src/`) — Companion Submodule Strategy (Approach 2)
-- Unit tests verify boundary conditions, bit-flip resilience, cryptographic MAC tags, and private helper routines.
-- In Rust, tests placed outside `src/` (in a top-level `tests/` directory) cannot access private functions or internal fields without artificially exposing them as `pub`.
-- **Convention**: For files exceeding 500 lines or containing extensive fuzzing matrices, extract tests into a companion file inside `src/` (e.g. `server_tests.rs` alongside `server.rs`), linked via:
-  ```rust
-  #[cfg(test)]
-  #[path = "server_tests.rs"]
-  mod tests;
-  ```
-- This ensures complete access to internal invariants while keeping the production source files clean and readable.
+You are not required to test 100% of scenarios under real-world hardware or full LAN conditions if you do not have access to every target device. However, you must run and pass **100% of the existing automated test suites** before submitting your pull request. Passing automated checks is a prerequisite for review, and a pull request will **not be accepted or merged until the maintainer** (currently the sole maintainer of the project) **has verified and proven that the change works as expected**.
 
-### Integration Tests (`core/tests/`)
-- Black-box scenarios testing the crate public interface from the outside (e.g., simulating a client connecting to the sinkhole proxy or establishing an end-to-end peer transfer session).
+If any part of your contribution was assisted or generated by AI, you must explicitly cite it in the pull request description. You do **not** need to disclose which specific AI model or tool was used, only that AI assistance was involved and that you reviewed and verified the resulting changes.
 
 ---
 
-## 3. Pre-Submission Verification Matrix
+## 3. Local Prerequisites & Toolchain Setup
 
-Before submitting any pull request, ensure all local checks pass cleanly:
+Windows is currently the primary desktop development environment on `main` (Linux and macOS desktop ports are planned for `v0.4.0+`). To build and test the Rust workspace locally, install the **Rust stable** toolchain with `clippy` and `rustfmt` (`rustup component add clippy rustfmt`), plus Visual Studio C++ Build Tools for native Windows compilation.
 
-```powershell
-# 1. Rust Core & Bridge unit + integration tests (isolated single-thread execution)
-cargo test --workspace -- --test-threads=1
-
-# 2. Rust static analysis & clippy invariants
-cargo clippy --workspace --all-targets -- -D warnings
-
-# 3. Flutter widget & UI compliance tests
-Set-Location app
-flutter test
-Set-Location ..
-```
+To build and test the client interface, install the **Flutter SDK** with Windows desktop support enabled (`flutter config --enable-windows-desktop`). For Android builds, install the Android SDK and NDK, `cargo-ndk`, and the Android Rust targets (`rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android`). On Windows, if a standalone Rust install is also present on your system, prepend `$env:USERPROFILE\.cargo\bin` to `$env:PATH` before running `cargo ndk` so rustup's `rustc` takes precedence.
 
 ---
 
-## 4. Platform Quick-Start & Development
+## 4. Engineering & Code Standards
 
-### A. Windows Desktop
+The Rust core (`core/`) and FFI bridge (`bridge/`) target **Rust 2021 Edition** and must compile with zero warnings under `cargo clippy --workspace --all-targets -- -D warnings`. Avoid raw `.unwrap()` in production paths—propagate errors with `Result` and `?`, or use a documented `.expect("invariant: <reason>")`. Avoid glob imports (`use ...::*;`) outside test modules (`use super::*;`), and keep shared ownership (`Arc`/`Mutex`) minimal on the DNS packet processing hot path in favor of borrowing and channel streaming.
+
+The Flutter client (`app/`) shares one unified codebase across **Android** (`< 720px`) and **Windows Desktop** (`>= 720px`) with consistent Dark OLED and Light themes. Keep all UI strings in English, avoid emojis in UI or code, and never introduce tracking, analytics, Google Mobile Services (GMS), or telemetry SDKs.
+
+---
+
+## 5. Test Organization & Separate Test Files
+
+For the full workspace directory layout, refer to [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#1-workspace-layout).
+
+As a mandatory prerequisite for all new and modified code, **every source file must place its tests in a separate test file** rather than embedding inline test blocks inside production files. This keeps production modules clean and reviewable while maintaining clear test ownership across every layer.
+
+In Rust (`core/src/` and `bridge/src/`), extract unit tests into a companion `*_tests.rs` file alongside the source file and link it via `#[cfg(test)] #[path = "<name>_tests.rs"] mod tests;`, which preserves access to private helpers and internal invariants; place black-box public API scenarios in `core/tests/`. In Flutter (`app/lib/`), place widget and contract tests in separate files under `app/test/`. In Android (`app/android/app/src/main/`), place Kotlin unit tests in separate files under `app/android/app/src/test/`.
+
+---
+
+## 6. Pre-Submission Verification Matrix
+
+Run the required local checks from the repository root before opening a pull request. Every applicable required check must pass 100%:
+
+- Rust unit & integration tests: `cargo test --workspace -- --test-threads=1`
+- Rust static analysis: `cargo clippy --workspace --all-targets -- -D warnings`
+- Flutter static analysis (inside `app/`): `flutter analyze`
+- Flutter widget & contract tests (inside `app/`): `flutter test`
+- Android Kotlin unit tests (required when modifying `app/android/`, inside `app\android`): `.\gradlew.bat testDebugUnitTest`
+- Windows C++ runner build (required when modifying `app/windows/runner/*.cpp`, `*.h`, or `CMakeLists.txt`, inside `app/`): `flutter build windows --debug`
+
+The following supplementary CLI checks are optional (not mandatory for every PR, but useful when the corresponding tools are installed):
+
+- Rust formatting check: `cargo fmt --all -- --check`
+- License & duplicate crate audit (`deny.toml`): `cargo deny check`
+- Security vulnerability audit: `cargo audit --deny warnings`
+- Unused dependency check: `cargo machete`
+- Opaque-box E2E suite (v0.2, PowerShell 7+): `pwsh .\tests_e2e_v02\run_e2e.ps1`
+- Legacy E2E harness (PowerShell 7+): `pwsh .\tests_e2e\run_e2e.ps1`
+
+---
+
+## 7. Local Build & Run Quick-Start
+
+### Windows Desktop
+
+Build the release Rust FFI bridge first, copy `adsinkdns_bridge.dll` into `app/`, verify SHA-256 parity so Flutter never runs against a stale binary, and then launch or build the Windows desktop runner:
+
 ```powershell
 # 1. Build Rust FFI bridge DLL
 cargo build --release -p adsinkdns-bridge
 
-# 2. Copy DLL to Flutter app directory
+# 2. Copy DLL and verify SHA-256 parity
 Copy-Item target\release\adsinkdns_bridge.dll app\adsinkdns_bridge.dll -Force
+Get-FileHash target\release\adsinkdns_bridge.dll, app\adsinkdns_bridge.dll
 
 # 3. Run Flutter desktop in debug mode
 Set-Location app
 flutter run -d windows
 
-# 4. Build Windows Desktop release
+# 4. Build Windows Desktop release and bundle the native DLL
 flutter build windows --release
 Copy-Item adsinkdns_bridge.dll build\windows\x64\runner\Release\adsinkdns_bridge.dll -Force
 ```
 
----
+### Android (Emulator & Physical Device via ADB)
 
-### B. Android Development (Emulator & Physical Device via ADB)
+For an Android Virtual Device (x86_64, API 30+ recommended), compile the `x86_64` bridge library with `cargo ndk` and run Flutter against the emulator. For a physical device with USB Debugging enabled, verify `adb devices`, compile all target ABIs (`arm64-v8a`, `armeabi-v7a`, `x86_64`), and deploy in release mode:
 
-#### 1. Android Virtual Device (AVD / Emulator)
-- Create or launch an Android AVD (x86_64 target with Google APIs, API level 30+ recommended):
-  ```powershell
-  emulator -avd Pixel_7_API_34 -dns-server 10.0.2.3
-  ```
-- Compile the x86_64 native Rust bridge:
-  ```powershell
-  cargo ndk -t x86_64 -o app\android\app\src\main\jniLibs build --release -p adsinkdns-bridge
-  ```
-- Run Flutter on the emulator:
-  ```powershell
-  Set-Location app
-  flutter run -d emulator
-  ```
-- In the emulator, activate the hexagonal shield to start the local `AdSinkDnsVpnService` DNS tunnel.
+```powershell
+# Ensure rustup takes precedence on Windows before cargo-ndk
+$env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
 
-#### 2. Physical Android Device via ADB
-- Enable **USB Debugging** on your Android smartphone and connect via USB or Wi-Fi pairing.
-- Verify ADB detection:
-  ```powershell
-  adb devices
-  ```
-- Compile all Android architectures (`arm64-v8a`, `armeabi-v7a`, `x86_64`):
-  ```powershell
-  cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o app\android\app\src\main\jniLibs build --release -p adsinkdns-bridge
-  ```
-- Deploy to your device:
-  ```powershell
-  Set-Location app
-  flutter run -d <device_id> --release
-  ```
-- Monitor real-time VPN packet interception and local resolver logs:
-  ```powershell
-  adb logcat -s AdSinkDnsVpnService:D flutter:I
-  ```
-- **Local Network / Deco Testing**: If testing local sync between your PC and Phone across a home mesh router (e.g. TP-Link Deco), ensure both devices are connected to the same subnet (PC on Ethernet, Phone on Wi-Fi share the same bridge).
+# Emulator (x86_64)
+emulator -avd Pixel_7_API_34 -dns-server 10.0.2.3
+cargo ndk -t x86_64 -o app\android\app\src\main\jniLibs build --release -p adsinkdns-bridge
+Set-Location app
+flutter run -d emulator
+Set-Location ..
+
+# Physical Android device (all ABIs)
+adb devices
+cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o app\android\app\src\main\jniLibs build --release -p adsinkdns-bridge
+Set-Location app
+flutter run -d <device_id> --release
+Set-Location ..
+
+# Monitor local VPN packet interception and resolver logs
+adb logcat -s AdSinkDnsVpnService:D flutter:I
+```
+
+When testing local LAN synchronization between a PC and a phone across a home router or mesh network, verify that both devices sit on the same subnet (for example, Ethernet PC and Wi-Fi phone sharing the same LAN bridge).
 
 ---
 
-## 5. Git Hygiene & Pull Request Discipline
+## 8. Git Hygiene, Title Prefixes & License Approval
 
-- **Single Responsibility (Atomic PRs)**: Exactly one feature, one bugfix, or one documentation task per branch (`1 PR = 1 responsibility`).
-- **Branch Naming**: Use descriptive prefixes: `feat/<name>`, `fix/<name>`, `docs/<name>`, `test/<name>`, `chore/<name>`.
-- **Commit Titles**: Keep git commit titles under 72 characters, written in English and prefixed with standard conventional commit tags (`feat:`, `fix:`, `docs:`, `test:`, `refactor:`).
-- **No Force Pushes on Main**: The `main` branch is protected.
-- **License Agreement**: All contributions are licensed under the **GNU General Public License version 3 only** (`GPL-3.0-only`).
+Keep pull requests strictly atomic: **one feature, one bugfix, or one documentation change per branch** (`1 PR = 1 responsibility`). Name branches with clear prefixes (`feat/<name>`, `fix/<name>`, `perf/<name>`, `docs/<name>`, `test/<name>`, `refactor/<name>`, `chore/<name>`) and never force-push to `main`.
+
+All commit titles and pull request titles must be written in English, stay under **72 characters**, and start with a standard conventional prefix: `feat:`, `fix:`, `perf:`, `docs:`, `test:`, `refactor:`, `chore:`, or `ci:`.
+
+By submitting a pull request to AdSinkDNS, you acknowledge, respect, and explicitly approve that your contribution is licensed under the **GNU General Public License version 3 only** (`GPL-3.0-only`) as published by the Free Software Foundation and included in [LICENSE](LICENSE).
