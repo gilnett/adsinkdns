@@ -1,5 +1,7 @@
 part of '../main.dart';
 
+const int _maxReleaseResponseBytes = 256 * 1024;
+
 extension _V030ExtraCardsUI on _AdSinkDnsAppState {
   Future<void> _checkForUpdatesOptIn() async {
     if (_isCheckingUpdates) return;
@@ -10,18 +12,27 @@ extension _V030ExtraCardsUI on _AdSinkDnsAppState {
     final client = HttpClient();
     client.connectionTimeout = const Duration(seconds: 8);
     try {
-      final req = await client.getUrl(
-        Uri.parse(
-          'https://codeberg.org/api/v1/repos/gilnett/adsinkdns/releases/latest',
-        ),
-      );
+      final req = await client
+          .getUrl(
+            Uri.parse(
+              'https://codeberg.org/api/v1/repos/gilnett/adsinkdns/releases/latest',
+            ),
+          )
+          .timeout(const Duration(seconds: 10));
       req.headers.set(HttpHeaders.acceptHeader, 'application/json');
       req.headers.set(HttpHeaders.userAgentHeader, 'AdSinkDNS/$_appVersion');
-      final res = await req.close();
+      final res = await req.close().timeout(const Duration(seconds: 10));
       if (res.statusCode != 200) {
         throw HttpException('HTTP ${res.statusCode}');
       }
-      final body = await res.transform(utf8.decoder).join();
+      final bodyBytes = <int>[];
+      await for (final chunk in res.timeout(const Duration(seconds: 10))) {
+        if (bodyBytes.length + chunk.length > _maxReleaseResponseBytes) {
+          throw const FormatException('Release response exceeds 256 KiB limit');
+        }
+        bodyBytes.addAll(chunk);
+      }
+      final body = utf8.decode(bodyBytes);
       final decoded = jsonDecode(body);
       if (decoded is! Map<String, dynamic>) {
         throw const FormatException('Unexpected release response format');
