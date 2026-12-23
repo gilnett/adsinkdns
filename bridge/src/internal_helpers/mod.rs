@@ -22,7 +22,7 @@ use adsinkdns_core::firewall::FirewallPolicyEngine;
 use adsinkdns_core::net::{LanDiscoveryService, PeerSessionListener};
 use adsinkdns_core::storage::{
     AppSettings, LocalStore, PersistedCustomFilterUrl, PersistedDnsRules, PersistedFirewallRules,
-    PersistedV02Config, ThemePreference,
+    PersistedV02Config, ThemePreference, CURRENT_CONFIG_SCHEMA_VERSION,
 };
 use adsinkdns_core::transfer::TransferManifest;
 
@@ -440,6 +440,7 @@ impl EngineInner {
             (mode, auth.admin_group_pubkeys.clone())
         };
         PersistedV02Config {
+            schema_version: CURRENT_CONFIG_SCHEMA_VERSION,
             lan_sync_enabled: self.lan_sync_enabled.load(Ordering::Relaxed),
             safe_search_enabled: safesearch,
             extended_safesearch_enabled: self
@@ -498,6 +499,7 @@ impl EngineInner {
                 .dns_filter
                 .read()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let _ = guard.save_binary_index(&self.store.filter_index_path());
             PersistedDnsRules::from_engine(&guard, Some(self.dns_port), safesearch)
         };
         let v02_cfg = self.snapshot_v02_config();

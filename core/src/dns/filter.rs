@@ -1,15 +1,18 @@
 use std::collections::{HashMap, HashSet};
-use std::fs::File;
-use std::io::{BufRead, BufReader};
+use std::fs::{self, File};
+use std::io::{BufRead, BufReader, Write};
 use std::net::{IpAddr, Ipv6Addr};
 use std::path::Path;
 use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
+use crate::crypto::hash_blake3;
 use crate::error::{Error, Result};
 
 const MAX_CUSTOM_FILTER_URL_LEN: usize = 2048;
+const FILTER_INDEX_MAGIC: &[u8; 4] = b"ADFI";
+const FILTER_INDEX_VERSION: u32 = 1;
 
 const ADSINKDNS_CORE_SEED_DOMAINS: &[&str] = &[
     // Google Ads, AdSense & DoubleClick
@@ -424,6 +427,76 @@ impl DnsFilterEngine {
                 id: 5,
                 name: "Security & Anti-Phishing Shield".to_string(),
                 url: "https://phishing.army/download/phishing_army_blocklist.txt".to_string(),
+                rules_count: 0,
+                enabled: false,
+            },
+            FilterCatalogEntry {
+                id: 6,
+                name: "HaGeZi Multi PRO (Ads & Trackers)".to_string(),
+                url: "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/domains/pro.txt"
+                    .to_string(),
+                rules_count: 0,
+                enabled: false,
+            },
+            FilterCatalogEntry {
+                id: 7,
+                name: "OISD Big (Comprehensive Blocklist)".to_string(),
+                url: "https://big.oisd.nl/domainswild2".to_string(),
+                rules_count: 0,
+                enabled: false,
+            },
+            FilterCatalogEntry {
+                id: 8,
+                name: "Peter Lowe's Ad & Tracking List".to_string(),
+                url: "https://pgl.yoyo.org/adservers/serverlist.php?hostformat=hosts&showintro=0&mimetype=plaintext"
+                    .to_string(),
+                rules_count: 0,
+                enabled: false,
+            },
+            FilterCatalogEntry {
+                id: 9,
+                name: "NoTracking & Telemetry Shield".to_string(),
+                url: "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/domains/native.winoffice.txt"
+                    .to_string(),
+                rules_count: 0,
+                enabled: false,
+            },
+            FilterCatalogEntry {
+                id: 10,
+                name: "URLHaus Malware Domains".to_string(),
+                url: "https://urlhaus.abuse.ch/downloads/hostfile/".to_string(),
+                rules_count: 0,
+                enabled: false,
+            },
+            FilterCatalogEntry {
+                id: 11,
+                name: "Windows & OS Telemetry Shield".to_string(),
+                url: "https://raw.githubusercontent.com/crazy-max/WindowsSpyBlocker/master/data/hosts/spy.txt"
+                    .to_string(),
+                rules_count: 0,
+                enabled: false,
+            },
+            FilterCatalogEntry {
+                id: 12,
+                name: "Smart TV & IoT Telemetry Shield".to_string(),
+                url: "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/domains/native.samsung.txt"
+                    .to_string(),
+                rules_count: 0,
+                enabled: false,
+            },
+            FilterCatalogEntry {
+                id: 13,
+                name: "Social Media Trackers (Opt-In)".to_string(),
+                url: "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/domains/native.tiktok.txt"
+                    .to_string(),
+                rules_count: 0,
+                enabled: false,
+            },
+            FilterCatalogEntry {
+                id: 14,
+                name: "Adult & Gambling Shield (Family Opt-In)".to_string(),
+                url: "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/domains/gambling.txt"
+                    .to_string(),
                 rules_count: 0,
                 enabled: false,
             },
@@ -974,6 +1047,117 @@ impl DnsFilterEngine {
 
     pub fn active_rules_count(&self) -> usize {
         self.active_hashes.len()
+    }
+
+    /// Saves the compiled sorted active hash/tag/exception index to a single
+    /// compact binary file (`filter_index.bin`) with a BLAKE3 integrity trailer.
+    pub fn save_binary_index(&self, path: &Path) -> Result<()> {
+        let active_len = u32::try_from(self.active_hashes.len())
+            .map_err(|_| Error::Storage("Active filter index exceeds u32::MAX".into()))?;
+        let exc_len = u32::try_from(self.active_exception_hashes.len())
+            .map_err(|_| Error::Storage("Exception filter index exceeds u32::MAX".into()))?;
+        if self.active_hashes.len() != self.active_tags.len() {
+            return Err(Error::Storage(
+                "Active filter hashes and tags length mismatch".into(),
+            ));
+        }
+
+        let payload_len =
+            16 + self.active_hashes.len() * 10 + self.active_exception_hashes.len() * 8;
+        let mut buf = Vec::with_capacity(payload_len + 32);
+        buf.extend_from_slice(FILTER_INDEX_MAGIC);
+        buf.extend_from_slice(&FILTER_INDEX_VERSION.to_le_bytes());
+        buf.extend_from_slice(&active_len.to_le_bytes());
+        buf.extend_from_slice(&exc_len.to_le_bytes());
+        for &h in &self.active_hashes {
+            buf.extend_from_slice(&h.to_le_bytes());
+        }
+        for &t in &self.active_tags {
+            buf.extend_from_slice(&t.to_le_bytes());
+        }
+        for &h in &self.active_exception_hashes {
+            buf.extend_from_slice(&h.to_le_bytes());
+        }
+        let digest = hash_blake3(&buf);
+        buf.extend_from_slice(&digest);
+
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let tmp_path = path.with_extension("bin.tmp");
+        let mut file = File::create(&tmp_path)?;
+        file.write_all(&buf)?;
+        file.sync_all()?;
+        drop(file);
+        if path.exists() {
+            let _ = fs::remove_file(path);
+        }
+        fs::rename(&tmp_path, path)?;
+        Ok(())
+    }
+
+    /// Loads a compiled binary filter index (`filter_index.bin`) if present and
+    /// cryptographically intact (BLAKE3 trailer verified). Returns `Ok(false)`
+    /// if missing or corrupted so callers can trigger a clean rebuild.
+    pub fn load_binary_index(&mut self, path: &Path) -> Result<bool> {
+        let bytes = match fs::read(path) {
+            Ok(b) => b,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(err) => return Err(Error::Io(err)),
+        };
+        if bytes.len() < 16 + 32 || &bytes[0..4] != FILTER_INDEX_MAGIC {
+            return Ok(false);
+        }
+        let version = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
+        if version != FILTER_INDEX_VERSION {
+            return Ok(false);
+        }
+        let active_len = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
+        let exc_len = u32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]) as usize;
+
+        let expected_payload = 16usize
+            .checked_add(active_len.saturating_mul(10))
+            .and_then(|v| v.checked_add(exc_len.saturating_mul(8)))
+            .unwrap_or(usize::MAX);
+        if bytes.len() != expected_payload.saturating_add(32) {
+            return Ok(false);
+        }
+
+        let (payload, trailer) = bytes.split_at(expected_payload);
+        if hash_blake3(payload).as_slice() != trailer {
+            return Ok(false);
+        }
+
+        let mut offset = 16usize;
+        let mut active_hashes = Vec::with_capacity(active_len);
+        for _ in 0..active_len {
+            let chunk: [u8; 8] = payload[offset..offset + 8]
+                .try_into()
+                .map_err(|_| Error::Storage("Corrupt binary filter hash".into()))?;
+            active_hashes.push(u64::from_le_bytes(chunk));
+            offset += 8;
+        }
+        let mut active_tags = Vec::with_capacity(active_len);
+        for _ in 0..active_len {
+            let chunk: [u8; 2] = payload[offset..offset + 2]
+                .try_into()
+                .map_err(|_| Error::Storage("Corrupt binary filter tag".into()))?;
+            active_tags.push(u16::from_le_bytes(chunk));
+            offset += 2;
+        }
+        let mut active_exception_hashes = Vec::with_capacity(exc_len);
+        for _ in 0..exc_len {
+            let chunk: [u8; 8] = payload[offset..offset + 8]
+                .try_into()
+                .map_err(|_| Error::Storage("Corrupt binary exception hash".into()))?;
+            active_exception_hashes.push(u64::from_le_bytes(chunk));
+            offset += 8;
+        }
+
+        self.active_hashes = active_hashes;
+        self.active_tags = active_tags;
+        self.active_exception_hashes = active_exception_hashes;
+        Ok(true)
     }
 
     pub fn enabled_catalog_count(&self) -> usize {
@@ -1659,7 +1843,7 @@ mod tests {
     #[test]
     fn test_catalog_defaults_seed_blocking_and_toggle() {
         let mut filter = DnsFilterEngine::new();
-        assert_eq!(filter.catalog_entries().len(), 5);
+        assert_eq!(filter.catalog_entries().len(), 14);
         assert_eq!(filter.enabled_catalog_count(), 4);
         assert_eq!(filter.enabled_lists_count(), 4);
         assert_eq!(filter.enabled_catalog_ids(), vec![1, 2, 3, 4]);
