@@ -4,6 +4,20 @@ import 'package:adsinkdns_app/main.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+String _readAllUiSources() {
+  final files = Directory('lib')
+      .listSync(recursive: true)
+      .whereType<File>()
+      .where(
+        (f) =>
+            f.path.endsWith('.dart') &&
+            !f.path.contains('${Platform.pathSeparator}src${Platform.pathSeparator}rust${Platform.pathSeparator}'),
+      )
+      .toList()
+    ..sort((a, b) => a.path.compareTo(b.path));
+  return files.map((f) => f.readAsStringSync()).join('\n');
+}
+
 void main() {
   testWidgets(
       'Settings exposes Extended SafeSearch sub-option disabled by default',
@@ -54,12 +68,12 @@ void main() {
   });
 
   test('Onboarding wizard removes Skip button from UI source', () {
-    final mainDart = File('lib/main.dart').readAsStringSync();
+    final mainDart = _readAllUiSources();
     expect(mainDart.contains('onboarding_skip_btn'), isFalse);
   });
 
   test('Onboarding Step 1 offers only Admin or User without Managed User cards', () {
-    final mainDart = File('lib/main.dart').readAsStringSync();
+    final mainDart = _readAllUiSources();
     expect(mainDart.contains('onboarding_mode_standalone_user'), isFalse);
     expect(mainDart.contains('onboarding_mode_managed_user'), isFalse);
     expect(mainDart.contains('onboarding_role_admin_btn'), isTrue);
@@ -69,7 +83,7 @@ void main() {
   });
 
   test('Auto-Sync uses _buildPillToggle and zero Material Switch widgets exist', () {
-    final mainDart = File('lib/main.dart').readAsStringSync();
+    final mainDart = _readAllUiSources();
     expect(
       RegExp(r'\bSwitch\(').hasMatch(mainDart),
       isFalse,
@@ -78,13 +92,13 @@ void main() {
   });
 
   test('Auto-detect uses reactive waitLanPeersChanged with zero Timer.periodic', () {
-    final mainDart = File('lib/main.dart').readAsStringSync();
+    final mainDart = _readAllUiSources();
     expect(mainDart.contains('waitLanPeersChanged'), isTrue);
     expect(mainDart.contains('_lanAutoDetectTimer'), isFalse);
   });
 
   test('User Sync Status shows Synced with Admin and applies explicit rawPayload without self-fallback', () {
-    final mainDart = File('lib/main.dart').readAsStringSync();
+    final mainDart = _readAllUiSources();
     expect(mainDart.contains("'Synced with Admin'"), isTrue);
     expect(mainDart.contains('rawPayload: rawPayload'), isTrue);
 
@@ -100,7 +114,7 @@ void main() {
   });
 
   test('Run Setup Guide is replaced by Reset App with confirmation and Admin peer rows have remove button', () {
-    final mainDart = File('lib/main.dart').readAsStringSync();
+    final mainDart = _readAllUiSources();
     expect(mainDart.contains('run_setup_guide_btn'), isFalse);
     expect(mainDart.contains('Run Setup Guide'), isFalse);
     expect(mainDart.contains('setting_reset_app_btn'), isTrue);
@@ -110,7 +124,7 @@ void main() {
   });
 
   test('Devices on Same Wi-Fi greys out when Wi-Fi Sync is off and Scan clears dismissed peers', () {
-    final mainDart = File('lib/main.dart').readAsStringSync();
+    final mainDart = _readAllUiSources();
     expect(mainDart.contains('ignoring: !_lanSyncEnabled'), isTrue);
     expect(
       mainDart.contains('Enable Wi-Fi Sync above to discover devices on your network.'),
