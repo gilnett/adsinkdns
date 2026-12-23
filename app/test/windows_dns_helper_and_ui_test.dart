@@ -88,7 +88,7 @@ void main() {
         final mainDart = File('lib/main.dart').readAsStringSync();
         expect(mainDart, contains('-EncodedCommand'));
         expect(mainDart, isNot(contains('adsinkdns_dns_')));
-        expect(mainDart, isNot(contains('Directory.systemTemp.path')));
+        expect(mainDart, isNot(contains('.ps1')));
       },
     );
   });
