@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:adsinkdns_app/main.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -52,6 +54,16 @@ void main() {
       variant: const TargetPlatformVariant(<TargetPlatform>{
         TargetPlatform.windows,
       }),
+    );
+
+    test(
+      'opt-in release updater enforces bounded HTTP response size and read timeout',
+      () {
+        final src = File('lib/tabs/v030_extra_cards.dart').readAsStringSync();
+        expect(src, contains('_maxReleaseResponseBytes'));
+        expect(src, contains('.timeout('));
+        expect(src, isNot(contains('res.transform(utf8.decoder).join()')));
+      },
     );
   });
 }

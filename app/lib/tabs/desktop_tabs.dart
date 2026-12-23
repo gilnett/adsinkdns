@@ -493,6 +493,7 @@ extension _DesktopTabsUI on _AdSinkDnsAppState {
                           ),
                         ),
                       ),
+                      _buildReleaseUpdaterCard(),
                       _buildSupportCard(),
                     ],
                   ),

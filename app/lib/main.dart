@@ -17,6 +17,7 @@ part 'tabs/mobile_layout.dart';
 part 'tabs/sync_and_settings_tabs.dart';
 part 'tabs/desktop_layout.dart';
 part 'tabs/desktop_tabs.dart';
+part 'tabs/v030_extra_cards.dart';
 part 'widgets/common_controls.dart';
 part 'widgets/painters.dart';
 
@@ -292,6 +293,8 @@ class _AdSinkDnsAppState extends State<AdSinkDnsApp>
       TextEditingController();
   String _pendingElevEphemeralSk = '';
   String _pendingElevRequestJson = '';
+  bool _isCheckingUpdates = false;
+  String? _updateCheckStatus;
 
   int _sampleBlockedIdx = 0;
 
