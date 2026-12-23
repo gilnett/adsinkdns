@@ -12,9 +12,11 @@ Before proposing larger architectural changes, review [docs/ARCHITECTURE.md](doc
 
 ---
 
-## 2. Base Version, Testing Expectations & Maintainer Review
+## 2. Base Version, Self-Contained PRs & Maintainer Review
 
-Every pull request must be based on the **latest current `main` branch**. Pull or rebase against the most recent `main` commit before opening or updating your branch so your changes integrate cleanly without outdated conflicts.
+Every pull request must be **self-contained** and based on the **latest current `main` branch**. Pull or rebase against the most recent `main` commit before opening or updating your branch, and avoid stacked or linked pull requests that depend on another unmerged PR.
+
+For any feature (`feat:`), bugfix (`fix:`), or performance change (`perf:`), unit tests must be written **inside that same pull request before the implementation code** (for example, an initial commit adding the unit tests followed by the commit implementing the change so the tests pass). A standalone `test:` pull request is allowed only when it exclusively adds regression or coverage tests for behavior already present on `main` and passes 100% independently on `main`.
 
 You are not required to test 100% of scenarios under real-world hardware or full LAN conditions if you do not have access to every target device. However, you must run and pass **100% of the existing automated test suites** before submitting your pull request. Passing automated checks is a prerequisite for review, and a pull request will **not be accepted or merged until the maintainer** (currently the sole maintainer of the project) **has verified and proven that the change works as expected**.
 
@@ -38,67 +40,35 @@ The Flutter client (`app/`) shares one unified codebase across **Android** (`< 7
 
 ---
 
-## 5. Test Architecture & Repository Layout
+## 5. Test Organization & Separate Test Files
 
-AdSinkDNS separates unit tests, FFI contract tests, integration tests, Flutter widget tests, and Android Kotlin unit tests across the workspace:
+For the full workspace directory layout, refer to [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#1-workspace-layout).
 
-```text
-adsinkdns/
-├── core/
-│   ├── src/
-│   │   ├── dns/
-│   │   │   ├── server.rs               # Production DNS sinkhole
-│   │   │   └── server_tests.rs         # Companion unit tests
-│   │   ├── crypto/, firewall/, net/, pairing/, storage/, transfer/
-│   └── tests/                          # 6 black-box integration suites
-│       ├── browser_and_os_dns_matrix_test.rs
-│       ├── integration_pairing_and_transfer.rs
-│       ├── v030_allowlist_exclusions_test.rs
-│       ├── v030_extra_features_security_test.rs
-│       ├── v030_filter_index_and_ad2_test.rs
-│       └── v030_trusted_peers_offline_test.rs
-├── bridge/
-│   └── src/
-│       ├── ffi_c_api.rs                # C-ABI FFI surface
-│       ├── ffi_c_api_tests.rs          # Companion FFI contract tests
-│       ├── ffi_c_api_sync_tests.rs     # Companion sync contract tests
-│       └── api/                        # Flutter Rust Bridge DTOs & engine
-└── app/
-    ├── test/                           # 15 Flutter widget & contract suites
-    │   ├── widget_test.dart
-    │   └── helpers/design_system_helpers.dart
-    └── android/app/src/test/           # 8 Android Kotlin VPN & startup unit tests
-```
+As a mandatory prerequisite for all new and modified code, **every source file must place its tests in a separate test file** rather than embedding inline test blocks inside production files. This keeps production modules clean and reviewable while maintaining clear test ownership across every layer.
 
-For Rust files exceeding ~500 lines or holding large test matrices, extract unit tests into a companion `*_tests.rs` file inside `src/` linked via `#[cfg(test)] #[path = "server_tests.rs"] mod tests;`. This keeps production files readable while preserving direct access to private helpers and internal invariants. Place black-box public API scenarios in `core/tests/`.
+In Rust (`core/src/` and `bridge/src/`), extract unit tests into a companion `*_tests.rs` file alongside the source file and link it via `#[cfg(test)] #[path = "<name>_tests.rs"] mod tests;`, which preserves access to private helpers and internal invariants; place black-box public API scenarios in `core/tests/`. In Flutter (`app/lib/`), place widget and contract tests in separate files under `app/test/`. In Android (`app/android/app/src/main/`), place Kotlin unit tests in separate files under `app/android/app/src/test/`.
 
 ---
 
 ## 6. Pre-Submission Verification Matrix
 
-Run the full local verification suite from the repository root before opening a pull request. Every applicable check must pass 100%:
+Run the required local checks from the repository root before opening a pull request. Every applicable required check must pass 100%:
 
-```powershell
-# 1. Rust Core & Bridge unit + integration tests (isolated single-thread execution)
-cargo test --workspace -- --test-threads=1
+- Rust unit & integration tests: `cargo test --workspace -- --test-threads=1`
+- Rust static analysis: `cargo clippy --workspace --all-targets -- -D warnings`
+- Flutter static analysis (inside `app/`): `flutter analyze`
+- Flutter widget & contract tests (inside `app/`): `flutter test`
+- Android Kotlin unit tests (required when modifying `app/android/`, inside `app\android`): `.\gradlew.bat testDebugUnitTest`
+- Windows C++ runner build (required when modifying `app/windows/runner/*.cpp`, `*.h`, or `CMakeLists.txt`, inside `app/`): `flutter build windows --debug`
 
-# 2. Rust static analysis & clippy checks
-cargo clippy --workspace --all-targets -- -D warnings
+The following supplementary CLI checks are optional (not mandatory for every PR, but useful when the corresponding tools are installed):
 
-# 3. License & dependency audit (optional if cargo-deny is installed)
-cargo deny check
-
-# 4. Flutter static analysis & widget/contract test suites
-Set-Location app
-flutter analyze
-flutter test
-Set-Location ..
-
-# 5. Android Kotlin unit tests (required when modifying app/android/)
-Set-Location app\android
-.\gradlew.bat testDebugUnitTest
-Set-Location ..\..
-```
+- Rust formatting check: `cargo fmt --all -- --check`
+- License & duplicate crate audit (`deny.toml`): `cargo deny check`
+- Security vulnerability audit: `cargo audit --deny warnings`
+- Unused dependency check: `cargo machete`
+- Opaque-box E2E suite (v0.2, PowerShell 7+): `pwsh .\tests_e2e_v02\run_e2e.ps1`
+- Legacy E2E harness (PowerShell 7+): `pwsh .\tests_e2e\run_e2e.ps1`
 
 ---
 

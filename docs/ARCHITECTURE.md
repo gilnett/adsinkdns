@@ -11,11 +11,14 @@ AdSinkDNS is organized as a single Rust + Flutter monorepo with strict separatio
 ```text
 adsinkdns/
 ├── core/                 # Pure Rust engine (DNS, Filter Catalog, Ed25519 Pairing, LAN Discovery, Storage)
+│   └── tests/            # Black-box Rust integration test suites
 ├── bridge/               # C-ABI JSON FFI layer, Android JNI (:vpn DNS-only), & background HTTPS filter hydration
 ├── app/                  # Cross-platform Flutter client (Windows Desktop & Android VPN)
-│   ├── android/          # Kotlin VpnService (AdSinkDnsVpnService.kt) & Zero-GMS CameraX + ZXing-C++ QR scanner
-│   ├── windows/          # Win32 native runner (systray, background mode, startup registry)
-│   └── lib/              # Adaptive UI (< 720px Mobile Shield / >= 720px Desktop Console)
+│   ├── android/          # Kotlin VpnService (AdSinkDnsVpnService.kt), Zero-GMS CameraX + ZXing-C++ QR, & Kotlin unit tests
+│   ├── windows/          # Win32 native C++ runner (systray, background mode, startup registry)
+│   ├── lib/              # Adaptive UI (< 720px Mobile Shield / >= 720px Desktop Console)
+│   └── test/             # Flutter widget & contract test suites
+├── tests_e2e_v02/        # Opaque-box 4-tier E2E test suite (FFI, UI, PowerShell)
 ├── assets/               # Vector logo and UI screenshots
 └── docs/                 # Technical architecture and protocol specifications
 ```
