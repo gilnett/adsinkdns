@@ -19,6 +19,54 @@ std::wstring Utf8ToWide(const std::string& utf8) {
   return wide;
 }
 
+bool IsReparsePointOrSymlink(const std::filesystem::path& p) {
+  std::error_code ec;
+  if (std::filesystem::is_symlink(p, ec)) {
+    return true;
+  }
+  DWORD attrs = ::GetFileAttributesW(p.c_str());
+  if (attrs != INVALID_FILE_ATTRIBUTES &&
+      (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+    return true;
+  }
+  return false;
+}
+
+bool IsPathConfinedWithoutSymlinks(const std::filesystem::path& root,
+                                   const std::filesystem::path& canon_root,
+                                   const std::filesystem::path& rel) {
+  namespace fs = std::filesystem;
+  if (rel.empty() || rel.is_absolute()) {
+    return false;
+  }
+  fs::path cur = root;
+  if (IsReparsePointOrSymlink(cur)) {
+    return false;
+  }
+  for (const auto& part : rel) {
+    if (part.empty() || part == L"." || part == L"..") {
+      return false;
+    }
+    cur /= part;
+    if (IsReparsePointOrSymlink(cur)) {
+      return false;
+    }
+  }
+  std::error_code ec;
+  fs::path canon_parent = fs::weakly_canonical(cur.parent_path(), ec);
+  if (ec) {
+    return false;
+  }
+  auto root_it = canon_root.begin();
+  auto parent_it = canon_parent.begin();
+  for (; root_it != canon_root.end(); ++root_it, ++parent_it) {
+    if (parent_it == canon_parent.end() || *root_it != *parent_it) {
+      return false;
+    }
+  }
+  return true;
+}
+
 int RunInstallUpdateHandoff(const std::wstring& target_dir_str) {
   namespace fs = std::filesystem;
   wchar_t self_path_buf[MAX_PATH]{};
@@ -96,10 +144,18 @@ int RunInstallUpdateHandoff(const std::wstring& target_dir_str) {
         break;
       }
       fs::path dst = target_dir / rel;
+      if (!IsPathConfinedWithoutSymlinks(target_dir, canon_dst, rel) ||
+          fs::is_symlink(dst, ec) || ec) {
+        return EXIT_FAILURE;
+      }
       if (entry.is_directory(ec)) {
         fs::create_directories(dst, ec);
       } else if (entry.is_regular_file(ec)) {
         fs::create_directories(dst.parent_path(), ec);
+        if (IsReparsePointOrSymlink(dst.parent_path()) ||
+            fs::is_symlink(dst, ec) || ec) {
+          return EXIT_FAILURE;
+        }
         fs::copy_file(entry.path(), dst, fs::copy_options::overwrite_existing,
                       ec);
       }
