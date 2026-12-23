@@ -149,3 +149,7 @@ If you find **AdSinkDNS** valuable for personal privacy, family protection, or n
 Copyright (C) 2026 gilnett
 
 This program is free software: you can redistribute it and/or modify it under the terms of the **GNU General Public License version 3 only** (`GPL-3.0-only`) as published by the Free Software Foundation. See [LICENSE](LICENSE) for the full text.
+
+---
+
+Want to contribute? Please read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request on Codeberg.
