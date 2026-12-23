@@ -598,7 +598,10 @@ fn ffi_send_config_to_lan_peer_fails_when_unreachable_and_succeeds_with_ack() {
         let mut reader = BufReader::new(&stream);
         let mut line = String::new();
         reader.read_line(&mut line).expect("read payload");
-        assert!(line.trim().starts_with("AD2:"));
+        let parsed: serde_json::Value =
+            serde_json::from_str(line.trim()).expect("LAN TCP payload must be Ed25519-signed JSON");
+        assert!(parsed["ed25519_pub"].is_string());
+        assert!(parsed["sig"].is_string());
         stream.write_all(b"OK:mockhash\n").expect("write ack");
     });
 
