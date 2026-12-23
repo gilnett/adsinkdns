@@ -652,10 +652,31 @@ pub fn config_sync_apply_inner(
         .last_sync_at_unix
         .lock()
         .unwrap_or_else(|p| p.into_inner()) = Some(now);
-    *inner
-        .last_sync_peer_name
-        .lock()
-        .unwrap_or_else(|p| p.into_inner()) = Some(payload.dev_name.clone());
+    let prev_peer_name = {
+        let mut name_guard = inner
+            .last_sync_peer_name
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let prev = name_guard.clone();
+        *name_guard = Some(payload.dev_name.clone());
+        prev
+    };
+    if payload.ed25519_pub != [0u8; 32] {
+        let pk_hex: String = payload
+            .ed25519_pub
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        *inner
+            .last_sync_peer_id
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(pk_hex);
+    } else if prev_peer_name.as_deref() != Some(payload.dev_name.as_str()) {
+        *inner
+            .last_sync_peer_id
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = None;
+    }
 
     if is_user_paired_to_admin(inner) {
         inner.lan_sync_enabled.store(true, Ordering::Relaxed);
@@ -793,6 +814,29 @@ async fn handle_incoming_lan_sync(
         return Ok(());
     }
     let payload = line.trim().to_string();
+    let now_verify = inner.current_unix_secs();
+    let verified = match QrConfigSyncPayload::from_raw_and_verify(&payload, now_verify) {
+        Ok(p) => p,
+        Err(err) => {
+            let msg = format!("ERR:{err}\n");
+            let _ = stream.write_all(msg.as_bytes()).await;
+            return Err(err.into());
+        }
+    };
+    if verified.ed25519_pub == [0u8; 32] {
+        let msg = "ERR:Unsigned LAN sync payload rejected — Ed25519 signature required\n";
+        let _ = stream.write_all(msg.as_bytes()).await;
+        let _ = stream.flush().await;
+        let _ = stream.shutdown().await;
+        return Err(BridgeError::Crypto(
+            "Unsigned LAN sync payload rejected — Ed25519 signature required".to_string(),
+        ));
+    }
+    let sender_pk_hex: String = verified
+        .ed25519_pub
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
     let inspect_res = config_sync_inspect_inner(inner, payload.clone());
     match inspect_res {
         Ok(inspected) => {
@@ -807,17 +851,59 @@ async fn handle_incoming_lan_sync(
                     .lock()
                     .unwrap_or_else(|p| p.into_inner())
                     .clone();
-                let is_authorized = approved_admin
+                let name_matches = approved_admin
                     .as_deref()
                     .map(|name| !name.is_empty() && name == inspected.dev_name)
                     .unwrap_or(false);
-                if !is_authorized {
+                if !name_matches {
                     let msg = "ERR:Unauthorized Admin — scan Admin QR code first\n";
                     let _ = stream.write_all(msg.as_bytes()).await;
                     let _ = stream.flush().await;
                     let _ = stream.shutdown().await;
                     return Err(BridgeError::Crypto(
                         "Unauthorized Admin — scan Admin QR code first".to_string(),
+                    ));
+                }
+                let pinned_pk = inner
+                    .last_sync_peer_id
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .clone();
+                let group_pks = inner
+                    .admin_auth
+                    .read()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .admin_group_pubkeys
+                    .clone();
+                let ct_eq = |a: &[u8], b: &[u8]| -> bool {
+                    if a.len() != b.len() {
+                        return false;
+                    }
+                    let mut diff = 0u8;
+                    for (x, y) in a.iter().zip(b.iter()) {
+                        diff |= x ^ y;
+                    }
+                    diff == 0
+                };
+                let has_pinned = pinned_pk
+                    .as_deref()
+                    .map(|p| p.len() == 64 && p.bytes().all(|b| b.is_ascii_hexdigit()))
+                    .unwrap_or(false);
+                let pk_matches_pinned = pinned_pk
+                    .as_deref()
+                    .map(|p| ct_eq(p.to_ascii_lowercase().as_bytes(), sender_pk_hex.as_bytes()))
+                    .unwrap_or(false);
+                let pk_matches_group = group_pks
+                    .iter()
+                    .any(|p| ct_eq(p.to_ascii_lowercase().as_bytes(), sender_pk_hex.as_bytes()));
+                if (has_pinned || !group_pks.is_empty()) && !pk_matches_pinned && !pk_matches_group
+                {
+                    let msg = "ERR:Unauthorized Admin key — Ed25519 public key mismatch\n";
+                    let _ = stream.write_all(msg.as_bytes()).await;
+                    let _ = stream.flush().await;
+                    let _ = stream.shutdown().await;
+                    return Err(BridgeError::Crypto(
+                        "Unauthorized Admin key — Ed25519 public key mismatch".to_string(),
                     ));
                 }
             }
@@ -1008,7 +1094,7 @@ pub fn send_config_to_lan_peer_inner(
     let include_settings = inner.sync_include_settings.load(Ordering::Relaxed);
     let exported = config_sync_export_inner(inner, include_settings)?;
     let cfg_hash = compute_v02_config_hash(&inner.snapshot_v02_config());
-    let payload_line = format!("{}\n", exported.sync_code);
+    let payload_line = format!("{}\n", exported.qr_json);
     let addr = SocketAddr::new(parsed_ip, target_port);
     let mut stream = std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(3))
         .map_err(|e| {

@@ -1056,8 +1056,6 @@ mod lan_gating_tests {
             ))
             .expect("init user");
 
-        set_device_role_inner(&admin, "admin".to_string()).expect("admin role");
-        set_device_role_inner(&attacker, "admin".to_string()).expect("attacker role");
         set_device_role_inner(&user, "user".to_string()).expect("user role");
         set_onboarding_completed_inner(&admin, true).expect("admin onboarded");
         set_onboarding_completed_inner(&attacker, true).expect("attacker onboarded");
