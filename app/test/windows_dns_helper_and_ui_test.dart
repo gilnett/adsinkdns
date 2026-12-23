@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:adsinkdns_app/main.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -78,6 +80,16 @@ void main() {
       variant: const TargetPlatformVariant(<TargetPlatform>{
         TargetPlatform.windows,
       }),
+    );
+
+    test(
+      'Windows elevated DNS helper uses inline -EncodedCommand with zero temp .ps1 file',
+      () {
+        final mainDart = File('lib/main.dart').readAsStringSync();
+        expect(mainDart, contains('-EncodedCommand'));
+        expect(mainDart, isNot(contains('adsinkdns_dns_')));
+        expect(mainDart, isNot(contains('Directory.systemTemp.path')));
+      },
     );
   });
 }
