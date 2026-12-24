@@ -1,0 +1,123 @@
+{
+  "$schema": "https://fundingjson.org/schema/v1.1.1.json",
+  "version": "v1.1.1",
+  "entity": {
+    "type": "individual",
+    "role": "owner",
+    "name": "gilnett",
+    "email": "gilles.deschuyteneer@gmail.com",
+    "description": "Independent open-source developer building local-first privacy and systems tools in Rust and Flutter.",
+    "webpageUrl": {
+      "url": "https://codeberg.org/gilnett"
+    }
+  },
+  "projects": [
+    {
+      "guid": "adsinkdns",
+      "name": "AdSinkDNS",
+      "description": "Free, open-source, local-first DNS filter and sinkhole for Windows and Android written in Rust and Flutter, with no tracking and no Google Play Services.",
+      "webpageUrl": {
+        "url": "https://codeberg.org/gilnett/adsinkdns"
+      },
+      "repositoryUrl": {
+        "url": "https://codeberg.org/gilnett/adsinkdns"
+      },
+      "licenses": [
+        "spdx:GPL-3.0-only"
+      ],
+      "tags": [
+        "dns",
+        "privacy",
+        "security",
+        "rust",
+        "cpp",
+        "flutter",
+        "android",
+        "windows"
+      ]
+    }
+  ],
+  "funding": {
+    "channels": [
+      {
+        "guid": "github-sponsors",
+        "type": "payment-provider",
+        "address": "https://github.com/sponsors/gilnett",
+        "description": "Recurring or one-time sponsorship via GitHub Sponsors."
+      },
+      {
+        "guid": "buy-me-a-coffee",
+        "type": "payment-provider",
+        "address": "https://buymeacoffee.com/gilnett",
+        "description": "One-time or recurring donations via Buy Me a Coffee."
+      }
+    ],
+    "plans": [
+      {
+        "guid": "one-time-donation",
+        "status": "active",
+        "name": "One-time donation (any amount)",
+        "description": "Support AdSinkDNS maintenance, encrypted DNS support, and Linux/F-Droid builds with a one-time contribution of any amount.",
+        "amount": 0,
+        "currency": "EUR",
+        "frequency": "one-time",
+        "channels": [
+          "github-sponsors",
+          "buy-me-a-coffee"
+        ]
+      },
+      {
+        "guid": "monthly-any",
+        "status": "active",
+        "name": "Monthly support (any amount)",
+        "description": "Support ongoing development of AdSinkDNS with any recurring monthly amount.",
+        "amount": 0,
+        "currency": "EUR",
+        "frequency": "monthly",
+        "channels": [
+          "github-sponsors",
+          "buy-me-a-coffee"
+        ]
+      },
+      {
+        "guid": "monthly-supporter",
+        "status": "active",
+        "name": "Individual Supporter",
+        "description": "Help cover testing, store publishing fees, and regular maintenance while keeping AdSinkDNS 100% free and open-source.",
+        "amount": 5,
+        "currency": "EUR",
+        "frequency": "monthly",
+        "channels": [
+          "github-sponsors",
+          "buy-me-a-coffee"
+        ]
+      },
+      {
+        "guid": "monthly-team-backer",
+        "status": "active",
+        "name": "Freelancer / Small Team Backer",
+        "description": "Support cross-platform improvements across Windows, Android, and Linux for freelancers and small teams.",
+        "amount": 25,
+        "currency": "EUR",
+        "frequency": "monthly",
+        "channels": [
+          "github-sponsors",
+          "buy-me-a-coffee"
+        ]
+      },
+      {
+        "guid": "monthly-dev-sponsor",
+        "status": "active",
+        "name": "Part-Time Development Sponsor",
+        "description": "Fund dedicated weekly development time on AdSinkDNS (custom encrypted DNS, Linux desktop port, F-Droid builds, and documentation).",
+        "amount": 600,
+        "currency": "EUR",
+        "frequency": "monthly",
+        "channels": [
+          "github-sponsors",
+          "buy-me-a-coffee"
+        ]
+      }
+    ]
+  }
+}
