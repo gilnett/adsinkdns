@@ -252,6 +252,8 @@ pub struct DashboardStateDto {
     pub filter_catalog: Vec<FilterCatalogEntryDto>,
     pub custom_filter_urls: Vec<CustomFilterUrlDto>,
     pub custom_domains: Vec<CustomDomainRuleDto>,
+    #[serde(default)]
+    pub allowlist: Vec<String>,
     pub recent_logs: Vec<RecentDnsQueryDto>,
 }
 

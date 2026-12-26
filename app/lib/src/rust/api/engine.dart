@@ -579,6 +579,17 @@ class AdSinkDnsEngine {
     });
   }
 
+  Future<bool> removeDnsAllowRule({required String domain}) async {
+    final res = RustLib.instance.callJson(
+      'remove_dns_allow_rule',
+      <String, Object?>{
+        'engine_id': _engineId,
+        'domain': domain,
+      },
+    );
+    return res == true;
+  }
+
   Future<DiagnosticResultDto> testDnsAndFirewall({
     required String domain,
     required String destIp,

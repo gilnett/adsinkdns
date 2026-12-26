@@ -659,6 +659,8 @@ pub struct QrConfigSyncPayload {
     pub filter_ids: Vec<u16>,
     pub custom_filter_urls: Vec<String>,
     pub custom_domains: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowlist_domains: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lan_ip: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -774,6 +776,7 @@ impl QrConfigSyncPayload {
             filter_ids,
             custom_filter_urls: normalized_urls,
             custom_domains: normalized_domains,
+            allowlist_domains: Vec::new(),
             lan_ip: validated_ip,
             lan_port,
             ed25519_pub: identity.public_key_bytes(),
@@ -813,6 +816,22 @@ impl QrConfigSyncPayload {
         )
     }
 
+    /// Attaches normalized allowlist domains and re-signs the payload with `identity`.
+    pub fn with_allowlist_domains(
+        mut self,
+        identity: &IdentityKeyPair,
+        allowlist_domains: Vec<String>,
+    ) -> Result<Self> {
+        let normalized: Vec<String> = allowlist_domains
+            .iter()
+            .map(|domain| normalize_and_validate_custom_domain(domain))
+            .collect::<Result<Vec<_>>>()?;
+        self.allowlist_domains = normalized;
+        let transcript = self.signing_transcript();
+        self.sig = identity.sign(&transcript);
+        Ok(self)
+    }
+
     pub fn signing_transcript(&self) -> Vec<u8> {
         let mut buf = Vec::with_capacity(256);
         buf.extend_from_slice(CONFIG_SYNC_TRANSCRIPT_DOMAIN);
@@ -834,6 +853,14 @@ impl QrConfigSyncPayload {
         buf.extend_from_slice(&(self.custom_domains.len() as u32).to_le_bytes());
         for domain in &self.custom_domains {
             push_len_prefixed_str(&mut buf, domain);
+        }
+
+        if !self.allowlist_domains.is_empty() {
+            buf.extend_from_slice(b"ALLOWLIST_V1");
+            buf.extend_from_slice(&(self.allowlist_domains.len() as u32).to_le_bytes());
+            for domain in &self.allowlist_domains {
+                push_len_prefixed_str(&mut buf, domain);
+            }
         }
 
         match &self.lan_ip {
@@ -867,6 +894,9 @@ impl QrConfigSyncPayload {
             let _ = validate_custom_filter_url(url)?;
         }
         for domain in &self.custom_domains {
+            validate_custom_domain_strict(domain)?;
+        }
+        for domain in &self.allowlist_domains {
             validate_custom_domain_strict(domain)?;
         }
         if let Some(ip_str) = &self.lan_ip {
@@ -913,6 +943,13 @@ impl QrConfigSyncPayload {
         transcript.extend_from_slice(&(self.custom_domains.len() as u32).to_le_bytes());
         for dom in &self.custom_domains {
             push_len_prefixed_str(&mut transcript, dom);
+        }
+        if !self.allowlist_domains.is_empty() {
+            transcript.extend_from_slice(b"ALLOWLIST_V1");
+            transcript.extend_from_slice(&(self.allowlist_domains.len() as u32).to_le_bytes());
+            for dom in &self.allowlist_domains {
+                push_len_prefixed_str(&mut transcript, dom);
+            }
         }
         let digest = hash_blake3(&transcript);
         let mut mac = [0u8; 8];
@@ -973,7 +1010,8 @@ impl QrConfigSyncPayload {
 
         let has_extras = !extra_ids.is_empty()
             || !self.custom_filter_urls.is_empty()
-            || !self.custom_domains.is_empty();
+            || !self.custom_domains.is_empty()
+            || !self.allowlist_domains.is_empty();
         out.push(u8::from(has_extras));
         if has_extras {
             let extra_cnt = u8::try_from(extra_ids.len())
@@ -993,6 +1031,12 @@ impl QrConfigSyncPayload {
             out.push(dom_cnt);
             for dom in &self.custom_domains {
                 push_u16_str(&mut out, dom, "custom_domain")?;
+            }
+            let allow_cnt = u8::try_from(self.allowlist_domains.len())
+                .map_err(|_| Error::MalformedPayload("Too many allowlist domains".into()))?;
+            out.push(allow_cnt);
+            for dom in &self.allowlist_domains {
+                push_u16_str(&mut out, dom, "allowlist_domain")?;
             }
         }
 
@@ -1026,6 +1070,7 @@ impl QrConfigSyncPayload {
         let has_extras = reader.read_u8()?;
         let mut custom_filter_urls = Vec::new();
         let mut custom_domains = Vec::new();
+        let mut allowlist_domains = Vec::new();
         if has_extras != 0 {
             let extra_cnt = reader.read_u8()? as usize;
             for _ in 0..extra_cnt {
@@ -1038,6 +1083,10 @@ impl QrConfigSyncPayload {
             let dom_cnt = reader.read_u8()? as usize;
             for _ in 0..dom_cnt {
                 custom_domains.push(reader.read_u16_str("custom_domain")?);
+            }
+            let allow_cnt = reader.read_u8()? as usize;
+            for _ in 0..allow_cnt {
+                allowlist_domains.push(reader.read_u16_str("allowlist_domain")?);
             }
         }
 
@@ -1059,6 +1108,7 @@ impl QrConfigSyncPayload {
             filter_ids,
             custom_filter_urls,
             custom_domains,
+            allowlist_domains,
             lan_ip: None,
             lan_port: None,
             ed25519_pub: [0u8; 32],
@@ -1166,6 +1216,7 @@ impl QrConfigSyncPayload {
             filter_ids,
             custom_filter_urls,
             custom_domains,
+            allowlist_domains: Vec::new(),
             lan_ip: None,
             lan_port: None,
             ed25519_pub: [0u8; 32],
@@ -1348,6 +1399,7 @@ impl QrConfigSyncPayload {
             filter_ids,
             custom_filter_urls,
             custom_domains,
+            allowlist_domains: Vec::new(),
             lan_ip,
             lan_port,
             ed25519_pub,

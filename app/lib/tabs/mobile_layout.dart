@@ -727,13 +727,27 @@ extension _MobileLayoutUI on _AdSinkDnsAppState {
               ],
             ),
           ),
-          Text(
-            entry.blocked ? 'Blocked' : 'Allowed',
-            style: TextStyle(
-              fontSize: 11.5,
-              fontWeight: FontWeight.w700,
-              color: entry.blocked ? _redBlock : _greenMain,
-            ),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: <Widget>[
+              Text(
+                entry.blocked ? 'Blocked' : 'Allowed',
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w700,
+                  color: entry.blocked ? _redBlock : _greenMain,
+                ),
+              ),
+              if (entry.blocked) ...<Widget>[
+                const SizedBox(height: 4),
+                _buildActionButton(
+                  key: Key('log_allow_btn_${entry.domain}'),
+                  label: 'Allow',
+                  primary: false,
+                  onTap: () => _addAllowlistDomain(entry.domain),
+                ),
+              ],
+            ],
           ),
         ],
       ),
@@ -785,12 +799,18 @@ extension _MobileLayoutUI on _AdSinkDnsAppState {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
               Text(
-                'Add Custom Filter List URL or Domain Rule',
+                'Blacklist',
                 style: TextStyle(
                   fontSize: 12,
                   fontWeight: FontWeight.w700,
                   color: _textMain,
                 ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                'Add a custom filter list URL (hosts/AdBlock format) or a specific domain to block. '
+                'Its reference URL or rule is included when syncing with your phone.',
+                style: TextStyle(fontSize: 11.5, color: _textSub),
               ),
               const SizedBox(height: 8),
               Row(
@@ -820,6 +840,7 @@ extension _MobileLayoutUI on _AdSinkDnsAppState {
         for (int i = 0; i < _customFilterUrls.length; i++)
           _buildCustomUrlRowCard(i + 1, _customFilterUrls[i]),
         for (final dom in _customDomains) _buildCustomDomainRowCard(dom),
+        _buildAllowlistSection(isDesktop: false),
       ],
     );
   }

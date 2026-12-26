@@ -252,6 +252,7 @@ class _AdSinkDnsAppState extends State<AdSinkDnsApp>
   late List<FilterCatalogEntryDto> _filterCatalog;
   late List<CustomFilterUrlDto> _customFilterUrls;
   late List<CustomDomainRuleDto> _customDomains;
+  List<String> _allowlistDomains = <String>[];
   late List<RecentDnsQueryDto> _recentLogs;
 
   String _syncCodePs1 =
@@ -290,6 +291,8 @@ class _AdSinkDnsAppState extends State<AdSinkDnsApp>
   final TextEditingController _elevApprovalJsonController =
       TextEditingController();
   final TextEditingController _elevRequestJsonController =
+      TextEditingController();
+  final TextEditingController _allowlistInputController =
       TextEditingController();
   String _pendingElevEphemeralSk = '';
   String _pendingElevRequestJson = '';
@@ -980,6 +983,7 @@ ipconfig /flushdns | Out-Null
     }
     _customFilterUrls = List<CustomFilterUrlDto>.from(dash.customFilterUrls);
     _customDomains = List<CustomDomainRuleDto>.from(dash.customDomains);
+    _allowlistDomains = List<String>.from(dash.allowlist);
     if (!isAndroid) {
       _recentLogs = List<RecentDnsQueryDto>.from(dash.recentLogs);
     }

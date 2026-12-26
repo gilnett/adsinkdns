@@ -180,6 +180,7 @@ pub fn get_dashboard_state_inner(
         filter_catalog,
         custom_filter_urls,
         custom_domains,
+        allowlist: v02_snapshot.allowlist,
         recent_logs,
     })
 }
@@ -498,7 +499,7 @@ pub fn config_sync_export_inner(
         include_settings,
     );
 
-    let (filter_ids, custom_filter_urls, custom_domains) = {
+    let (filter_ids, custom_filter_urls, custom_domains, allowlist_domains) = {
         let guard = inner
             .dns_filter
             .read()
@@ -516,7 +517,8 @@ pub fn config_sync_export_inner(
             .filter(|d| d.enabled)
             .map(|d| d.domain.clone())
             .collect();
-        (ids, urls, doms)
+        let allow = guard.allowlist_rules();
+        (ids, urls, doms, allow)
     };
 
     let lan_enabled = inner.lan_sync_enabled.load(Ordering::Relaxed);
@@ -543,7 +545,8 @@ pub fn config_sync_export_inner(
         custom_domains,
         lan_ip,
         lan_port,
-    )?;
+    )?
+    .with_allowlist_domains(&id_snap, allowlist_domains)?;
 
     let qr_json = payload.to_json()?;
     let sync_code = payload.to_sync_code()?;
@@ -619,6 +622,7 @@ pub fn config_sync_apply_inner(
             &payload.custom_domains,
             replace,
         )?;
+        guard.apply_allowlist_sync(&payload.allowlist_domains, replace)?;
     }
 
     if payload.include_settings() {
