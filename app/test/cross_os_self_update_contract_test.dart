@@ -39,5 +39,14 @@ void main() {
         expect(receiver.contains('AdSinkDnsVpnService.ACTION_START'), isTrue);
       },
     );
+
+    test(
+      'Windows --install-update rejects destination symlinks/junctions and enforces canon_dst confinement',
+      () {
+        final mainCpp = File('windows/runner/main.cpp').readAsStringSync();
+        expect(mainCpp.contains('IsPathConfinedWithoutSymlinks'), isTrue);
+        expect(mainCpp.contains('fs::is_symlink(dst, ec)'), isTrue);
+      },
+    );
   });
 }
