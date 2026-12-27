@@ -3,6 +3,7 @@
 #include <windows.h>
 
 #include <filesystem>
+#include <fstream>
 #include <string>
 
 #include "flutter_window.h"
@@ -67,6 +68,36 @@ bool IsPathConfinedWithoutSymlinks(const std::filesystem::path& root,
   return true;
 }
 
+bool ReadOpenInBackgroundFromConfig() {
+  wchar_t local_app_data[MAX_PATH]{};
+  DWORD env_len =
+      ::GetEnvironmentVariableW(L"LOCALAPPDATA", local_app_data, MAX_PATH);
+  if (env_len == 0 || env_len >= MAX_PATH) {
+    return false;
+  }
+  std::filesystem::path cfg_path = std::filesystem::path(local_app_data) /
+                                   L"AdSinkDNS" / L"adsinkdns_runtime" /
+                                   L"v02_config.json";
+  std::ifstream ifs(cfg_path);
+  if (!ifs.is_open()) {
+    return false;
+  }
+  std::string content((std::istreambuf_iterator<char>(ifs)),
+                      std::istreambuf_iterator<char>());
+  const std::string key = "\"open_in_background\"";
+  size_t pos = content.find(key);
+  if (pos == std::string::npos) {
+    return false;
+  }
+  pos += key.size();
+  while (pos < content.size() &&
+         (content[pos] == ' ' || content[pos] == '\t' || content[pos] == '\r' ||
+          content[pos] == '\n' || content[pos] == ':')) {
+    ++pos;
+  }
+  return content.compare(pos, 4, "true") == 0;
+}
+
 int RunInstallUpdateHandoff(const std::wstring& target_dir_str) {
   namespace fs = std::filesystem;
   wchar_t self_path_buf[MAX_PATH]{};
@@ -113,6 +144,10 @@ int RunInstallUpdateHandoff(const std::wstring& target_dir_str) {
     } else {
       ::Sleep(500);
     }
+  }
+
+  if (!checked_visibility) {
+    was_hidden = ReadOpenInBackgroundFromConfig();
   }
 
   // Wait briefly for OS file locks on adsinkdns_app.exe / adsinkdns_bridge.dll.

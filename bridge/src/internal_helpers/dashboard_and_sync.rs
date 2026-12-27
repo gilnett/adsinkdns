@@ -12,7 +12,7 @@ use adsinkdns_core::crypto::admin_auth::AdminRoleLinkMode;
 use adsinkdns_core::dns::{format_hms_from_unix_ms, DnsQueryLog, DnsVerdict, SafeSearchEngine};
 use adsinkdns_core::net::{DiscoveryConfig, LanDiscoveryService};
 use adsinkdns_core::pairing::{qr_matrix_from_text, QrConfigSyncPayload};
-use adsinkdns_core::storage::compute_v02_config_hash;
+use adsinkdns_core::storage::{compute_v02_config_hash, TrustedPeer};
 
 use crate::api::dto::{
     BridgeError, ConfigSyncExportDto, ConfigSyncInspectDto, CustomDomainRuleDto,
@@ -652,10 +652,31 @@ pub fn config_sync_apply_inner(
         .last_sync_at_unix
         .lock()
         .unwrap_or_else(|p| p.into_inner()) = Some(now);
-    *inner
-        .last_sync_peer_name
-        .lock()
-        .unwrap_or_else(|p| p.into_inner()) = Some(payload.dev_name.clone());
+    let prev_peer_name = {
+        let mut name_guard = inner
+            .last_sync_peer_name
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let prev = name_guard.clone();
+        *name_guard = Some(payload.dev_name.clone());
+        prev
+    };
+    if payload.ed25519_pub != [0u8; 32] {
+        let pk_hex: String = payload
+            .ed25519_pub
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        *inner
+            .last_sync_peer_id
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(pk_hex);
+    } else if prev_peer_name.as_deref() != Some(payload.dev_name.as_str()) {
+        *inner
+            .last_sync_peer_id
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = None;
+    }
 
     if is_user_paired_to_admin(inner) {
         inner.lan_sync_enabled.store(true, Ordering::Relaxed);
@@ -793,6 +814,29 @@ async fn handle_incoming_lan_sync(
         return Ok(());
     }
     let payload = line.trim().to_string();
+    let now_verify = inner.current_unix_secs();
+    let verified = match QrConfigSyncPayload::from_raw_and_verify(&payload, now_verify) {
+        Ok(p) => p,
+        Err(err) => {
+            let msg = format!("ERR:{err}\n");
+            let _ = stream.write_all(msg.as_bytes()).await;
+            return Err(err.into());
+        }
+    };
+    if verified.ed25519_pub == [0u8; 32] {
+        let msg = "ERR:Unsigned LAN sync payload rejected — Ed25519 signature required\n";
+        let _ = stream.write_all(msg.as_bytes()).await;
+        let _ = stream.flush().await;
+        let _ = stream.shutdown().await;
+        return Err(BridgeError::Crypto(
+            "Unsigned LAN sync payload rejected — Ed25519 signature required".to_string(),
+        ));
+    }
+    let sender_pk_hex: String = verified
+        .ed25519_pub
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
     let inspect_res = config_sync_inspect_inner(inner, payload.clone());
     match inspect_res {
         Ok(inspected) => {
@@ -807,17 +851,59 @@ async fn handle_incoming_lan_sync(
                     .lock()
                     .unwrap_or_else(|p| p.into_inner())
                     .clone();
-                let is_authorized = approved_admin
+                let name_matches = approved_admin
                     .as_deref()
                     .map(|name| !name.is_empty() && name == inspected.dev_name)
                     .unwrap_or(false);
-                if !is_authorized {
+                if !name_matches {
                     let msg = "ERR:Unauthorized Admin — scan Admin QR code first\n";
                     let _ = stream.write_all(msg.as_bytes()).await;
                     let _ = stream.flush().await;
                     let _ = stream.shutdown().await;
                     return Err(BridgeError::Crypto(
                         "Unauthorized Admin — scan Admin QR code first".to_string(),
+                    ));
+                }
+                let pinned_pk = inner
+                    .last_sync_peer_id
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .clone();
+                let group_pks = inner
+                    .admin_auth
+                    .read()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .admin_group_pubkeys
+                    .clone();
+                let ct_eq = |a: &[u8], b: &[u8]| -> bool {
+                    if a.len() != b.len() {
+                        return false;
+                    }
+                    let mut diff = 0u8;
+                    for (x, y) in a.iter().zip(b.iter()) {
+                        diff |= x ^ y;
+                    }
+                    diff == 0
+                };
+                let has_pinned = pinned_pk
+                    .as_deref()
+                    .map(|p| p.len() == 64 && p.bytes().all(|b| b.is_ascii_hexdigit()))
+                    .unwrap_or(false);
+                let pk_matches_pinned = pinned_pk
+                    .as_deref()
+                    .map(|p| ct_eq(p.to_ascii_lowercase().as_bytes(), sender_pk_hex.as_bytes()))
+                    .unwrap_or(false);
+                let pk_matches_group = group_pks
+                    .iter()
+                    .any(|p| ct_eq(p.to_ascii_lowercase().as_bytes(), sender_pk_hex.as_bytes()));
+                if (has_pinned || !group_pks.is_empty()) && !pk_matches_pinned && !pk_matches_group
+                {
+                    let msg = "ERR:Unauthorized Admin key — Ed25519 public key mismatch\n";
+                    let _ = stream.write_all(msg.as_bytes()).await;
+                    let _ = stream.flush().await;
+                    let _ = stream.shutdown().await;
+                    return Err(BridgeError::Crypto(
+                        "Unauthorized Admin key — Ed25519 public key mismatch".to_string(),
                     ));
                 }
             }
@@ -930,7 +1016,34 @@ pub fn list_lan_peers_inner(inner: &Arc<EngineInner>) -> Result<Vec<LanPeerDto>,
         .clone();
     let now = now_unix_secs();
     let mut out = filter_lan_peers(peers, &revoked, &inner.dev_id_str(), onboarding_completed, now);
-    out.sort_by_key(|p| p.last_seen_secs_ago);
+    let own_dev_id = inner.dev_id_str();
+    if let Ok(trusted) = inner.store.load_trusted_peers() {
+        for tp in trusted {
+            if tp.dev_id.is_empty()
+                || tp.dev_id == own_dev_id
+                || revoked.iter().any(|r| r == &tp.dev_id)
+                || out.iter().any(|online| online.dev_id == tp.dev_id)
+            {
+                continue;
+            }
+            out.push(LanPeerDto {
+                dev_id: tp.dev_id,
+                dev_name: tp.dev_name,
+                role: "user".to_string(),
+                ip: tp.last_ip,
+                port: 0,
+                last_seen_secs_ago: now.saturating_sub(tp.paired_at_unix),
+            });
+        }
+    }
+    out.sort_by(|a, b| {
+        let a_offline = a.port == 0;
+        let b_offline = b.port == 0;
+        a_offline
+            .cmp(&b_offline)
+            .then_with(|| a.last_seen_secs_ago.cmp(&b.last_seen_secs_ago))
+            .then_with(|| a.dev_name.cmp(&b.dev_name))
+    });
     Ok(out)
 }
 
@@ -981,7 +1094,7 @@ pub fn send_config_to_lan_peer_inner(
     let include_settings = inner.sync_include_settings.load(Ordering::Relaxed);
     let exported = config_sync_export_inner(inner, include_settings)?;
     let cfg_hash = compute_v02_config_hash(&inner.snapshot_v02_config());
-    let payload_line = format!("{}\n", exported.sync_code);
+    let payload_line = format!("{}\n", exported.qr_json);
     let addr = SocketAddr::new(parsed_ip, target_port);
     let mut stream = std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(3))
         .map_err(|e| {
@@ -1008,6 +1121,14 @@ pub fn send_config_to_lan_peer_inner(
     }
 
     let now = now_unix_secs();
+    let _ = inner.store.upsert_trusted_peer(TrustedPeer {
+        dev_id: peer_id.clone(),
+        dev_name: peer_name.clone(),
+        pk_hex: peer_id.clone(),
+        last_ip: peer_ip.clone(),
+        last_port: target_port,
+        paired_at_unix: now,
+    });
     *inner
         .last_sync_at_unix
         .lock()
@@ -1068,6 +1189,9 @@ pub fn sync_if_needed_inner(inner: &Arc<EngineInner>) -> Result<Option<LanSyncRe
     let mut last_res: Option<LanSyncResultDto> = None;
     let mut first_err: Option<BridgeError> = None;
     for target in &peers {
+        if target.port == 0 {
+            continue;
+        }
         match send_config_to_lan_peer_inner(
             inner,
             target.ip.clone(),

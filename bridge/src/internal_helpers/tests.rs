@@ -994,11 +994,14 @@ mod lan_gating_tests {
         assert!(!vpn_dash.kill_switch_armed);
         assert!(!vpn_dash.screen_off_cutoff);
         assert_eq!(vpn_dash.theme, ThemeModePreference::Light);
-        assert!(vpn.lan_tcp_port.lock().unwrap().is_none());
-        assert!(vpn.lan_discovery.lock().unwrap().is_none());
+        assert!(
+            vpn.lan_tcp_port.lock().unwrap().is_some(),
+            ":vpn must bind background LAN sync for paired User devices"
+        );
         let lookup = dns_lookup_test_inner(&vpn, "android-boot-block.example".to_string(), None)
             .expect("vpn lookup");
         assert!(lookup.blocked, ":vpn must enforce persisted custom rules on boot");
+        stop_lan_sync_services(&vpn);
         drop(vpn);
 
         // 2) Android Flutter UI process restores paired-User Wi-Fi Sync ON
@@ -1017,5 +1020,129 @@ mod lan_gating_tests {
             set_lan_sync_enabled_inner(&ui_restarted, false).is_err(),
             "paired Android user must keep Wi-Fi Sync locked ON after restart"
         );
+    }
+
+    #[test]
+    fn lan_tcp_rejects_unkeyed_ad2_and_wrong_ed25519_key_accepts_paired_admin() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpStream;
+
+        let admin_dir = tempfile::tempdir().expect("admin tempdir");
+        let attacker_dir = tempfile::tempdir().expect("attacker tempdir");
+        let user_dir = tempfile::tempdir().expect("user tempdir");
+
+        let admin = global_runtime()
+            .block_on(init_engine_inner_with_options(
+                admin_dir.path().to_string_lossy().to_string(),
+                "Admin-PC".to_string(),
+                0,
+                false,
+            ))
+            .expect("init admin");
+        let attacker = global_runtime()
+            .block_on(init_engine_inner_with_options(
+                attacker_dir.path().to_string_lossy().to_string(),
+                "Admin-PC".to_string(),
+                0,
+                false,
+            ))
+            .expect("init attacker");
+        let user = global_runtime()
+            .block_on(init_engine_inner_with_options(
+                user_dir.path().to_string_lossy().to_string(),
+                "User-Phone".to_string(),
+                0,
+                false,
+            ))
+            .expect("init user");
+
+        set_device_role_inner(&user, "user".to_string()).expect("user role");
+        set_onboarding_completed_inner(&admin, true).expect("admin onboarded");
+        set_onboarding_completed_inner(&attacker, true).expect("attacker onboarded");
+        set_onboarding_completed_inner(&user, true).expect("user onboarded");
+        set_lan_sync_enabled_inner(&admin, true).expect("admin lan on");
+
+        // Pair User with real Admin using full Ed25519-signed JSON payload
+        let initial_export = config_sync_export_inner(&admin, false).expect("export admin");
+        config_sync_apply_inner(&user, initial_export.qr_json, "Replace".to_string())
+            .expect("pair user with real admin");
+
+        let user_port = user
+            .lan_tcp_port
+            .lock()
+            .unwrap()
+            .expect("paired user must bind LAN TCP listener");
+
+        // 1) Forged unkeyed AD2 code with matching Admin dev_name must be rejected
+        add_dns_allow_rule_inner(&attacker, "evil-ad2-bypass.example".to_string())
+            .expect("attacker allow rule");
+        let forged_ad2 = config_sync_export_inner(&attacker, false)
+            .expect("export forged ad2")
+            .sync_code;
+        assert!(forged_ad2.starts_with("AD2:"));
+        {
+            let mut stream =
+                TcpStream::connect(("127.0.0.1", user_port)).expect("connect user tcp");
+            stream
+                .write_all(format!("{forged_ad2}\n").as_bytes())
+                .expect("write forged ad2");
+            let mut resp = String::new();
+            BufReader::new(&stream)
+                .read_line(&mut resp)
+                .expect("read ad2 resp");
+            assert!(
+                resp.starts_with("ERR:"),
+                "unkeyed AD2 payload on LAN TCP must be rejected, got: {resp}"
+            );
+        }
+
+        // 2) Ed25519-signed JSON from a different key with same Admin dev_name must be rejected
+        let attacker_signed = config_sync_export_inner(&attacker, false)
+            .expect("export attacker json")
+            .qr_json;
+        {
+            let mut stream =
+                TcpStream::connect(("127.0.0.1", user_port)).expect("connect user tcp 2");
+            stream
+                .write_all(format!("{attacker_signed}\n").as_bytes())
+                .expect("write attacker json");
+            let mut resp = String::new();
+            BufReader::new(&stream)
+                .read_line(&mut resp)
+                .expect("read attacker resp");
+            assert!(
+                resp.starts_with("ERR:"),
+                "wrong Ed25519 key with spoofed Admin dev_name must be rejected, got: {resp}"
+            );
+        }
+        let dash_after_attacks = get_dashboard_state_inner(&user).expect("user dash");
+        assert!(
+            !dash_after_attacks
+                .allowlist
+                .contains(&"evil-ad2-bypass.example".to_string()),
+            "rejected LAN sync must not mutate allowlist"
+        );
+
+        // 3) Legitimate Ed25519-signed push from paired Admin must succeed
+        add_dns_allow_rule_inner(&admin, "trusted-admin.example".to_string())
+            .expect("admin allow rule");
+        let sync_res = send_config_to_lan_peer_inner(
+            &admin,
+            "127.0.0.1".to_string(),
+            user_port,
+            "User-Phone".to_string(),
+            user.dev_id_str(),
+        );
+        assert!(
+            sync_res.is_ok(),
+            "paired Admin Ed25519-signed LAN push must succeed: {sync_res:?}"
+        );
+        let dash_after_legit = get_dashboard_state_inner(&user).expect("user dash legit");
+        assert!(dash_after_legit
+            .allowlist
+            .contains(&"trusted-admin.example".to_string()));
+
+        stop_lan_sync_services(&user);
+        stop_lan_sync_services(&admin);
     }
 }

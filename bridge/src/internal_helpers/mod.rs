@@ -866,7 +866,9 @@ pub async fn init_engine_inner_with_options(
     if dns_port > 0 {
         spawn_background_filter_hydration(&inner);
     }
-    if start_lan_sync && v02_cfg.onboarding_completed {
+    let should_start_lan_sync =
+        v02_cfg.onboarding_completed && (start_lan_sync || is_user_paired_to_admin(&inner));
+    if should_start_lan_sync {
         if is_user_paired_to_admin(&inner) {
             inner.lan_sync_enabled.store(true, Ordering::Relaxed);
         }
