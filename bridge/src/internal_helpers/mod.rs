@@ -1425,6 +1425,39 @@ pub async fn shutdown_inner(inner: &Arc<EngineInner>) -> Result<(), BridgeError>
         let _ = h.await;
     }
     if let Some(tx) = inner
+        .dns53_shutdown_tx
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .take()
+    {
+        let _ = tx.send(true);
+    }
+    let dns53_handle = inner
+        .dns53_task_handle
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .take();
+    if let Some(h) = dns53_handle {
+        let _ = h.await;
+    }
+    if let Some(tx) = inner
+        .dns53_v6_shutdown_tx
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .take()
+    {
+        let _ = tx.send(true);
+    }
+    let dns53_v6_handle = inner
+        .dns53_v6_task_handle
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .take();
+    if let Some(h) = dns53_v6_handle {
+        let _ = h.await;
+    }
+    dashboard_and_sync::stop_lan_sync_services(inner);
+    if let Some(tx) = inner
         .p2p_shutdown_tx
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())

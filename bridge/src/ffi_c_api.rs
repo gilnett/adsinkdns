@@ -510,7 +510,12 @@ fn dispatch_ffi_action(action: &str, args: Value) -> Result<Value, BridgeError> 
                 "meteredcellular" | "metered_cellular" | "cellular" => {
                     NetworkInterfaceType::MeteredCellular
                 }
-                _ => NetworkInterfaceType::UnmeteredWifi,
+                "unmeteredwifi" | "unmetered_wifi" | "wifi" => NetworkInterfaceType::UnmeteredWifi,
+                other => {
+                    return Err(BridgeError::MalformedPayload(format!(
+                        "Unknown network type: {other}"
+                    )))
+                }
             };
             rt.block_on(engine.set_network_type(net_type))?;
             ok_json(true)
@@ -537,7 +542,12 @@ fn dispatch_ffi_action(action: &str, args: Value) -> Result<Value, BridgeError> 
             let raw = req_str(&args, "theme")?;
             let theme = match raw.to_ascii_lowercase().as_str() {
                 "light" | "blanc" => ThemeModePreference::Light,
-                _ => ThemeModePreference::Dark,
+                "dark" | "noir" => ThemeModePreference::Dark,
+                other => {
+                    return Err(BridgeError::MalformedPayload(format!(
+                        "Unknown theme preference: {other}"
+                    )))
+                }
             };
             rt.block_on(engine.set_theme_preference(theme))?;
             ok_json(true)
