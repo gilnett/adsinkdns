@@ -90,11 +90,14 @@ object BootAutoStartHelper {
         }
     }
 
-    fun updateState(filesDir: File, transform: (BootState) -> BootState): BootState {
-        val updated = transform(readState(filesDir))
-        writeState(filesDir, updated)
-        return updated
-    }
+    private val stateLock = Any()
+
+    fun updateState(filesDir: File, transform: (BootState) -> BootState): BootState =
+        synchronized(stateLock) {
+            val updated = transform(readState(filesDir))
+            writeState(filesDir, updated)
+            updated
+        }
 
     fun shouldAutoStartVpn(
         action: String?,

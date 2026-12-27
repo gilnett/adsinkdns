@@ -816,6 +816,16 @@ class AdSinkDnsVpnService : VpnService() {
             .setMtu(1500)
             .setUnderlyingNetworks(null)
 
+        // Bind a sinkholed IPv6 DNS endpoint so Android IPv6 DNS traffic cannot bypass the VPN.
+        try {
+            builder
+                .addAddress("fd00:ad51::1", 128)
+                .addRoute("fd00:ad51::2", 128)
+                .addDnsServer("fd00:ad51::2")
+        } catch (_: IllegalArgumentException) {
+            // Best-effort on kernels without IPv6 TUN support.
+        }
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             builder.setMetered(false)
         }
