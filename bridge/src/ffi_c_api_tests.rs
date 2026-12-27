@@ -640,3 +640,161 @@ fn ffi_launch_at_startup_and_desired_shield_state_persist_across_restart() {
 
     let _ = call_ffi("shutdown", &json!({ "engine_id": id3 }));
 }
+
+#[test]
+fn ffi_all_four_streams_subscribe_poll_unsubscribe_roundtrip() {
+    let temp = TempDir::new().expect("tempdir");
+    let data_dir = temp.path().to_string_lossy().to_string();
+    let init = call_ffi(
+        "init",
+        &json!({ "data_dir": data_dir, "device_name": "Stream-Node", "dns_port": 0 }),
+    );
+    assert_eq!(init["ok"], json!(true));
+    let id = init["data"]["engine_id"].as_u64().expect("engine_id");
+
+    for stream_name in [
+        "engine_state",
+        "network_logs",
+        "transfer_progress",
+        "peer_messages",
+    ] {
+        let sub = call_ffi(
+            "subscribe_stream",
+            &json!({ "engine_id": id, "stream": stream_name }),
+        );
+        assert_eq!(sub["ok"], json!(true), "subscribe {stream_name} failed");
+        let sub_id = sub["data"]["sub_id"].as_u64().expect("sub_id");
+
+        let poll = call_ffi("poll_stream", &json!({ "sub_id": sub_id, "max_items": 16 }));
+        assert_eq!(poll["ok"], json!(true), "poll {stream_name} failed");
+
+        let unsub = call_ffi("unsubscribe_stream", &json!({ "sub_id": sub_id }));
+        assert_eq!(unsub["ok"], json!(true), "unsubscribe {stream_name} failed");
+    }
+
+    let _ = call_ffi("shutdown", &json!({ "engine_id": id }));
+}
+
+#[test]
+fn ffi_firewall_controls_and_dns_rule_lists_roundtrip() {
+    let temp = TempDir::new().expect("tempdir");
+    let data_dir = temp.path().to_string_lossy().to_string();
+    let init = call_ffi(
+        "init",
+        &json!({ "data_dir": data_dir, "device_name": "Fw-Node", "dns_port": 0 }),
+    );
+    assert_eq!(init["ok"], json!(true));
+    let id = init["data"]["engine_id"].as_u64().expect("engine_id");
+
+    assert_eq!(
+        call_ffi("isolate_app", &json!({ "engine_id": id, "app_id": "com.example.tracker" }))["ok"],
+        json!(true)
+    );
+    let denied = call_ffi(
+        "assert_app_allowed",
+        &json!({ "engine_id": id, "app_id": "com.example.tracker", "foreground": true }),
+    );
+    assert_eq!(denied["ok"], json!(false));
+
+    assert_eq!(
+        call_ffi(
+            "grant_temp_allow",
+            &json!({ "engine_id": id, "app_id": "com.example.tracker", "duration_secs": 30 })
+        )["ok"],
+        json!(true)
+    );
+    assert_eq!(
+        call_ffi(
+            "revoke_temp_allow",
+            &json!({ "engine_id": id, "app_id": "com.example.tracker" })
+        )["ok"],
+        json!(true)
+    );
+    assert_eq!(
+        call_ffi("unisolate_app", &json!({ "engine_id": id, "app_id": "com.example.tracker" }))["ok"],
+        json!(true)
+    );
+    assert_eq!(
+        call_ffi("set_wifi_only", &json!({ "engine_id": id, "app_id": "com.example.sync", "enabled": true }))["ok"],
+        json!(true)
+    );
+    assert_eq!(
+        call_ffi("set_screen_off_cutoff", &json!({ "engine_id": id, "enabled": true }))["ok"],
+        json!(true)
+    );
+    assert_eq!(
+        call_ffi("set_screen_state", &json!({ "engine_id": id, "is_on": true }))["ok"],
+        json!(true)
+    );
+    assert_eq!(
+        call_ffi("set_kill_switch", &json!({ "engine_id": id, "armed": false }))["ok"],
+        json!(true)
+    );
+    let fw_list = call_ffi("list_app_firewall_rules", &json!({ "engine_id": id }));
+    assert_eq!(fw_list["ok"], json!(true));
+
+    // DNS block & allow rule listing roundtrip
+    assert_eq!(
+        call_ffi("add_dns_block_rule", &json!({ "engine_id": id, "domain": "ffi-block.example" }))["ok"],
+        json!(true)
+    );
+    let blocks = call_ffi("list_dns_block_rules", &json!({ "engine_id": id }));
+    assert_eq!(blocks["ok"], json!(true));
+    assert_eq!(
+        call_ffi("remove_dns_block_rule", &json!({ "engine_id": id, "domain": "ffi-block.example" }))["ok"],
+        json!(true)
+    );
+
+    assert_eq!(
+        call_ffi("add_dns_allow_rule", &json!({ "engine_id": id, "domain": "ffi-allow.example" }))["ok"],
+        json!(true)
+    );
+    let allows = call_ffi("list_dns_allow_rules", &json!({ "engine_id": id }));
+    assert_eq!(allows["ok"], json!(true));
+    assert_eq!(
+        call_ffi("remove_dns_allow_rule", &json!({ "engine_id": id, "domain": "ffi-allow.example" }))["ok"],
+        json!(true)
+    );
+
+    let _ = call_ffi("shutdown", &json!({ "engine_id": id }));
+}
+
+#[test]
+fn ffi_air_gapped_capsule_pack_and_unpack_roundtrip() {
+    let temp = TempDir::new().expect("tempdir");
+    let data_dir = temp.path().to_string_lossy().to_string();
+    let init = call_ffi(
+        "init",
+        &json!({ "data_dir": data_dir, "device_name": "Capsule-Node", "dns_port": 0 }),
+    );
+    assert_eq!(init["ok"], json!(true));
+    let id = init["data"]["engine_id"].as_u64().expect("engine_id");
+
+    let shared_key_hex = "ab".repeat(32);
+    let payload_bytes = b"air-gapped-secret-payload".to_vec();
+
+    let packed = call_ffi(
+        "pack_air_gapped_capsule",
+        &json!({
+            "engine_id": id,
+            "capsule_type": "config_backup",
+            "data": payload_bytes,
+            "shared_key_hex": shared_key_hex
+        }),
+    );
+    assert_eq!(packed["ok"], json!(true));
+    let capsule_json = packed["data"].as_str().expect("capsule_json");
+
+    let unpacked = call_ffi(
+        "unpack_air_gapped_capsule",
+        &json!({
+            "engine_id": id,
+            "capsule_json": capsule_json,
+            "shared_key_hex": shared_key_hex
+        }),
+    );
+    assert_eq!(unpacked["ok"], json!(true));
+    assert_eq!(unpacked["data"], json!(payload_bytes));
+
+    let _ = call_ffi("shutdown", &json!({ "engine_id": id }));
+}

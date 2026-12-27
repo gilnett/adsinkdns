@@ -8,6 +8,9 @@ repository = "https://codeberg.org/gilnett/adsinkdns"
 publish = false
 description = "High-performance privacy-first local P2P networking, pairing, and filtering engine"
 
+[features]
+testkit = []
+
 [dependencies]
 tokio = { version = "1.38", features = ["full"] }
 bytes = "1.6"
