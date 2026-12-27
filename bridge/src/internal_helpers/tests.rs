@@ -1,7 +1,7 @@
 use super::*;
 
 mod lan_gating_tests {
-    use std::net::IpAddr;
+    use std::net::{IpAddr, Ipv4Addr};
 
     use super::settings_and_admin::filter_lan_peers;
     use super::*;
