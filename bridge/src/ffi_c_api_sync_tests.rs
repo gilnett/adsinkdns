@@ -8,7 +8,10 @@ const FIXED_TEST_UNIX_SECS: u64 = 1_700_000_000;
 
 fn tamper_ps1_mac(sync_code: &str) -> String {
     let mut bytes = sync_code.as_bytes().to_vec();
-    let idx = bytes.len().checked_sub(5).expect("invariant: PS1 length >= 5");
+    let idx = bytes
+        .len()
+        .checked_sub(5)
+        .expect("invariant: PS1 length >= 5");
     bytes[idx] = match bytes[idx] {
         b'A' => b'B',
         _ => b'A',
@@ -732,7 +735,10 @@ fn ffi_user_rejects_unpaired_lan_push_and_accepts_paired_admin_replace_push() {
         "get_dashboard_state",
         &json!({ "engine_id": user.engine_id() }),
     );
-    assert_eq!(user_dash["data"]["filter_catalog"][1]["enabled"], json!(false));
+    assert_eq!(
+        user_dash["data"]["filter_catalog"][1]["enabled"],
+        json!(false)
+    );
 }
 
 #[test]

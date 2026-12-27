@@ -247,8 +247,7 @@ pub fn approve_admin_elevation_2fa_inner(
         .unwrap_or_default()
         .as_secs();
     let auth = inner.admin_auth.read().unwrap_or_else(|p| p.into_inner());
-    let (approval, code_2fa) =
-        auth.approve_elevation_2fa(&id_snap, &req, &vault, now_unix)?;
+    let (approval, code_2fa) = auth.approve_elevation_2fa(&id_snap, &req, &vault, now_unix)?;
     drop(auth);
     let payload = serde_json::json!({
         "approval": approval,
@@ -347,10 +346,7 @@ pub fn set_device_name_inner(
             "Device name cannot be empty".to_string(),
         ));
     }
-    *inner
-        .device_name
-        .write()
-        .unwrap_or_else(|p| p.into_inner()) = trimmed;
+    *inner.device_name.write().unwrap_or_else(|p| p.into_inner()) = trimmed;
     inner.persist_settings()?;
     if inner.lan_sync_enabled.load(Ordering::Relaxed) {
         stop_lan_sync_services(inner);
@@ -365,14 +361,8 @@ pub fn reset_app_state_inner(inner: &Arc<EngineInner>) -> Result<DashboardStateD
     inner.lan_sync_enabled.store(false, Ordering::Relaxed);
     inner.auto_sync_enabled.store(false, Ordering::Relaxed);
     inner.onboarding_completed.store(false, Ordering::Relaxed);
-    *inner
-        .device_role
-        .write()
-        .unwrap_or_else(|p| p.into_inner()) = "user".to_string();
-    *inner
-        .device_name
-        .write()
-        .unwrap_or_else(|p| p.into_inner()) = "AdSinkDNS".to_string();
+    *inner.device_role.write().unwrap_or_else(|p| p.into_inner()) = "user".to_string();
+    *inner.device_name.write().unwrap_or_else(|p| p.into_inner()) = "AdSinkDNS".to_string();
     *inner
         .last_sync_at_unix
         .lock()
@@ -395,10 +385,7 @@ pub fn reset_app_state_inner(inner: &Arc<EngineInner>) -> Result<DashboardStateD
         .unwrap_or_else(|p| p.into_inner())
         .clear();
     {
-        let mut auth = inner
-            .admin_auth
-            .write()
-            .unwrap_or_else(|p| p.into_inner());
+        let mut auth = inner.admin_auth.write().unwrap_or_else(|p| p.into_inner());
         *auth = AdminAuthManager::new();
     }
     let _ = inner.store.save_trusted_peers(&[]);
@@ -413,10 +400,7 @@ pub fn reset_app_state_inner(inner: &Arc<EngineInner>) -> Result<DashboardStateD
         *inner.device_id.write().unwrap_or_else(|p| p.into_inner()) = new_strict_id;
     }
     {
-        let mut dns = inner
-            .dns_filter
-            .write()
-            .unwrap_or_else(|p| p.into_inner());
+        let mut dns = inner.dns_filter.write().unwrap_or_else(|p| p.into_inner());
         let _ = dns.apply_config_sync(&[1, 2, 3, 4], &[], &[], true);
     }
     inner.persist_dns_rules()?;
@@ -502,4 +486,3 @@ pub(crate) fn filter_lan_peers(
         })
         .collect()
 }
-

@@ -71,7 +71,10 @@ pub fn encode_hex_bytes(bytes: &[u8]) -> String {
     out
 }
 
-pub fn decode_hex_fixed<const N: usize>(hex_str: &str, label: &str) -> Result<[u8; N], BridgeError> {
+pub fn decode_hex_fixed<const N: usize>(
+    hex_str: &str,
+    label: &str,
+) -> Result<[u8; N], BridgeError> {
     let trimmed = hex_str.trim();
     if !trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(BridgeError::MalformedPayload(format!(
@@ -429,10 +432,7 @@ impl EngineInner {
             .map(|r| r.domain.clone())
             .collect();
         let (user_link_mode, admin_group_pubkeys) = {
-            let auth = self
-                .admin_auth
-                .read()
-                .unwrap_or_else(|p| p.into_inner());
+            let auth = self.admin_auth.read().unwrap_or_else(|p| p.into_inner());
             let mode = match auth.link_mode {
                 AdminRoleLinkMode::Managed => "managed".to_string(),
                 AdminRoleLinkMode::Standalone => "standalone".to_string(),
@@ -443,9 +443,7 @@ impl EngineInner {
             schema_version: CURRENT_CONFIG_SCHEMA_VERSION,
             lan_sync_enabled: self.lan_sync_enabled.load(Ordering::Relaxed),
             safe_search_enabled: safesearch,
-            extended_safesearch_enabled: self
-                .extended_safesearch_enabled
-                .load(Ordering::Relaxed),
+            extended_safesearch_enabled: self.extended_safesearch_enabled.load(Ordering::Relaxed),
             enabled_catalog_ids: guard.enabled_catalog_ids(),
             custom_filter_urls,
             custom_domains,
@@ -857,10 +855,7 @@ pub async fn init_engine_inner_with_options(
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         reg.insert(dev_id, Arc::clone(&inner));
-        reg.insert(
-            format!("127.0.0.1:{p2p_port}"),
-            Arc::clone(&inner),
-        );
+        reg.insert(format!("127.0.0.1:{p2p_port}"), Arc::clone(&inner));
     }
 
     if dns_port > 0 {
@@ -934,10 +929,9 @@ pub(super) fn spawn_background_filter_hydration(inner: &Arc<EngineInner>) {
                             .save_cached_filter_domains(&format!("v2_catalog_{id}"), &blocked_set);
                     }
                     if !exc_set.is_empty() {
-                        let _ = eng_now.store.save_cached_filter_domains(
-                            &format!("v2_catalog_{id}_exc"),
-                            &exc_set,
-                        );
+                        let _ = eng_now
+                            .store
+                            .save_cached_filter_domains(&format!("v2_catalog_{id}_exc"), &exc_set);
                     }
                 }
             }
@@ -961,9 +955,7 @@ pub(super) fn spawn_background_filter_hydration(inner: &Arc<EngineInner>) {
                         .dns_filter
                         .write()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    guard
-                        .import_url_rules_returning_parsed(&url, &content)
-                        .ok()
+                    guard.import_url_rules_returning_parsed(&url, &content).ok()
                 };
                 if let Some((blocked_set, exc_set)) = parsed {
                     if !blocked_set.is_empty() {
@@ -1019,7 +1011,9 @@ pub(super) fn detect_local_lan_dns_upstreams() -> Vec<SocketAddr> {
     Vec::new()
 }
 
-pub async fn start_protection_inner(inner: &Arc<EngineInner>) -> Result<EngineStateDto, BridgeError> {
+pub async fn start_protection_inner(
+    inner: &Arc<EngineInner>,
+) -> Result<EngineStateDto, BridgeError> {
     let _rt_guard = global_runtime().enter();
     inner.ensure_not_shutdown()?;
 
@@ -1172,16 +1166,14 @@ pub async fn start_protection_inner(inner: &Arc<EngineInner>) -> Result<EngineSt
                     .dns53_task_handle
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(handle53);
-                global_runtime().spawn(async move {
-                    while dns53_log_rx.recv().await.is_some() {}
-                });
+                global_runtime().spawn(async move { while dns53_log_rx.recv().await.is_some() {} });
             }
 
             let (dns53_v6_log_tx, mut dns53_v6_log_rx) =
                 mpsc::channel::<DnsQueryLog>(LOSSY_LOG_CHANNEL_CAPACITY);
             let v6_addr = SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, 53));
-            let mut cfg53_v6 = DnsProxyConfig::loopback_with_port(53)
-                .with_local_upstreams(local_upstreams);
+            let mut cfg53_v6 =
+                DnsProxyConfig::loopback_with_port(53).with_local_upstreams(local_upstreams);
             cfg53_v6.udp_bind = v6_addr;
             cfg53_v6.tcp_bind = v6_addr;
             cfg53_v6.safesearch_enabled = inner.safesearch_enabled.load(Ordering::Relaxed);
@@ -1215,9 +1207,8 @@ pub async fn start_protection_inner(inner: &Arc<EngineInner>) -> Result<EngineSt
                     .dns53_v6_task_handle
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(handle53_v6);
-                global_runtime().spawn(async move {
-                    while dns53_v6_log_rx.recv().await.is_some() {}
-                });
+                global_runtime()
+                    .spawn(async move { while dns53_v6_log_rx.recv().await.is_some() {} });
             }
         }
 
@@ -1241,9 +1232,7 @@ pub async fn start_protection_inner(inner: &Arc<EngineInner>) -> Result<EngineSt
                 } else {
                     "Autorisé (100% local)".to_string()
                 };
-                let dest_ip = qlog
-                    .resolved_ip
-                    .unwrap_or_else(|| "127.0.0.1".to_string());
+                let dest_ip = qlog.resolved_ip.unwrap_or_else(|| "127.0.0.1".to_string());
                 eng.emit_log_event(NetworkLogEventDto {
                     timestamp_ms: qlog.timestamp_ms,
                     app_id: "dns.local.proxy".to_string(),
@@ -1280,7 +1269,9 @@ pub async fn start_protection_inner(inner: &Arc<EngineInner>) -> Result<EngineSt
     Ok(inner.snapshot_state())
 }
 
-pub async fn stop_protection_inner(inner: &Arc<EngineInner>) -> Result<EngineStateDto, BridgeError> {
+pub async fn stop_protection_inner(
+    inner: &Arc<EngineInner>,
+) -> Result<EngineStateDto, BridgeError> {
     inner.ensure_not_shutdown()?;
     if let Some(tx) = inner
         .dns_shutdown_tx
@@ -1482,7 +1473,6 @@ pub async fn shutdown_inner(inner: &Arc<EngineInner>) -> Result<(), BridgeError>
     Ok(())
 }
 
-
 mod dashboard_and_sync;
 mod dns_and_firewall;
 mod pairing_and_transfer;
@@ -1490,70 +1480,32 @@ mod settings_and_admin;
 #[cfg(test)]
 mod tests;
 
-pub use pairing_and_transfer::{
-    create_qr_payload_inner,
-    import_qr_payload_inner,
-    decode_qr_image_bytes_inner,
-    decode_qr_rgba_inner,
-    pack_air_gapped_capsule_inner,
-    unpack_air_gapped_capsule_inner,
-    connect_peer_manual_inner,
-    submit_manual_sas_inner,
-    confirm_sas_inner,
-    list_trusted_peers_inner,
-    remove_trusted_peer_inner,
-    prepare_transfer_manifest_inner,
-    send_file_inner,
-    inject_simulated_chunk_corruption_inner,
-    respond_transfer_inner,
-    pause_transfer_inner,
-    resume_transfer_inner,
-    send_ephemeral_message_inner,
+pub use dashboard_and_sync::{
+    add_custom_filter_or_rule_inner, config_sync_apply_inner, config_sync_export_inner,
+    config_sync_inspect_inner, dns_lookup_test_inner, get_dashboard_state_inner,
+    list_lan_peers_inner, remove_custom_filter_or_rule_inner, send_config_to_lan_peer_inner,
+    set_lan_sync_enabled_inner, set_safesearch_enabled_inner, start_lan_sync_services,
+    stop_lan_sync_services, sync_if_needed_inner, toggle_custom_filter_or_rule_inner,
+    toggle_filter_list_inner, wait_lan_peers_changed_inner,
 };
 pub use dns_and_firewall::{
-    add_dns_block_rule_inner,
-    add_dns_allow_rule_inner,
-    remove_dns_block_rule_inner,
-    remove_dns_allow_rule_inner,
-    list_dns_block_rules_inner,
-    list_dns_allow_rules_inner,
-    test_dns_and_firewall_inner,
-    isolate_app_inner,
-    unisolate_app_inner,
-    set_wifi_only_inner,
-    grant_temp_allow_inner,
-    revoke_temp_allow_inner,
-    set_screen_off_cutoff_inner,
-    set_kill_switch_inner,
-    set_screen_state_inner,
-    set_network_type_inner,
-    assert_app_allowed_inner,
-    list_app_firewall_rules_inner,
-    get_theme_preference_inner,
-    set_theme_preference_inner,
-    subscribe_engine_state_inner,
-    subscribe_network_logs_inner,
-    subscribe_transfer_progress_inner,
-    subscribe_peer_messages_inner,
+    add_dns_allow_rule_inner, add_dns_block_rule_inner, assert_app_allowed_inner,
+    get_theme_preference_inner, grant_temp_allow_inner, isolate_app_inner,
+    list_app_firewall_rules_inner, list_dns_allow_rules_inner, list_dns_block_rules_inner,
+    remove_dns_allow_rule_inner, remove_dns_block_rule_inner, revoke_temp_allow_inner,
+    set_kill_switch_inner, set_network_type_inner, set_screen_off_cutoff_inner,
+    set_screen_state_inner, set_theme_preference_inner, set_wifi_only_inner,
+    subscribe_engine_state_inner, subscribe_network_logs_inner, subscribe_peer_messages_inner,
+    subscribe_transfer_progress_inner, test_dns_and_firewall_inner, unisolate_app_inner,
 };
-pub use dashboard_and_sync::{
-    get_dashboard_state_inner,
-    toggle_filter_list_inner,
-    add_custom_filter_or_rule_inner,
-    toggle_custom_filter_or_rule_inner,
-    remove_custom_filter_or_rule_inner,
-    set_lan_sync_enabled_inner,
-    set_safesearch_enabled_inner,
-    dns_lookup_test_inner,
-    config_sync_export_inner,
-    config_sync_inspect_inner,
-    config_sync_apply_inner,
-    start_lan_sync_services,
-    stop_lan_sync_services,
-    wait_lan_peers_changed_inner,
-    list_lan_peers_inner,
-    send_config_to_lan_peer_inner,
-    sync_if_needed_inner,
+pub use pairing_and_transfer::{
+    confirm_sas_inner, connect_peer_manual_inner, create_qr_payload_inner,
+    decode_qr_image_bytes_inner, decode_qr_rgba_inner, import_qr_payload_inner,
+    inject_simulated_chunk_corruption_inner, list_trusted_peers_inner,
+    pack_air_gapped_capsule_inner, pause_transfer_inner, prepare_transfer_manifest_inner,
+    remove_trusted_peer_inner, respond_transfer_inner, resume_transfer_inner,
+    send_ephemeral_message_inner, send_file_inner, submit_manual_sas_inner,
+    unpack_air_gapped_capsule_inner,
 };
 pub use settings_and_admin::{
     approve_admin_elevation_2fa_inner, clear_revoked_lan_peers_inner,

@@ -138,6 +138,25 @@ function Invoke-StaticHygieneChecks {
         Write-Host "[PASS] PowerShell AST parse clean across $($psFiles.Count) file(s)."
     }
 
+    # 1b. PSScriptAnalyzer static error check (when installed)
+    if ($null -ne (Get-Module -ListAvailable -Name PSScriptAnalyzer)) {
+        Write-Host "[CHECK 1b/4] PSScriptAnalyzer (Severity: Error)..."
+        $psaHits = @()
+        foreach ($psFile in $psFiles) {
+            $psaHits += @(Invoke-ScriptAnalyzer -Path $psFile.FullName -Severity Error)
+        }
+        if ($psaHits.Count -eq 0) {
+            Write-Host "[PASS] PSScriptAnalyzer clean (0 errors) across $($psFiles.Count) file(s)."
+        }
+        else {
+            foreach ($hit in $psaHits) {
+                $msg = "$($hit.ScriptName):$($hit.Line) [$($hit.RuleName)] $($hit.Message)"
+                Write-Host "[FAIL] PSScriptAnalyzer: $msg"
+                $failures.Add("PSScriptAnalyzer error: $msg")
+            }
+        }
+    }
+
     # 2. flutter analyze in tests_e2e_v02/flutter_e2e/
     Write-Host "[CHECK 2/4] Flutter analyze..."
     $pubspecPath = Join-Path $FlutterDir "pubspec.yaml"

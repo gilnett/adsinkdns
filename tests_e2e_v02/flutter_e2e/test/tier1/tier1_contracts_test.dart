@@ -130,7 +130,7 @@ void main() {
       expect(exported['lan_port'], isNull);
     });
 
-    test('T1-FL-04a: Config sync export produces PS1 short sync code', () {
+    test('T1-FL-04a: Config sync export produces AD2 short sync code', () {
       // Arrange
       final engineId = client.initEngine(tempDir, deviceName: 'ExportSync');
       activeEngineId = engineId;
@@ -143,7 +143,7 @@ void main() {
       // Assert
       final syncCode = exported['sync_code'] as String?;
       expect(syncCode, isNotNull);
-      expect(syncCode!.startsWith('PS1:'), isTrue);
+      expect(syncCode!.startsWith('AD2:'), isTrue);
       expect(syncCode.length, greaterThan(16));
     });
 

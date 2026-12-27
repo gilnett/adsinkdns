@@ -92,8 +92,8 @@ $checks = @(
                 engine_id = $engineId
                 code      = $tamperedSyncCode
             }
-            Assert-Equal $false ([bool]$codeRes.ok) "Tampered PS1 BLAKE3 MAC must be rejected"
-            Assert-Equal "Crypto" ([string]$codeRes.error_kind) "Tampered PS1 MAC must return Crypto"
+            Assert-Equal $false ([bool]$codeRes.ok) "Tampered AD2/PS1 BLAKE3 MAC must be rejected"
+            Assert-Equal "Crypto" ([string]$codeRes.error_kind) "Tampered AD2/PS1 MAC must return Crypto"
         }
     })
 

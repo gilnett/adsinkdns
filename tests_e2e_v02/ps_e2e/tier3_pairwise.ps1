@@ -123,6 +123,10 @@ $checks = @(
                 engine_id = $engineId
                 enabled   = $true
             }
+            $null = Invoke-BridgeData -DllPath $bridgeDll -Action "set_extended_safesearch_enabled" -Args @{
+                engine_id = $engineId
+                enabled   = $true
+            }
             $null = Invoke-BridgeData -DllPath $bridgeDll -Action "start_protection" -Args @{
                 engine_id = $engineId
             }

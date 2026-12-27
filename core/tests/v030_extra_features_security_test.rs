@@ -20,8 +20,14 @@ fn p2p_transfer_manifest_detects_single_bit_tamper_and_tracks_resumable_chunks()
     let manifest_tampered =
         TransferManifest::build_from_reader("backup.tar".to_string(), Cursor::new(&payload))
             .expect("build tampered manifest");
-    assert_eq!(manifest_clean.chunks[0].blake3_hash, manifest_tampered.chunks[0].blake3_hash);
-    assert_ne!(manifest_clean.chunks[1].blake3_hash, manifest_tampered.chunks[1].blake3_hash);
+    assert_eq!(
+        manifest_clean.chunks[0].blake3_hash,
+        manifest_tampered.chunks[0].blake3_hash
+    );
+    assert_ne!(
+        manifest_clean.chunks[1].blake3_hash,
+        manifest_tampered.chunks[1].blake3_hash
+    );
     assert_ne!(manifest_clean.root_hash, manifest_tampered.root_hash);
 
     // Resumable state tracks missing chunks and ignores out-of-bounds indices safely
