@@ -154,16 +154,21 @@ int RunInstallUpdateHandoff(const std::wstring& target_dir_str) {
   ::Sleep(300);
 
   std::error_code ec;
-  if (target_dir.empty() || fs::is_symlink(target_dir, ec)) {
+  if (target_dir.empty() || IsReparsePointOrSymlink(target_dir)) {
     return EXIT_FAILURE;
   }
   fs::create_directories(target_dir, ec);
-  if (ec || fs::is_symlink(target_dir, ec)) {
+  if (ec || IsReparsePointOrSymlink(target_dir)) {
     return EXIT_FAILURE;
   }
   fs::path canon_src = fs::weakly_canonical(source_dir, ec);
   fs::path canon_dst = fs::weakly_canonical(target_dir, ec);
   if (ec || canon_src == canon_dst) {
+    return EXIT_FAILURE;
+  }
+  // Prevent infinite self-copy when target_dir is nested inside source_dir.
+  const std::wstring src_prefix = canon_src.wstring() + L"\\";
+  if (canon_dst.wstring().rfind(src_prefix, 0) == 0) {
     return EXIT_FAILURE;
   }
 
