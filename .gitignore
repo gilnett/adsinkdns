@@ -36,8 +36,18 @@
 # Local E2E scratch & temporary harnesses
 /tests_e2e/
 
-# Release bundles & distribution archives
+# Release bundles, distribution archives & runtime caches
 /dist/
+*.apk
+*.aab
+*.exe
+*.zip
+filter_index.bin
+
+# Android signing keys & secrets (never commit)
+*.keystore
+*.jks
+key.properties
 
 # IDE & OS metadata
 .idea/
