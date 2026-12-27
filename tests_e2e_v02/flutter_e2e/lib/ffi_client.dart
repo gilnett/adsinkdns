@@ -274,20 +274,25 @@ class FfiBridgeClient {
     return res['ok'] == true;
   }
 
-  /// Mutates the trailing BLAKE3 MAC byte of a `PS1:` short sync code while
+  /// Mutates the trailing BLAKE3 MAC byte of an `AD2:` or `PS1:` short sync code while
   /// preserving exact length and canonical base64url trailing padding bits.
   String tamperShortSyncCodeMac(String syncCode) {
-    if (!syncCode.startsWith('PS1:')) {
-      throw ArgumentError.value(syncCode, 'syncCode', 'Expected PS1: prefix');
+    final String prefix;
+    if (syncCode.startsWith('AD2:')) {
+      prefix = 'AD2:';
+    } else if (syncCode.startsWith('PS1:')) {
+      prefix = 'PS1:';
+    } else {
+      throw ArgumentError.value(syncCode, 'syncCode', 'Expected AD2: or PS1: prefix');
     }
-    final encoded = syncCode.substring(4);
+    final encoded = syncCode.substring(prefix.length);
     final bytes = base64Url.decode(base64Url.normalize(encoded));
     if (bytes.isEmpty) {
-      throw ArgumentError.value(syncCode, 'syncCode', 'Empty PS1 payload');
+      throw ArgumentError.value(syncCode, 'syncCode', 'Empty $prefix payload');
     }
     bytes[bytes.length - 1] ^= 0x01;
     final reEncoded = base64Url.encode(bytes).replaceAll('=', '');
-    return 'PS1:$reEncoded';
+    return '$prefix$reEncoded';
   }
 
   /// Mutates `dev_name` inside a JSON `qr_json` payload without re-signing

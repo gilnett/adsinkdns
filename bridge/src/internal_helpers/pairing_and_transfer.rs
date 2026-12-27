@@ -257,9 +257,7 @@ pub fn submit_manual_sas_inner(
         if entry.failed_attempts >= MAX_SAS_ATTEMPTS {
             entry.locked_out = true;
         }
-        return Err(BridgeError::AuthMismatch(
-            "SAS code mismatch".to_string(),
-        ));
+        return Err(BridgeError::AuthMismatch("SAS code mismatch".to_string()));
     }
 
     entry.verified = true;
@@ -615,7 +613,9 @@ async fn execute_staged_transfer(
             blake3_verified: true,
             paused: false,
         };
-        staged.sender_engine.emit_transfer_progress(done_dto.clone());
+        staged
+            .sender_engine
+            .emit_transfer_progress(done_dto.clone());
         recv_engine.emit_transfer_progress(done_dto);
         staged.worker_running.store(false, Ordering::SeqCst);
         return Ok(());
@@ -971,4 +971,3 @@ pub fn send_ephemeral_message_inner(
 
     Ok(dto)
 }
-

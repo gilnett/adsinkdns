@@ -310,10 +310,7 @@ pub fn set_kill_switch_inner(
     Ok(inner.snapshot_state())
 }
 
-pub fn set_screen_state_inner(
-    inner: &Arc<EngineInner>,
-    is_on: bool,
-) -> Result<(), BridgeError> {
+pub fn set_screen_state_inner(inner: &Arc<EngineInner>, is_on: bool) -> Result<(), BridgeError> {
     inner.ensure_not_shutdown()?;
     let mut fw = inner
         .firewall
@@ -549,4 +546,3 @@ pub(super) fn qtype_label_to_num(label: &str) -> u16 {
         _ => 1,
     }
 }
-

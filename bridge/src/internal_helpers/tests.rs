@@ -369,13 +369,7 @@ mod lan_gating_tests {
         let fresh = sample_peer("fresh-peer", "New-Phone");
         let own = sample_peer("own-admin", "Own-Admin");
 
-        let filtered = filter_lan_peers(
-            vec![own, stale, fresh],
-            &[],
-            "own-admin",
-            true,
-            1010,
-        );
+        let filtered = filter_lan_peers(vec![own, stale, fresh], &[], "own-admin", true, 1010);
         assert!(
             !filtered.iter().any(|p| p.dev_id == "own-admin"),
             "own device must never appear in filtered LAN peers"
@@ -418,7 +412,10 @@ mod lan_gating_tests {
             .block_on(wait_lan_peers_changed_inner(&engine, 5_000))
             .expect("wait woken");
         let _ = global_runtime().block_on(handle);
-        assert!(changed_woken, "wait_lan_peers_changed must wake reactively on notify");
+        assert!(
+            changed_woken,
+            "wait_lan_peers_changed must wake reactively on notify"
+        );
     }
 
     #[test]
@@ -441,7 +438,9 @@ mod lan_gating_tests {
         let dash_off = set_lan_sync_enabled_inner(&engine, false).expect("disable lan sync");
         assert!(!dash_off.lan_sync_enabled);
         assert!(engine.lan_tcp_port.lock().unwrap().is_none());
-        assert!(list_lan_peers_inner(&engine).expect("list while off").is_empty());
+        assert!(list_lan_peers_inner(&engine)
+            .expect("list while off")
+            .is_empty());
 
         let push_while_off = send_config_to_lan_peer_inner(
             &engine,
@@ -482,7 +481,9 @@ mod lan_gating_tests {
             .expect("init pc user");
 
         *phone_admin.device_role.write().unwrap() = "admin".to_string();
-        phone_admin.onboarding_completed.store(true, Ordering::Relaxed);
+        phone_admin
+            .onboarding_completed
+            .store(true, Ordering::Relaxed);
         phone_admin.lan_sync_enabled.store(true, Ordering::Relaxed);
 
         *pc_user.device_role.write().unwrap() = "user".to_string();
@@ -525,7 +526,9 @@ mod lan_gating_tests {
         assert_ne!(phone_admin.dev_id_str(), old_admin_dev_id);
 
         *phone_admin.device_role.write().unwrap() = "admin".to_string();
-        phone_admin.onboarding_completed.store(true, Ordering::Relaxed);
+        phone_admin
+            .onboarding_completed
+            .store(true, Ordering::Relaxed);
         phone_admin.lan_sync_enabled.store(true, Ordering::Relaxed);
 
         assert!(
@@ -791,9 +794,8 @@ mod lan_gating_tests {
         let _ = config_sync_export_inner(&admin, false).expect("set include_settings false");
 
         let user_waiter = Arc::clone(&user);
-        let wait_handle = global_runtime().spawn(async move {
-            wait_lan_peers_changed_inner(&user_waiter, 5000).await
-        });
+        let wait_handle = global_runtime()
+            .spawn(async move { wait_lan_peers_changed_inner(&user_waiter, 5000).await });
         std::thread::sleep(Duration::from_millis(60));
 
         let push_res = send_config_to_lan_peer_inner(
@@ -810,7 +812,10 @@ mod lan_gating_tests {
             .block_on(wait_handle)
             .expect("join waiter")
             .expect("wait result");
-        assert!(changed, "User wait_lan_peers_changed must wake up on incoming push");
+        assert!(
+            changed,
+            "User wait_lan_peers_changed must wake up on incoming push"
+        );
 
         assert!(
             user.dns_filter
@@ -929,7 +934,10 @@ mod lan_gating_tests {
 
         let lookup = dns_lookup_test_inner(&restarted, "startup-block.example".to_string(), None)
             .expect("dns lookup");
-        assert!(lookup.blocked, "persisted custom rule must block on startup");
+        assert!(
+            lookup.blocked,
+            "persisted custom rule must block on startup"
+        );
     }
 
     #[test]
@@ -1000,7 +1008,10 @@ mod lan_gating_tests {
         );
         let lookup = dns_lookup_test_inner(&vpn, "android-boot-block.example".to_string(), None)
             .expect("vpn lookup");
-        assert!(lookup.blocked, ":vpn must enforce persisted custom rules on boot");
+        assert!(
+            lookup.blocked,
+            ":vpn must enforce persisted custom rules on boot"
+        );
         stop_lan_sync_services(&vpn);
         drop(vpn);
 

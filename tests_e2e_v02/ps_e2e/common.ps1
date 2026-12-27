@@ -72,9 +72,19 @@ function Resolve-BridgeDll {
         )
     }
 
+    $releaseCand = Join-Path $RepoRoot "target\release\adsinkdns_bridge.dll"
+    $appCand = Join-Path $RepoRoot "app\adsinkdns_bridge.dll"
+    if ((Test-Path -LiteralPath $releaseCand -PathType Leaf) -and (Test-Path -LiteralPath $appCand -PathType Leaf)) {
+        $relHash = (Get-FileHash -LiteralPath $releaseCand -Algorithm SHA256).Hash
+        $appHash = (Get-FileHash -LiteralPath $appCand -Algorithm SHA256).Hash
+        if ($relHash -ne $appHash) {
+            Write-Warning "adsinkdns_bridge.dll SHA-256 mismatch between target\release and app\; using target\release."
+        }
+    }
+
     $defaultCandidates = @(
-        (Join-Path $RepoRoot "app\adsinkdns_bridge.dll"),
-        (Join-Path $RepoRoot "target\release\adsinkdns_bridge.dll"),
+        $releaseCand,
+        $appCand,
         (Join-Path $RepoRoot "target\debug\adsinkdns_bridge.dll")
     )
 
@@ -736,22 +746,29 @@ function New-TamperedShortSyncCodeMac {
         [string]$SyncCode
     )
 
-    if (-not $SyncCode.StartsWith("PS1:", [System.StringComparison]::Ordinal)) {
-        throw [System.ArgumentException]::new("Expected PS1: prefix.", "SyncCode")
+    $prefix = $null
+    if ($SyncCode.StartsWith("AD2:", [System.StringComparison]::Ordinal)) {
+        $prefix = "AD2:"
+    }
+    elseif ($SyncCode.StartsWith("PS1:", [System.StringComparison]::Ordinal)) {
+        $prefix = "PS1:"
+    }
+    else {
+        throw [System.ArgumentException]::new("Expected AD2: or PS1: prefix.", "SyncCode")
     }
 
-    $b64 = $SyncCode.Substring(4).Replace("-", "+").Replace("_", "/")
+    $b64 = $SyncCode.Substring($prefix.Length).Replace("-", "+").Replace("_", "/")
     $mod = $b64.Length % 4
     if ($mod -eq 2) { $b64 += "==" }
     elseif ($mod -eq 3) { $b64 += "=" }
     elseif ($mod -eq 1) {
-        throw [System.FormatException]::new("Invalid base64url length in PS1 sync code.")
+        throw [System.FormatException]::new("Invalid base64url length in $prefix sync code.")
     }
 
     $bytes = [System.Convert]::FromBase64String($b64)
     $bytes[$bytes.Length - 1] = $bytes[$bytes.Length - 1] -bxor 0x01
     $reEncoded = [System.Convert]::ToBase64String($bytes).TrimEnd("=").Replace("+", "-").Replace("/", "_")
-    return "PS1:$reEncoded"
+    return "$prefix$reEncoded"
 }
 
 function Get-FreeLoopbackPort {

@@ -421,9 +421,16 @@ async fn handle_tcp_client(
             Ok(Err(_)) | Err(_) => break,
         }
 
-        let Some(response) =
-            process_dns_packet_async(&pkt, &config, &filter, &log_tx, &dropped_logs, &metrics, true)
-                .await
+        let Some(response) = process_dns_packet_async(
+            &pkt,
+            &config,
+            &filter,
+            &log_tx,
+            &dropped_logs,
+            &metrics,
+            true,
+        )
+        .await
         else {
             break;
         };
@@ -705,9 +712,7 @@ async fn process_dns_packet_async(
                             "SafeSearch".to_string(),
                         )
                     }
-                } else if is_local_lan_domain(&query.domain)
-                    && !config.local_upstreams.is_empty()
-                {
+                } else if is_local_lan_domain(&query.domain) && !config.local_upstreams.is_empty() {
                     if let Some(up_bytes) =
                         forward_to_upstreams(pkt, &config.local_upstreams, prefer_tcp).await
                     {

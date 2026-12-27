@@ -209,7 +209,10 @@ impl AdminAuthManager {
         if !self.admin_group_pubkeys.contains(&trimmed_pk) {
             self.admin_group_pubkeys.push(trimmed_pk);
         }
-        if !self.registered_device_ids.contains(&own_device_id.to_string()) {
+        if !self
+            .registered_device_ids
+            .contains(&own_device_id.to_string())
+        {
             self.registered_device_ids.push(own_device_id.to_string());
         }
         Ok(())
@@ -263,7 +266,9 @@ impl AdminAuthManager {
         }
         let own_device_id = derive_strict_device_id(&identity.public_key_bytes());
         if own_device_id != vault.device_id {
-            return Err(Error::Crypto("Device ID mismatch for session sealing".to_string()));
+            return Err(Error::Crypto(
+                "Device ID mismatch for session sealing".to_string(),
+            ));
         }
 
         let mut sealing_key = derive_session_sealing_key(identity, &own_device_id);
@@ -327,11 +332,7 @@ impl AdminAuthManager {
         Ok(pubkey_hex)
     }
 
-    pub fn register_device_id(
-        &mut self,
-        device_id: &str,
-        pubkey: &[u8; 32],
-    ) -> Result<()> {
+    pub fn register_device_id(&mut self, device_id: &str, pubkey: &[u8; 32]) -> Result<()> {
         if !verify_device_id_matches_pubkey(device_id, pubkey) {
             return Err(Error::Crypto(
                 "Device ID does not match Ed25519 public key".to_string(),
@@ -394,7 +395,8 @@ impl AdminAuthManager {
                 "Only an unlocked Admin can approve a 2FA elevation request".to_string(),
             ));
         }
-        if !verify_device_id_matches_pubkey(&request.requester_device_id, &request.requester_pubkey) {
+        if !verify_device_id_matches_pubkey(&request.requester_device_id, &request.requester_pubkey)
+        {
             return Err(Error::Crypto(
                 "Requester device ID does not match Ed25519 public key".to_string(),
             ));
@@ -409,7 +411,9 @@ impl AdminAuthManager {
 
         let clean_email = normalize_and_validate_email(&request.email)?;
         if !constant_time_eq(clean_email.as_bytes(), vault.email.as_bytes()) {
-            return Err(Error::Crypto("Admin email mismatch in 2FA request".to_string()));
+            return Err(Error::Crypto(
+                "Admin email mismatch in 2FA request".to_string(),
+            ));
         }
 
         let mut rand_bytes = [0u8; 4];
@@ -490,7 +494,9 @@ impl AdminAuthManager {
             return Err(Error::TokenExpired("2FA approval expired".to_string()));
         }
         if self.consumed_2fa_nonces.contains(&approval.nonce) {
-            return Err(Error::Crypto("2FA approval nonce already consumed".to_string()));
+            return Err(Error::Crypto(
+                "2FA approval nonce already consumed".to_string(),
+            ));
         }
 
         let own_pubkey = params.requester_identity.public_key_bytes();
@@ -500,7 +506,8 @@ impl AdminAuthManager {
                 "2FA approval target device ID mismatch".to_string(),
             ));
         }
-        if !verify_device_id_matches_pubkey(&approval.approver_device_id, &approval.approver_pubkey) {
+        if !verify_device_id_matches_pubkey(&approval.approver_device_id, &approval.approver_pubkey)
+        {
             return Err(Error::Crypto(
                 "Approver device ID does not match Ed25519 public key".to_string(),
             ));
@@ -560,13 +567,20 @@ impl AdminAuthManager {
         let clean_email = normalize_and_validate_email(params.email)?;
         let email_hash = *blake3::hash(clean_email.as_bytes()).as_bytes();
         if !constant_time_eq(&email_hash, &bundle.email_hash) {
-            return Err(Error::Crypto("Email mismatch in 2FA completion".to_string()));
+            return Err(Error::Crypto(
+                "Email mismatch in 2FA completion".to_string(),
+            ));
         }
         let pw_commit = compute_password_commitment(&clean_email, params.password);
         if !constant_time_eq(&pw_commit, &bundle.password_commitment) {
-            return Err(Error::Crypto("Password mismatch in 2FA completion".to_string()));
+            return Err(Error::Crypto(
+                "Password mismatch in 2FA completion".to_string(),
+            ));
         }
-        if !constant_time_eq(params.code_2fa.trim().as_bytes(), bundle.code_2fa.as_bytes()) {
+        if !constant_time_eq(
+            params.code_2fa.trim().as_bytes(),
+            bundle.code_2fa.as_bytes(),
+        ) {
             return Err(Error::Crypto("Invalid 2FA verification code".to_string()));
         }
 
@@ -667,7 +681,9 @@ pub fn decrypt_admin_vault(
         .map_err(|e| Error::Crypto(format!("Malformed decrypted vault: {e}")))?;
     plaintext.zeroize();
     if vault.device_id != expected_device_id {
-        return Err(Error::Crypto("Decrypted vault device ID mismatch".to_string()));
+        return Err(Error::Crypto(
+            "Decrypted vault device ID mismatch".to_string(),
+        ));
     }
     Ok(vault)
 }
@@ -727,14 +743,18 @@ fn build_aad(prefix: &[u8], device_id: &str) -> Vec<u8> {
 fn normalize_and_validate_email(raw: &str) -> Result<String> {
     let clean = raw.trim().to_ascii_lowercase();
     let Some((local, domain)) = clean.split_once('@') else {
-        return Err(Error::MalformedPayload("Invalid Admin email address".to_string()));
+        return Err(Error::MalformedPayload(
+            "Invalid Admin email address".to_string(),
+        ));
     };
     if local.is_empty()
         || domain.is_empty()
         || !domain.contains('.')
         || clean.contains(char::is_whitespace)
     {
-        return Err(Error::MalformedPayload("Invalid Admin email address".to_string()));
+        return Err(Error::MalformedPayload(
+            "Invalid Admin email address".to_string(),
+        ));
     }
     Ok(clean)
 }
@@ -861,9 +881,15 @@ mod tests {
         assert!(decrypt_admin_vault(&encrypted, "CorrectPass#124", &vault.device_id).is_err());
 
         let mut mgr = AdminAuthManager::new();
-        assert!(mgr.setup_admin("", "a@b.fr", "StrongPass#1", &id, false, 100).is_err());
-        assert!(mgr.setup_admin("admin", "not-an-email", "StrongPass#1", &id, false, 100).is_err());
-        assert!(mgr.setup_admin("admin", "a@b.fr", "short", &id, false, 100).is_err());
+        assert!(mgr
+            .setup_admin("", "a@b.fr", "StrongPass#1", &id, false, 100)
+            .is_err());
+        assert!(mgr
+            .setup_admin("admin", "not-an-email", "StrongPass#1", &id, false, 100)
+            .is_err());
+        assert!(mgr
+            .setup_admin("admin", "a@b.fr", "short", &id, false, 100)
+            .is_err());
     }
 
     #[test]
@@ -880,12 +906,20 @@ mod tests {
 
         // Simulating restart: locked by default when remember_unlock == false
         mgr.is_locked = true;
-        assert!(mgr.unlock_with_password(&enc, "WrongPass#1", &dev_a).is_err());
-        assert!(mgr.unlock_with_password(&enc, "WrongPass#2", &dev_a).is_err());
-        assert!(mgr.unlock_with_password(&enc, "WrongPass#3", &dev_a).is_err());
+        assert!(mgr
+            .unlock_with_password(&enc, "WrongPass#1", &dev_a)
+            .is_err());
+        assert!(mgr
+            .unlock_with_password(&enc, "WrongPass#2", &dev_a)
+            .is_err());
+        assert!(mgr
+            .unlock_with_password(&enc, "WrongPass#3", &dev_a)
+            .is_err());
         assert!(mgr.failed_attempts >= 3);
         // Even correct password is temporarily locked out after 3 failures
-        assert!(mgr.unlock_with_password(&enc, "StrongPass#1", &dev_a).is_err());
+        assert!(mgr
+            .unlock_with_password(&enc, "StrongPass#1", &dev_a)
+            .is_err());
 
         // Sealed session token bound to device_id + identity.key
         let mut mgr_remember = AdminAuthManager::new();
@@ -897,9 +931,13 @@ mod tests {
             .seal_session_token(&vault2, &id_a)
             .expect("seal session");
 
-        assert!(mgr_remember.unseal_session_token(&token, &id_a, &dev_a).is_ok());
+        assert!(mgr_remember
+            .unseal_session_token(&token, &id_a, &dev_a)
+            .is_ok());
         // Copying session token to another device/identity must fail
-        assert!(mgr_remember.unseal_session_token(&token, &id_b, &dev_b).is_err());
+        assert!(mgr_remember
+            .unseal_session_token(&token, &id_b, &dev_b)
+            .is_err());
     }
 
     #[test]
@@ -911,15 +949,25 @@ mod tests {
 
         assert!(!dev_a.is_empty());
         assert_ne!(dev_a, dev_b);
-        assert!(verify_device_id_matches_pubkey(&dev_a, &id_a.public_key_bytes()));
-        assert!(!verify_device_id_matches_pubkey(&dev_a, &id_b.public_key_bytes()));
+        assert!(verify_device_id_matches_pubkey(
+            &dev_a,
+            &id_a.public_key_bytes()
+        ));
+        assert!(!verify_device_id_matches_pubkey(
+            &dev_a,
+            &id_b.public_key_bytes()
+        ));
 
         let mut mgr = AdminAuthManager::new();
         mgr.register_device_id(&dev_a, &id_a.public_key_bytes())
             .expect("register dev_a");
         // Duplicate device ID or mismatched pubkey must fail
-        assert!(mgr.register_device_id(&dev_a, &id_a.public_key_bytes()).is_err());
-        assert!(mgr.register_device_id(&dev_b, &id_a.public_key_bytes()).is_err());
+        assert!(mgr
+            .register_device_id(&dev_a, &id_a.public_key_bytes())
+            .is_err());
+        assert!(mgr
+            .register_device_id(&dev_b, &id_a.public_key_bytes())
+            .is_err());
     }
 
     #[test]
@@ -932,7 +980,14 @@ mod tests {
         let mut standalone = AdminAuthManager::new();
         assert!(standalone.set_device_role_direct("admin").is_err());
         assert!(standalone
-            .setup_admin("solo-admin", "solo@site.fr", "StrongPass#1", &user_id, false, 100)
+            .setup_admin(
+                "solo-admin",
+                "solo@site.fr",
+                "StrongPass#1",
+                &user_id,
+                false,
+                100
+            )
             .is_ok());
 
         // Managed user bound to an Admin cannot self-promote or create a rogue Admin
@@ -943,7 +998,14 @@ mod tests {
         assert_eq!(managed.link_mode, AdminRoleLinkMode::Managed);
         assert!(managed.set_device_role_direct("admin").is_err());
         assert!(managed
-            .setup_admin("rogue", "rogue@site.fr", "StrongPass#1", &user_id, false, 100)
+            .setup_admin(
+                "rogue",
+                "rogue@site.fr",
+                "StrongPass#1",
+                &user_id,
+                false,
+                100
+            )
             .is_err());
     }
 
@@ -956,7 +1018,14 @@ mod tests {
 
         let mut admin_mgr = AdminAuthManager::new();
         let enc_vault = admin_mgr
-            .setup_admin("main-admin", "owner@site.fr", "MasterPass#2026", &admin_id, false, 1000)
+            .setup_admin(
+                "main-admin",
+                "owner@site.fr",
+                "MasterPass#2026",
+                &admin_id,
+                false,
+                1000,
+            )
             .expect("setup main admin");
         let admin_vault =
             decrypt_admin_vault(&enc_vault, "MasterPass#2026", &admin_dev).expect("decrypt");
@@ -1003,7 +1072,14 @@ mod tests {
 
         let mut admin_mgr = AdminAuthManager::new();
         let enc_vault = admin_mgr
-            .setup_admin("main-admin", "owner@site.fr", "MasterPass#2026", &admin_id, false, 1000)
+            .setup_admin(
+                "main-admin",
+                "owner@site.fr",
+                "MasterPass#2026",
+                &admin_id,
+                false,
+                1000,
+            )
             .expect("setup");
         let admin_vault =
             decrypt_admin_vault(&enc_vault, "MasterPass#2026", &admin_dev).expect("decrypt");
