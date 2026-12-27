@@ -31,6 +31,11 @@ pub const MAX_RECENT_DNS_LOGS: usize = 50;
 /// disabling automatic DoH fallback to preserve local filtering.
 pub const FIREFOX_DOH_CANARY_DOMAIN: &str = "use-application-dns.net";
 
+/// RFC 9462 Discovery of Designated Resolvers (DDR) domain.
+/// Responding with NXDOMAIN prevents Chromium, Gecko, Windows, and Android from
+/// auto-upgrading to upstream DoH/DoT and bypassing local DNS filtering.
+pub const DDR_RESOLVER_ARPA_DOMAIN: &str = "_dns.resolver.arpa";
+
 const DNS_TYPE_A: u16 = 1;
 const DNS_TYPE_AAAA: u16 = 28;
 pub const DNS_TYPE_HTTPS: u16 = 65;
@@ -620,11 +625,19 @@ async fn process_dns_packet_async(
         ));
     }
 
+    let is_doh_canary = query.domain.eq_ignore_ascii_case(FIREFOX_DOH_CANARY_DOMAIN)
+        || query.domain.eq_ignore_ascii_case(DDR_RESOLVER_ARPA_DOMAIN);
+
     let (verdict, matched_tag) = {
         if query.domain.eq_ignore_ascii_case(FIREFOX_DOH_CANARY_DOMAIN) {
             (
                 DnsVerdict::Block("Firefox DoH Canary (Enforce Local DNS)"),
                 "Firefox Canary".to_string(),
+            )
+        } else if query.domain.eq_ignore_ascii_case(DDR_RESOLVER_ARPA_DOMAIN) {
+            (
+                DnsVerdict::Block("DDR Auto-DoH Canary (Enforce Local DNS)"),
+                "DDR Canary".to_string(),
             )
         } else {
             let guard = filter.read().unwrap_or_else(|e| e.into_inner());
@@ -637,8 +650,8 @@ async fn process_dns_packet_async(
     let (rcode, answer, blocked, safesearch_rewritten, resolved_ip, reason, rule_tag) =
         match verdict {
             DnsVerdict::Block(reason) => {
-                if query.domain.eq_ignore_ascii_case(FIREFOX_DOH_CANARY_DOMAIN) {
-                    // Mozilla specification requires explicit NXDOMAIN response to disable DoH
+                if is_doh_canary {
+                    // Mozilla & RFC 9462 DDR require explicit NXDOMAIN to disable auto-DoH upgrade
                     (
                         RCODE_NXDOMAIN,
                         ResponseAnswer::None,
@@ -712,25 +725,12 @@ async fn process_dns_packet_async(
                             "SafeSearch".to_string(),
                         )
                     }
-                } else if is_local_lan_domain(&query.domain) && !config.local_upstreams.is_empty() {
-                    if let Some(up_bytes) =
-                        forward_to_upstreams(pkt, &config.local_upstreams, prefer_tcp).await
-                    {
-                        let up_rcode = up_bytes[3] & 0x0F;
-                        let first_ip = extract_first_answer_ip(&up_bytes);
-                        raw_upstream_response = Some(up_bytes);
-                        (
-                            up_rcode,
-                            ResponseAnswer::None,
-                            false,
-                            false,
-                            first_ip,
-                            "Resolved via local LAN DNS".to_string(),
-                            "Local LAN".to_string(),
-                        )
-                    } else if !config.upstream_servers.is_empty() {
+                } else if is_local_lan_domain(&query.domain)
+                    && (!config.local_upstreams.is_empty() || query.domain.contains('.'))
+                {
+                    if !config.local_upstreams.is_empty() {
                         if let Some(up_bytes) =
-                            forward_to_upstreams(pkt, &config.upstream_servers, prefer_tcp).await
+                            forward_to_upstreams(pkt, &config.local_upstreams, prefer_tcp).await
                         {
                             let up_rcode = up_bytes[3] & 0x0F;
                             let first_ip = extract_first_answer_ip(&up_bytes);
@@ -741,8 +741,8 @@ async fn process_dns_packet_async(
                                 false,
                                 false,
                                 first_ip,
-                                "Resolved via upstream DNS".to_string(),
-                                "Upstream Allowed".to_string(),
+                                "Resolved via local LAN DNS".to_string(),
+                                "Local LAN".to_string(),
                             )
                         } else {
                             (
@@ -751,18 +751,19 @@ async fn process_dns_packet_async(
                                 false,
                                 false,
                                 None,
-                                "Local LAN DNS timeout".to_string(),
+                                "Local LAN DNS timeout (never leaked to public upstream)"
+                                    .to_string(),
                                 "Local LAN".to_string(),
                             )
                         }
                     } else {
                         (
-                            RCODE_SERVFAIL,
+                            RCODE_NXDOMAIN,
                             ResponseAnswer::None,
                             false,
                             false,
                             None,
-                            "Local LAN DNS timeout".to_string(),
+                            "Local LAN domain not forwarded to public upstream".to_string(),
                             "Local LAN".to_string(),
                         )
                     }

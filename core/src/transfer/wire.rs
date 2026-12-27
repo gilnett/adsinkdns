@@ -361,9 +361,20 @@ impl TransferServer {
             .await
     }
 
+    fn verify_trusted_peer(&self, peer_pk: &[u8; 32]) -> Result<()> {
+        let pk_hex = encode_hex(peer_pk);
+        if self.store.find_trusted_peer_by_pk(&pk_hex)?.is_none() {
+            return Err(Error::Crypto(
+                "Untrusted peer identity rejected by TransferServer".into(),
+            ));
+        }
+        Ok(())
+    }
+
     async fn serve_once_with_idle_timeout(&self, idle_timeout: Duration) -> Result<()> {
         let session = self.listener.accept().await?;
-        let (stream, keys, _peer_pk, _sas, _nonce) = session.split_parts();
+        let (stream, keys, peer_pk, _sas, _nonce) = session.split_parts();
+        self.verify_trusted_peer(&peer_pk)?;
         let mut channel = EncryptedChannel::from_session_parts(stream, &keys);
         match self.handle_file_session(&mut channel, idle_timeout).await? {
             SessionOutcome::Completed => Ok(()),
@@ -377,7 +388,8 @@ impl TransferServer {
     pub async fn serve_with_resume(&self) -> Result<()> {
         loop {
             let session = self.listener.accept().await?;
-            let (stream, keys, _peer_pk, _sas, _nonce) = session.split_parts();
+            let (stream, keys, peer_pk, _sas, _nonce) = session.split_parts();
+            self.verify_trusted_peer(&peer_pk)?;
             let mut channel = EncryptedChannel::from_session_parts(stream, &keys);
             match self
                 .handle_file_session(&mut channel, TRANSFER_FRAME_IDLE_TIMEOUT)
@@ -403,7 +415,8 @@ impl TransferServer {
         idle_timeout: Duration,
     ) -> Result<EphemeralMessage> {
         let session = self.listener.accept().await?;
-        let (stream, keys, _peer_pk, _sas, _nonce) = session.split_parts();
+        let (stream, keys, peer_pk, _sas, _nonce) = session.split_parts();
+        self.verify_trusted_peer(&peer_pk)?;
         let mut channel = EncryptedChannel::from_session_parts(stream, &keys);
 
         let frame = channel.recv_frame_with_timeout(idle_timeout).await?;
@@ -1033,6 +1046,16 @@ mod tests {
 
         let id_srv = IdentityKeyPair::generate();
         let id_cli = IdentityKeyPair::generate();
+        store_dst
+            .upsert_trusted_peer(crate::storage::TrustedPeer {
+                dev_id: "test-cli-0byte".into(),
+                dev_name: "Test-Cli".into(),
+                pk_hex: encode_hex(&id_cli.public_key_bytes()),
+                paired_at_unix: 1_765_000_000,
+                last_ip: "127.0.0.1".into(),
+                last_port: 15354,
+            })
+            .expect("register trusted peer");
         let (tx, mut rx) = mpsc::channel(8);
 
         let srv = TransferServer::bind(
@@ -1068,6 +1091,16 @@ mod tests {
         let store_dst = LocalStore::open(dir_dst.path()).expect("store");
         let id_srv = IdentityKeyPair::generate();
         let id_cli = IdentityKeyPair::generate();
+        store_dst
+            .upsert_trusted_peer(crate::storage::TrustedPeer {
+                dev_id: "test-cli-timeout".into(),
+                dev_name: "Test-Cli".into(),
+                pk_hex: encode_hex(&id_cli.public_key_bytes()),
+                paired_at_unix: 1_765_000_000,
+                last_ip: "127.0.0.1".into(),
+                last_port: 15354,
+            })
+            .expect("register trusted peer");
         let (tx, _rx) = mpsc::channel(8);
 
         let srv = TransferServer::bind(
