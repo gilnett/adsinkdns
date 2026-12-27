@@ -343,6 +343,7 @@ pub fn compute_v02_config_hash(config: &PersistedV02Config) -> String {
     let mut hasher = blake3::Hasher::new();
     hasher.update(b"adsinkdns-v02-cfg-v1");
     hasher.update(&[u8::from(config.safe_search_enabled)]);
+    hasher.update(&[u8::from(config.extended_safesearch_enabled)]);
 
     let mut ids = config.enabled_catalog_ids.clone();
     ids.sort_unstable();
