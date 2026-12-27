@@ -11,12 +11,12 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
-use bytes::{BufMut, BytesMut};
 use adsinkdns_core::dns::filter::DnsFilterEngine;
 use adsinkdns_core::dns::server::{
     DnsProxyConfig, DnsProxyServer, DnsQueryLog, DnsServerMetrics, DNS_TYPE_HTTPS,
     FIREFOX_DOH_CANARY_DOMAIN,
 };
+use bytes::{BufMut, BytesMut};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};
 use tokio::sync::{mpsc, watch};
@@ -102,11 +102,23 @@ impl ParsedDnsResponse {
             let rs = off + 10;
             assert!(rs + rdlen <= pkt.len(), "truncated DNS RDATA");
             if rtype == QTYPE_A && rdlen == 4 {
-                first_a = Some(Ipv4Addr::new(pkt[rs], pkt[rs + 1], pkt[rs + 2], pkt[rs + 3]));
+                first_a = Some(Ipv4Addr::new(
+                    pkt[rs],
+                    pkt[rs + 1],
+                    pkt[rs + 2],
+                    pkt[rs + 3],
+                ));
             }
         }
 
-        Self { tx_id, qr, aa, rcode, ancount, first_a }
+        Self {
+            tx_id,
+            qr,
+            aa,
+            rcode,
+            ancount,
+            first_a,
+        }
     }
 }
 
@@ -130,7 +142,11 @@ struct MockUpstreamUdp {
 }
 
 impl MockUpstreamUdp {
-    async fn spawn(rcode: u8, answer_a: Option<Ipv4Addr>, mut shutdown_rx: watch::Receiver<bool>) -> Self {
+    async fn spawn(
+        rcode: u8,
+        answer_a: Option<Ipv4Addr>,
+        mut shutdown_rx: watch::Receiver<bool>,
+    ) -> Self {
         let sock = UdpSocket::bind("127.0.0.1:0").await.expect("bind mock UDP");
         let addr = sock.local_addr().expect("mock UDP addr");
         let hits = Arc::new(AtomicUsize::new(0));
@@ -184,7 +200,12 @@ struct ConcurrentQueryCase {
 
 impl ConcurrentQueryCase {
     const fn new(domain: &'static str, rcode: u8, ancount: u16, a: Option<Ipv4Addr>) -> Self {
-        Self { domain, expected_rcode: rcode, expected_ancount: ancount, expected_a: a }
+        Self {
+            domain,
+            expected_rcode: rcode,
+            expected_ancount: ancount,
+            expected_a: a,
+        }
     }
 }
 
@@ -205,7 +226,11 @@ impl TestDnsHarness {
         Self::start_inner(config, None, None).await
     }
 
-    async fn start_with_mock_upstream(safesearch: bool, rcode: u8, answer_a: Option<Ipv4Addr>) -> Self {
+    async fn start_with_mock_upstream(
+        safesearch: bool,
+        rcode: u8,
+        answer_a: Option<Ipv4Addr>,
+    ) -> Self {
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let upstream = MockUpstreamUdp::spawn(rcode, answer_a, shutdown_rx).await;
         let mut config = DnsProxyConfig::loopback_ephemeral().with_upstreams(vec![upstream.addr]);
@@ -248,7 +273,9 @@ impl TestDnsHarness {
     }
 
     async fn query_udp(&self, domain: &str, qtype: u16, tx_id: u16) -> ParsedDnsResponse {
-        let sock = UdpSocket::bind("127.0.0.1:0").await.expect("bind UDP client");
+        let sock = UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("bind UDP client");
         sock.send_to(&encode_dns_query(domain, qtype, tx_id), self.udp_addr)
             .await
             .expect("send UDP query");
@@ -266,7 +293,9 @@ impl TestDnsHarness {
             .expect("TCP timeout")
             .expect("TCP connect");
         let pkt = encode_dns_query(domain, qtype, tx_id);
-        let len_b = u16::try_from(pkt.len()).expect("TCP len fits u16").to_be_bytes();
+        let len_b = u16::try_from(pkt.len())
+            .expect("TCP len fits u16")
+            .to_be_bytes();
         s.write_all(&len_b).await.expect("write TCP len");
         s.write_all(&pkt).await.expect("write TCP body");
 
@@ -283,7 +312,12 @@ impl TestDnsHarness {
         ParsedDnsResponse::parse(&rbuf)
     }
 
-    async fn udp_and_log(&mut self, domain: &str, qtype: u16, tx_id: u16) -> (ParsedDnsResponse, DnsQueryLog) {
+    async fn udp_and_log(
+        &mut self,
+        domain: &str,
+        qtype: u16,
+        tx_id: u16,
+    ) -> (ParsedDnsResponse, DnsQueryLog) {
         let resp = self.query_udp(domain, qtype, tx_id).await;
         let log = self.next_log().await;
         (resp, log)
@@ -301,7 +335,9 @@ impl TestDnsHarness {
     }
 
     fn upstream_hits(&self) -> usize {
-        self.upstream.as_ref().map_or(0, |up| up.hits.load(Ordering::SeqCst))
+        self.upstream
+            .as_ref()
+            .map_or(0, |up| up.hits.load(Ordering::SeqCst))
     }
 
     async fn run_concurrent_udp_matrix(
@@ -375,7 +411,9 @@ async fn firefox_doh_canary_udp_returns_nxdomain_and_logs_block() {
     let up_ip = Ipv4Addr::new(198, 51, 100, 10);
     let mut dns = TestDnsHarness::start_with_mock_upstream(true, RCODE_NOERROR, Some(up_ip)).await;
     // Act
-    let (resp, log) = dns.udp_and_log(FIREFOX_DOH_CANARY_DOMAIN, QTYPE_A, 0x1201).await;
+    let (resp, log) = dns
+        .udp_and_log(FIREFOX_DOH_CANARY_DOMAIN, QTYPE_A, 0x1201)
+        .await;
     // Assert
     assert_resp(&resp, 0x1201, RCODE_NXDOMAIN, 0);
     assert!(!resp.aa);
@@ -393,7 +431,9 @@ async fn firefox_doh_canary_is_case_insensitive_over_udp() {
     // Arrange
     let mut dns = TestDnsHarness::start_offline(false).await;
     // Act
-    let (resp, log) = dns.udp_and_log("USE-APPLICATION-DNS.NET", QTYPE_A, 0x1202).await;
+    let (resp, log) = dns
+        .udp_and_log("USE-APPLICATION-DNS.NET", QTYPE_A, 0x1202)
+        .await;
     // Assert
     assert_resp(&resp, 0x1202, RCODE_NXDOMAIN, 0);
     assert!(log.blocked);
@@ -406,7 +446,9 @@ async fn firefox_doh_canary_over_tcp_returns_nxdomain() {
     // Arrange
     let mut dns = TestDnsHarness::start_offline(false).await;
     // Act
-    let resp = dns.query_tcp(FIREFOX_DOH_CANARY_DOMAIN, QTYPE_A, 0x1203).await;
+    let resp = dns
+        .query_tcp(FIREFOX_DOH_CANARY_DOMAIN, QTYPE_A, 0x1203)
+        .await;
     let log = dns.next_log().await;
     // Assert
     assert_resp(&resp, 0x1203, RCODE_NXDOMAIN, 0);
@@ -421,7 +463,9 @@ async fn allowed_domain_does_not_trigger_firefox_canary() {
     let up_ip = Ipv4Addr::new(198, 51, 100, 20);
     let mut dns = TestDnsHarness::start_with_mock_upstream(false, RCODE_NOERROR, Some(up_ip)).await;
     // Act
-    let (resp, log) = dns.udp_and_log("not-use-application-dns.net", QTYPE_A, 0x1204).await;
+    let (resp, log) = dns
+        .udp_and_log("not-use-application-dns.net", QTYPE_A, 0x1204)
+        .await;
     // Assert
     assert_resp(&resp, 0x1204, RCODE_NOERROR, 1);
     assert!(resp.aa);
@@ -436,7 +480,9 @@ async fn blocked_domain_type65_https_returns_nxdomain_without_forwarding() {
     // Arrange
     let mut dns = TestDnsHarness::start_with_mock_upstream(true, RCODE_NOERROR, None).await;
     // Act
-    let (resp, log) = dns.udp_and_log("ad.doubleclick.net", DNS_TYPE_HTTPS, 0x2201).await;
+    let (resp, log) = dns
+        .udp_and_log("ad.doubleclick.net", DNS_TYPE_HTTPS, 0x2201)
+        .await;
     // Assert
     assert_resp(&resp, 0x2201, RCODE_NXDOMAIN, 0);
     assert!(!resp.aa);
@@ -533,10 +579,30 @@ async fn concurrent_safesearch_and_sinkhole_matrix_completes_deterministically()
     // Arrange
     let dns = TestDnsHarness::start_offline(true).await;
     let cases = [
-        ConcurrentQueryCase::new("www.google.com", RCODE_NOERROR, 1, Some(Ipv4Addr::new(216, 239, 38, 120))),
-        ConcurrentQueryCase::new("duckduckgo.com", RCODE_NOERROR, 1, Some(Ipv4Addr::new(52, 142, 124, 215))),
-        ConcurrentQueryCase::new("ad.doubleclick.net", RCODE_NOERROR, 1, Some(Ipv4Addr::UNSPECIFIED)),
-        ConcurrentQueryCase::new("analytics.google.com", RCODE_NOERROR, 1, Some(Ipv4Addr::UNSPECIFIED)),
+        ConcurrentQueryCase::new(
+            "www.google.com",
+            RCODE_NOERROR,
+            1,
+            Some(Ipv4Addr::new(216, 239, 38, 120)),
+        ),
+        ConcurrentQueryCase::new(
+            "duckduckgo.com",
+            RCODE_NOERROR,
+            1,
+            Some(Ipv4Addr::new(52, 142, 124, 215)),
+        ),
+        ConcurrentQueryCase::new(
+            "ad.doubleclick.net",
+            RCODE_NOERROR,
+            1,
+            Some(Ipv4Addr::UNSPECIFIED),
+        ),
+        ConcurrentQueryCase::new(
+            "analytics.google.com",
+            RCODE_NOERROR,
+            1,
+            Some(Ipv4Addr::UNSPECIFIED),
+        ),
     ];
     // Act
     let completed = dns.run_concurrent_udp_matrix(&cases, 16, 10).await;

@@ -176,14 +176,18 @@ fn seed_logs(metrics: &DnsServerMetrics, count: u64) {
 }
 
 async fn udp_mock(rcode: u8, ip: Option<Ipv4Addr>) -> (SocketAddr, JoinHandle<()>) {
-    let sock = UdpSocket::bind("127.0.0.1:0").await.expect("invariant: bind UDP");
+    let sock = UdpSocket::bind("127.0.0.1:0")
+        .await
+        .expect("invariant: bind UDP");
     let addr = sock.local_addr().expect("invariant: UDP addr");
     let h = tokio::spawn(async move {
         let mut buf = [0u8; 512];
         if let Ok((len, peer)) = sock.recv_from(&mut buf).await {
             if let Some(parsed) = parse_dns_query(&buf[..len]) {
                 let ans = ip.map_or(ResponseAnswer::None, ResponseAnswer::A);
-                let _ = sock.send_to(&build_dns_response(&parsed, rcode, ans, 120), peer).await;
+                let _ = sock
+                    .send_to(&build_dns_response(&parsed, rcode, ans, 120), peer)
+                    .await;
             }
         }
     });
@@ -191,7 +195,9 @@ async fn udp_mock(rcode: u8, ip: Option<Ipv4Addr>) -> (SocketAddr, JoinHandle<()
 }
 
 async fn eof_tcp_mock() -> (SocketAddr, JoinHandle<()>) {
-    let ln = TcpListener::bind("127.0.0.1:0").await.expect("invariant: bind TCP");
+    let ln = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("invariant: bind TCP");
     let addr = ln.local_addr().expect("invariant: TCP addr");
     let h = tokio::spawn(async move {
         if let Ok((stream, _)) = ln.accept().await {
@@ -201,7 +207,13 @@ async fn eof_tcp_mock() -> (SocketAddr, JoinHandle<()>) {
     (addr, h)
 }
 
-async fn spawn_proxy() -> (SocketAddr, SocketAddr, Arc<DnsServerMetrics>, watch::Sender<bool>, JoinHandle<crate::error::Result<()>>) {
+async fn spawn_proxy() -> (
+    SocketAddr,
+    SocketAddr,
+    Arc<DnsServerMetrics>,
+    watch::Sender<bool>,
+    JoinHandle<crate::error::Result<()>>,
+) {
     let (tx, _rx) = mpsc::channel(16);
     let dropped = Arc::new(AtomicU64::new(0));
     let server = DnsProxyServer::bind(
@@ -212,7 +224,11 @@ async fn spawn_proxy() -> (SocketAddr, SocketAddr, Arc<DnsServerMetrics>, watch:
     )
     .await
     .expect("invariant: bind proxy");
-    let (udp, tcp, metrics) = (server.udp_addr(), server.tcp_addr(), server.metrics_handle());
+    let (udp, tcp, metrics) = (
+        server.udp_addr(),
+        server.tcp_addr(),
+        server.metrics_handle(),
+    );
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let handle = tokio::spawn(async move { server.run_until(shutdown_rx).await });
     (udp, tcp, metrics, shutdown_tx, handle)
@@ -565,7 +581,9 @@ async fn truncated_packet_is_silently_dropped_without_logging() {
 async fn header_pointer_packet_is_silently_dropped_without_logging() {
     // Arrange
     let c = Ctx::off(true);
-    let pkt = [0x01, b'a', 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0xC0, 0x00, 0, 1, 0, 1];
+    let pkt = [
+        0x01, b'a', 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0xC0, 0x00, 0, 1, 0, 1,
+    ];
     // Act
     let r = c.try_pkt(&pkt, false).await;
     // Assert
@@ -608,11 +626,17 @@ fn metrics_ring_buffer_evicts_oldest_entry_past_50_capacity() {
 async fn oversized_udp_datagram_is_ignored_and_server_survives() {
     // Arrange
     let (udp_addr, _tcp, metrics, shutdown_tx, handle) = spawn_proxy().await;
-    let sock = UdpSocket::bind("127.0.0.1:0").await.expect("invariant: bind UDP");
+    let sock = UdpSocket::bind("127.0.0.1:0")
+        .await
+        .expect("invariant: bind UDP");
     let mut buf = [0u8; 512];
     // Act
-    sock.send_to(&vec![0x41u8; 4097], udp_addr).await.expect("invariant: send 4097");
-    sock.send_to(&q(0x7777, "www.google.com", A), udp_addr).await.expect("invariant: send UDP");
+    sock.send_to(&vec![0x41u8; 4097], udp_addr)
+        .await
+        .expect("invariant: send 4097");
+    sock.send_to(&q(0x7777, "www.google.com", A), udp_addr)
+        .await
+        .expect("invariant: send UDP");
     let (n, _) = tokio::time::timeout(Duration::from_secs(2), sock.recv_from(&mut buf))
         .await
         .expect("invariant: timeout")
@@ -622,28 +646,42 @@ async fn oversized_udp_datagram_is_ignored_and_server_survives() {
     assert_eq!(ipv4(&buf[..n]), [216, 239, 38, 120]);
     assert_eq!(metrics.total_queries(), 1);
     let _ = shutdown_tx.send(true);
-    handle.await.expect("invariant: join").expect("invariant: shutdown");
+    handle
+        .await
+        .expect("invariant: join")
+        .expect("invariant: shutdown");
 }
 
 #[tokio::test]
 async fn tcp_framed_safesearch_query_rewrites_google_fr_to_strict_vip() {
     // Arrange
     let (_udp, tcp_addr, metrics, shutdown_tx, handle) = spawn_proxy().await;
-    let mut tcp = TcpStream::connect(tcp_addr).await.expect("invariant: TCP connect");
+    let mut tcp = TcpStream::connect(tcp_addr)
+        .await
+        .expect("invariant: TCP connect");
     let pkt = q(0x6101, "www.google.fr", A);
     let mut len_b = [0u8; 2];
     // Act
-    tcp.write_all(&(pkt.len() as u16).to_be_bytes()).await.expect("invariant: write len");
+    tcp.write_all(&(pkt.len() as u16).to_be_bytes())
+        .await
+        .expect("invariant: write len");
     tcp.write_all(&pkt).await.expect("invariant: write body");
-    tcp.read_exact(&mut len_b).await.expect("invariant: read len");
+    tcp.read_exact(&mut len_b)
+        .await
+        .expect("invariant: read len");
     let mut rbuf = vec![0u8; u16::from_be_bytes(len_b) as usize];
-    tcp.read_exact(&mut rbuf).await.expect("invariant: read body");
+    tcp.read_exact(&mut rbuf)
+        .await
+        .expect("invariant: read body");
     // Assert
     hdr(&rbuf, 0x6101, RCODE_NOERROR, 1);
     assert_eq!(ipv4(&rbuf), [216, 239, 38, 120]);
     assert_eq!(metrics.total_queries(), 1);
     let _ = shutdown_tx.send(true);
-    handle.await.expect("invariant: join").expect("invariant: shutdown");
+    handle
+        .await
+        .expect("invariant: join")
+        .expect("invariant: shutdown");
 }
 
 #[tokio::test]

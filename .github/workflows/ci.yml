@@ -19,21 +19,51 @@ jobs:
     name: Rust Core & Bridge
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
         with:
-          components: clippy
-      - uses: Swatinem/rust-cache@v2
+          toolchain: stable
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - uses: taiki-e/install-action@8cca0918f8471c33515202b73f56ab27f2bed283 # v2.87.29
+        with:
+          tool: cargo-deny,cargo-audit,cargo-machete
+      - name: Check Formatting
+        run: cargo fmt --all -- --check
       - name: Run Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Check Supply Chain (cargo-deny)
+        run: cargo deny check
+      - name: Check Security Advisories (cargo-audit)
+        run: cargo audit --deny warnings
+      - name: Check Unused Dependencies (cargo-machete)
+        run: cargo machete
       - name: Run Workspace Tests
         run: cargo test --workspace -- --test-threads=1
+
+  windows-rust-and-parity:
+    name: Rust Windows & Parity Checks
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: stable
+          components: clippy
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - name: Run Windows Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Run Windows Workspace Tests
+        run: cargo test --workspace -- --test-threads=1
+      - name: Run Version, FFI Contract & DLP Parity Gate
+        shell: pwsh
+        run: ./scripts/check_parity.ps1
 
   flutter:
     name: Flutter Analyze & Tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
@@ -47,3 +77,23 @@ jobs:
       - name: Flutter Test
         working-directory: app
         run: flutter test
+
+  android-unit-tests:
+    name: Android Kotlin Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Flutter Pub Get
+        working-directory: app
+        run: flutter pub get
+      - name: Run Android Gradle Unit Tests
+        working-directory: app/android
+        run: ./gradlew testDebugUnitTest

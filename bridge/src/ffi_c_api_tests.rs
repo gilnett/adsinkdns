@@ -12,12 +12,15 @@ pub(super) fn call_ffi_raw(
     args_len: u32,
 ) -> Value {
     let mut out_len: u32 = 0;
+    // SAFETY: Test helper passes caller-provided pointers and a valid local `out_len` pointer.
     let ptr = unsafe {
         adsinkdns_ffi_json_call(action_ptr, action_len, args_ptr, args_len, &mut out_len)
     };
     assert!(!ptr.is_null());
+    // SAFETY: `ptr` is non-null and `adsinkdns_ffi_json_call` initialized `out_len` bytes.
     let buf = unsafe { slice::from_raw_parts(ptr, out_len as usize) };
     let parsed: Value = serde_json::from_slice(buf).expect("invariant: valid JSON envelope");
+    // SAFETY: `(ptr, out_len)` was returned by `adsinkdns_ffi_json_call` and is freed once.
     unsafe {
         adsinkdns_ffi_free_buf(ptr, out_len);
     }
@@ -281,7 +284,10 @@ fn ffi_create_qr_payload_returns_device_name_and_signed_json() {
     let guard = FfiEngineGuard::new("C-ABI-Node");
 
     // Act
-    let resp = call_ffi("create_qr_payload", &json!({ "engine_id": guard.engine_id() }));
+    let resp = call_ffi(
+        "create_qr_payload",
+        &json!({ "engine_id": guard.engine_id() }),
+    );
 
     // Assert
     assert_eq!(resp["ok"], json!(true));

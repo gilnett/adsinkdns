@@ -284,7 +284,10 @@ pub fn is_local_lan_domain(domain: &str) -> bool {
         ".in-addr.arpa",
         ".ip6.arpa",
     ];
-    if LOCAL_SUFFIXES.iter().any(|suffix| cleaned.ends_with(suffix)) {
+    if LOCAL_SUFFIXES
+        .iter()
+        .any(|suffix| cleaned.ends_with(suffix))
+    {
         return true;
     }
     const DNS_SD_PREFIXES: &[&str] = &[
@@ -732,11 +735,7 @@ impl DnsFilterEngine {
 
     pub fn toggle_custom_domain(&mut self, domain: &str, enabled: bool) -> bool {
         let cleaned = normalize_domain(domain);
-        let Some(entry) = self
-            .custom_domains
-            .iter_mut()
-            .find(|r| r.domain == cleaned)
-        else {
+        let Some(entry) = self.custom_domains.iter_mut().find(|r| r.domain == cleaned) else {
             return false;
         };
         entry.enabled = enabled;
@@ -809,11 +808,7 @@ impl DnsFilterEngine {
         Ok((parsed.blocked, parsed.exceptions))
     }
 
-    pub fn restore_catalog_cached_exceptions(
-        &mut self,
-        id: u16,
-        domains: &[String],
-    ) -> Result<()> {
+    pub fn restore_catalog_cached_exceptions(&mut self, id: u16, domains: &[String]) -> Result<()> {
         if !self.catalog.iter().any(|entry| entry.id == id) {
             return Err(Error::MalformedPayload(format!(
                 "Unknown filter catalog ID: {id}"
@@ -854,11 +849,7 @@ impl DnsFilterEngine {
         hashes
     }
 
-    pub fn restore_catalog_cached_domains(
-        &mut self,
-        id: u16,
-        domains: &[String],
-    ) -> Result<()> {
+    pub fn restore_catalog_cached_domains(&mut self, id: u16, domains: &[String]) -> Result<()> {
         if !self.catalog.iter().any(|entry| entry.id == id) {
             return Err(Error::MalformedPayload(format!(
                 "Unknown filter catalog ID: {id}"
@@ -1457,11 +1448,16 @@ pub fn fetch_https_filter_text(url: &str) -> Result<String> {
         .get(&validated)
         .header("User-Agent", "AdSinkDNS-DNS-Filter/0.2")
         .call()
-        .map_err(|e| Error::Network(format!("HTTPS filter list fetch failed for {validated}: {e}")))?;
-    let body = response
-        .body_mut()
-        .read_to_string()
-        .map_err(|e| Error::Network(format!("Failed reading filter list body from {validated}: {e}")))?;
+        .map_err(|e| {
+            Error::Network(format!(
+                "HTTPS filter list fetch failed for {validated}: {e}"
+            ))
+        })?;
+    let body = response.body_mut().read_to_string().map_err(|e| {
+        Error::Network(format!(
+            "Failed reading filter list body from {validated}: {e}"
+        ))
+    })?;
     Ok(body)
 }
 
@@ -1891,7 +1887,9 @@ mod tests {
         assert!(matches!(verdict, DnsVerdict::Block(_)));
         assert_eq!(tag, "REF #1");
 
-        filter.toggle_catalog_entry(1, false).expect("disable ref 1");
+        filter
+            .toggle_catalog_entry(1, false)
+            .expect("disable ref 1");
         assert_eq!(filter.enabled_catalog_count(), 3);
         assert_eq!(filter.active_rules_count(), 0);
         assert_eq!(
@@ -2284,7 +2282,9 @@ mod tests {
             .import_url_rules_returning_parsed("REF #3", "||only-ref3.example^\n")
             .expect("import REF #3");
 
-        filter.toggle_catalog_entry(2, false).expect("disable REF #2");
+        filter
+            .toggle_catalog_entry(2, false)
+            .expect("disable REF #2");
         assert_eq!(filter.evaluate("only-ref2.example"), DnsVerdict::Allow);
         assert!(matches!(
             filter.evaluate("only-ref3.example"),

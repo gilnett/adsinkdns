@@ -310,7 +310,8 @@ impl LanDiscoveryService {
                             let _ = s.send_to(&bytes, *target).await;
                         }
                     } else {
-                        let target = SocketAddr::from((Ipv4Addr::BROADCAST, DEFAULT_DISCOVERY_PORT));
+                        let target =
+                            SocketAddr::from((Ipv4Addr::BROADCAST, DEFAULT_DISCOVERY_PORT));
                         let _ = s.send_to(&bytes, target).await;
                     }
                 }
@@ -721,15 +722,19 @@ mod tests {
         cfg_b.peer_change_notify = Some(Arc::clone(&notify));
         let svc_b = LanDiscoveryService::bind(cfg_b).await.expect("bind b");
 
-        let svc_a = LanDiscoveryService::bind(DiscoveryConfig::loopback("a", "Alpha", 42301, &id_a))
-            .await
-            .expect("bind a");
+        let svc_a =
+            LanDiscoveryService::bind(DiscoveryConfig::loopback("a", "Alpha", 42301, &id_a))
+                .await
+                .expect("bind a");
 
         let wait_fut = notify.notified();
         tokio::pin!(wait_fut);
         wait_fut.as_mut().enable();
 
-        svc_a.announce_to(svc_b.local_addr()).await.expect("announce");
+        svc_a
+            .announce_to(svc_b.local_addr())
+            .await
+            .expect("announce");
         tokio::time::timeout(Duration::from_secs(2), wait_fut)
             .await
             .expect("peer_change_notify must wake immediately on new peer beacon");
@@ -751,12 +756,18 @@ mod tests {
 
         let mut cfg_admin = DiscoveryConfig::loopback("admin", "Admin-PC", 42310, &id_admin);
         cfg_admin.peer_change_notify = Some(Arc::clone(&notify));
-        let svc_admin = LanDiscoveryService::bind(cfg_admin).await.expect("bind admin");
+        let svc_admin = LanDiscoveryService::bind(cfg_admin)
+            .await
+            .expect("bind admin");
 
-        let svc_phone_old =
-            LanDiscoveryService::bind(DiscoveryConfig::loopback("phone-old", "Phone", 42311, &id_old))
-                .await
-                .expect("bind phone old");
+        let svc_phone_old = LanDiscoveryService::bind(DiscoveryConfig::loopback(
+            "phone-old",
+            "Phone",
+            42311,
+            &id_old,
+        ))
+        .await
+        .expect("bind phone old");
 
         let wait_first = notify.notified();
         tokio::pin!(wait_first);
@@ -771,10 +782,14 @@ mod tests {
         svc_phone_old.shutdown().await;
 
         // Simulate Reset App: same loopback IP, new dev_id + new cryptographic key
-        let svc_phone_new =
-            LanDiscoveryService::bind(DiscoveryConfig::loopback("phone-new", "Phone", 42312, &id_new))
-                .await
-                .expect("bind phone new");
+        let svc_phone_new = LanDiscoveryService::bind(DiscoveryConfig::loopback(
+            "phone-new",
+            "Phone",
+            42312,
+            &id_new,
+        ))
+        .await
+        .expect("bind phone new");
 
         let wait_rotated = notify.notified();
         tokio::pin!(wait_rotated);

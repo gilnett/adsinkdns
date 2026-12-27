@@ -1,5 +1,6 @@
 [advisories]
 version = 2
+yanked = "deny"
 ignore = []
 
 [licenses]
@@ -20,7 +21,8 @@ allow = [
 
 [bans]
 multiple-versions = "allow"
-wildcards = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
 
 [sources]
 unknown-registry = "deny"

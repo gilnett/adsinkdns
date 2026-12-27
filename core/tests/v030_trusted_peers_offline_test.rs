@@ -47,15 +47,11 @@ fn trusted_peers_persist_deduplicate_and_remove_cleanly_for_offline_display() {
     assert_eq!(loaded[0].last_ip, "192.168.1.55");
 
     // Explicit Admin removal must delete the peer so it never reappears as Offline
-    assert!(
-        reopened
-            .remove_trusted_peer("dev_aabbccddeeff")
-            .expect("remove trusted peer")
-    );
-    assert!(
-        reopened
-            .load_trusted_peers()
-            .expect("load after remove")
-            .is_empty()
-    );
+    assert!(reopened
+        .remove_trusted_peer("dev_aabbccddeeff")
+        .expect("remove trusted peer"));
+    assert!(reopened
+        .load_trusted_peers()
+        .expect("load after remove")
+        .is_empty());
 }

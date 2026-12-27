@@ -17,8 +17,7 @@ use adsinkdns_core::storage::{compute_v02_config_hash, TrustedPeer};
 use crate::api::dto::{
     BridgeError, ConfigSyncExportDto, ConfigSyncInspectDto, CustomDomainRuleDto,
     CustomFilterUrlDto, DashboardStateDto, DnsLookupResultDto, FilterCatalogEntryDto, LanPeerDto,
-    LanSyncResultDto, NetworkLogEventDto, ProtectionStatus, RecentDnsQueryDto,
-    ThemeModePreference,
+    LanSyncResultDto, NetworkLogEventDto, ProtectionStatus, RecentDnsQueryDto, ThemeModePreference,
 };
 
 use super::dns_and_firewall::{qtype_label_to_num, qtype_num_to_label};
@@ -41,7 +40,13 @@ pub fn get_dashboard_state_inner(
         .read()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
 
-    let (filter_catalog, custom_filter_urls, custom_domains, active_rules_count, active_lists_count) = {
+    let (
+        filter_catalog,
+        custom_filter_urls,
+        custom_domains,
+        active_rules_count,
+        active_lists_count,
+    ) = {
         let guard = inner
             .dns_filter
             .read()
@@ -135,12 +140,7 @@ pub fn get_dashboard_state_inner(
         };
         (auth.is_locked, mode)
     };
-    let has_admin_vault = inner
-        .store
-        .load_admin_vault()
-        .ok()
-        .flatten()
-        .is_some();
+    let has_admin_vault = inner.store.load_admin_vault().ok().flatten().is_some();
 
     Ok(DashboardStateDto {
         app_version: env!("CARGO_PKG_VERSION").to_string(),
@@ -294,10 +294,7 @@ pub fn remove_custom_filter_or_rule_inner(
 }
 
 pub(super) fn is_user_paired_to_admin(inner: &Arc<EngineInner>) -> bool {
-    let role = inner
-        .device_role
-        .read()
-        .unwrap_or_else(|p| p.into_inner());
+    let role = inner.device_role.read().unwrap_or_else(|p| p.into_inner());
     if !role.eq_ignore_ascii_case("user") {
         return false;
     }
@@ -398,7 +395,13 @@ pub fn dns_lookup_test_inner(
     let (blocked, safesearch_rewritten, resolved_ip, reason, rule_tag) = match verdict {
         DnsVerdict::Block(msg) => {
             let sinkhole = if qtype_num == 28 { "::" } else { "0.0.0.0" };
-            (true, false, sinkhole.to_string(), msg.to_string(), matched_tag)
+            (
+                true,
+                false,
+                sinkhole.to_string(),
+                msg.to_string(),
+                matched_tag,
+            )
         }
         DnsVerdict::Allow => {
             if safesearch_on {
@@ -691,7 +694,10 @@ pub fn config_sync_apply_inner(
     get_dashboard_state_inner(inner)
 }
 
-pub fn start_lan_sync_services(inner: &Arc<EngineInner>, tcp_port: u16) -> Result<u16, BridgeError> {
+pub fn start_lan_sync_services(
+    inner: &Arc<EngineInner>,
+    tcp_port: u16,
+) -> Result<u16, BridgeError> {
     {
         let existing_port = inner.lan_tcp_port.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(p) = *existing_port {
@@ -1015,7 +1021,13 @@ pub fn list_lan_peers_inner(inner: &Arc<EngineInner>) -> Result<Vec<LanPeerDto>,
         .unwrap_or_else(|p| p.into_inner())
         .clone();
     let now = now_unix_secs();
-    let mut out = filter_lan_peers(peers, &revoked, &inner.dev_id_str(), onboarding_completed, now);
+    let mut out = filter_lan_peers(
+        peers,
+        &revoked,
+        &inner.dev_id_str(),
+        onboarding_completed,
+        now,
+    );
     let own_dev_id = inner.dev_id_str();
     if let Ok(trusted) = inner.store.load_trusted_peers() {
         for tp in trusted {
@@ -1096,8 +1108,8 @@ pub fn send_config_to_lan_peer_inner(
     let cfg_hash = compute_v02_config_hash(&inner.snapshot_v02_config());
     let payload_line = format!("{}\n", exported.qr_json);
     let addr = SocketAddr::new(parsed_ip, target_port);
-    let mut stream = std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(3))
-        .map_err(|e| {
+    let mut stream =
+        std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(3)).map_err(|e| {
             BridgeError::Network(format!(
                 "No response from {peer_name} ({peer_ip}:{target_port}) on Wi-Fi: {e}"
             ))
@@ -1157,7 +1169,9 @@ pub fn send_config_to_lan_peer_inner(
     })
 }
 
-pub fn sync_if_needed_inner(inner: &Arc<EngineInner>) -> Result<Option<LanSyncResultDto>, BridgeError> {
+pub fn sync_if_needed_inner(
+    inner: &Arc<EngineInner>,
+) -> Result<Option<LanSyncResultDto>, BridgeError> {
     inner.ensure_not_shutdown()?;
     if !inner.auto_sync_enabled.load(Ordering::Relaxed)
         || !inner.lan_sync_enabled.load(Ordering::Relaxed)
@@ -1215,4 +1229,3 @@ pub fn sync_if_needed_inner(inner: &Arc<EngineInner>) -> Result<Option<LanSyncRe
         Ok(None)
     }
 }
-

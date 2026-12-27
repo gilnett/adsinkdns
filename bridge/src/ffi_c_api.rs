@@ -69,8 +69,8 @@ use serde_json::{json, Value};
 use tokio::sync::mpsc::Receiver;
 
 use crate::api::{
-    BridgeError, EngineStateDto, NetworkInterfaceType, NetworkLogEventDto, PeerMessageDto,
-    AdSinkDnsEngine, ThemeModePreference, TransferProgressDto,
+    AdSinkDnsEngine, BridgeError, EngineStateDto, NetworkInterfaceType, NetworkLogEventDto,
+    PeerMessageDto, ThemeModePreference, TransferProgressDto,
 };
 use crate::internal_helpers::global_runtime;
 
@@ -165,7 +165,9 @@ fn req_u64(args: &Value, key: &str) -> Result<u64, BridgeError> {
             v.as_u64()
                 .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
         })
-        .ok_or_else(|| BridgeError::MalformedPayload(format!("Missing or invalid u64 field '{key}'")))
+        .ok_or_else(|| {
+            BridgeError::MalformedPayload(format!("Missing or invalid u64 field '{key}'"))
+        })
 }
 
 fn req_u32(args: &Value, key: &str) -> Result<u32, BridgeError> {
@@ -181,9 +183,9 @@ fn req_u16(args: &Value, key: &str) -> Result<u16, BridgeError> {
 }
 
 fn req_bool(args: &Value, key: &str) -> Result<bool, BridgeError> {
-    args.get(key)
-        .and_then(Value::as_bool)
-        .ok_or_else(|| BridgeError::MalformedPayload(format!("Missing or invalid bool field '{key}'")))
+    args.get(key).and_then(Value::as_bool).ok_or_else(|| {
+        BridgeError::MalformedPayload(format!("Missing or invalid bool field '{key}'"))
+    })
 }
 
 fn req_str(args: &Value, key: &str) -> Result<String, BridgeError> {
@@ -196,10 +198,9 @@ fn req_str(args: &Value, key: &str) -> Result<String, BridgeError> {
 }
 
 fn req_bytes(args: &Value, key: &str) -> Result<Vec<u8>, BridgeError> {
-    let arr = args
-        .get(key)
-        .and_then(Value::as_array)
-        .ok_or_else(|| BridgeError::MalformedPayload(format!("Missing byte array field '{key}'")))?;
+    let arr = args.get(key).and_then(Value::as_array).ok_or_else(|| {
+        BridgeError::MalformedPayload(format!("Missing byte array field '{key}'"))
+    })?;
     let mut out = Vec::with_capacity(arr.len());
     for item in arr {
         let b = item
@@ -568,7 +569,13 @@ fn dispatch_ffi_action(action: &str, args: Value) -> Result<Value, BridgeError> 
             stream_subs()
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .insert(sub_id, StreamSubEntry { engine_id, receiver });
+                .insert(
+                    sub_id,
+                    StreamSubEntry {
+                        engine_id,
+                        receiver,
+                    },
+                );
             ok_json(json!({ "sub_id": sub_id }))
         }
         "poll_stream" => {
@@ -687,10 +694,7 @@ fn dispatch_ffi_action(action: &str, args: Value) -> Result<Value, BridgeError> 
         "dns_lookup_test" => {
             let engine = get_engine(req_u64(&args, "engine_id")?)?;
             let domain = req_str(&args, "domain")?;
-            let qtype = args
-                .get("qtype")
-                .and_then(Value::as_str)
-                .map(str::to_owned);
+            let qtype = args.get("qtype").and_then(Value::as_str).map(str::to_owned);
             let res = rt.block_on(engine.dns_lookup_test(domain, qtype))?;
             ok_json(res)
         }
@@ -791,9 +795,8 @@ fn dispatch_ffi_action(action: &str, args: Value) -> Result<Value, BridgeError> 
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_owned();
-            let res = rt.block_on(
-                engine.send_config_to_lan_peer(peer_ip, peer_port, peer_name, peer_id),
-            )?;
+            let res = rt
+                .block_on(engine.send_config_to_lan_peer(peer_ip, peer_port, peer_name, peer_id))?;
             ok_json(res)
         }
         "sync_if_needed" => {
@@ -855,12 +858,8 @@ fn dispatch_ffi_action(action: &str, args: Value) -> Result<Value, BridgeError> 
             let email = req_str(&args, "email")?;
             let password = req_str(&args, "password")?;
             let remember_unlock = req_bool(&args, "remember_unlock")?;
-            let state = rt.block_on(engine.setup_admin_account(
-                pseudo,
-                email,
-                password,
-                remember_unlock,
-            ))?;
+            let state =
+                rt.block_on(engine.setup_admin_account(pseudo, email, password, remember_unlock))?;
             ok_json(state)
         }
         "unlock_admin" => {
@@ -944,6 +943,8 @@ pub unsafe extern "C" fn adsinkdns_ffi_json_call(
                 "action_ptr cannot be null".to_string(),
             ));
         }
+        // SAFETY: Caller guarantees `action_ptr` is non-null and valid for `action_len` bytes
+        // for the duration of this FFI call.
         let action_bytes = unsafe { slice::from_raw_parts(action_ptr, action_len as usize) };
         let action = std::str::from_utf8(action_bytes)
             .map_err(|e| BridgeError::MalformedPayload(format!("Invalid UTF-8 action: {e}")))?;
@@ -951,6 +952,8 @@ pub unsafe extern "C" fn adsinkdns_ffi_json_call(
         let args_val: Value = if args_ptr.is_null() || args_len == 0 {
             json!({})
         } else {
+            // SAFETY: Caller guarantees `args_ptr` is non-null and valid for `args_len` bytes
+            // for the duration of this FFI call.
             let args_bytes = unsafe { slice::from_raw_parts(args_ptr, args_len as usize) };
             serde_json::from_slice(args_bytes)
                 .map_err(|e| BridgeError::MalformedPayload(format!("Invalid JSON args: {e}")))?
@@ -969,6 +972,7 @@ pub unsafe extern "C" fn adsinkdns_ffi_json_call(
     bytes.shrink_to_fit();
     let len = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
     if !out_len.is_null() {
+        // SAFETY: `out_len` was checked non-null and caller guarantees it is writable and aligned.
         unsafe {
             *out_len = len;
         }
@@ -986,6 +990,8 @@ pub unsafe extern "C" fn adsinkdns_ffi_json_call(
 pub unsafe extern "C" fn adsinkdns_ffi_free_buf(ptr: *mut u8, len: u32) {
     if !ptr.is_null() && len > 0 {
         let len_usize = len as usize;
+        // SAFETY: Caller guarantees `(ptr, len)` was returned by `adsinkdns_ffi_json_call`
+        // (after `shrink_to_fit`, so capacity == length) and has not been freed yet.
         unsafe {
             let _ = Vec::from_raw_parts(ptr, len_usize, len_usize);
         }

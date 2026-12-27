@@ -408,7 +408,11 @@ pub fn inspect_raw_uri_safety(raw: &str) -> Result<()> {
         ));
     }
 
-    let trimmed_probe: String = trimmed.chars().take(32).collect::<String>().to_ascii_lowercase();
+    let trimmed_probe: String = trimmed
+        .chars()
+        .take(32)
+        .collect::<String>()
+        .to_ascii_lowercase();
     let stripped_probe: String = raw
         .chars()
         .filter(|&c| !c.is_whitespace() && !is_bidi_or_control(c))
@@ -643,9 +647,7 @@ fn validate_rfc1918_lan_ip(raw_ip: &str) -> Result<String> {
 
 fn validate_lan_port(lan_port: Option<u16>) -> Result<()> {
     if lan_port == Some(0) {
-        return Err(Error::MalformedPayload(
-            "lan_port cannot be 0".into(),
-        ));
+        return Err(Error::MalformedPayload("lan_port cannot be 0".into()));
     }
     Ok(())
 }
@@ -961,32 +963,32 @@ impl QrConfigSyncPayload {
         serde_json::to_string(self).map_err(Error::Serialization)
     }
 
-        #[allow(dead_code)]
-        pub fn to_full_sync_code(&self) -> Result<String> {
-            let compact = self.encode_compact_binary()?;
-            Ok(format!(
-                "{CONFIG_SYNC_CODE_PREFIX}{}",
-                encode_base64url_nopad(&compact)
-            ))
-        }
+    #[allow(dead_code)]
+    pub fn to_full_sync_code(&self) -> Result<String> {
+        let compact = self.encode_compact_binary()?;
+        Ok(format!(
+            "{CONFIG_SYNC_CODE_PREFIX}{}",
+            encode_base64url_nopad(&compact)
+        ))
+    }
 
-        pub fn to_sync_code(&self) -> Result<String> {
-            let compact = self.encode_short_sync_binary()?;
-            Ok(format!(
-                "{CONFIG_SYNC_CODE_PREFIX}{}",
-                encode_base64url_nopad(&compact)
-            ))
-        }
+    pub fn to_sync_code(&self) -> Result<String> {
+        let compact = self.encode_short_sync_binary()?;
+        Ok(format!(
+            "{CONFIG_SYNC_CODE_PREFIX}{}",
+            encode_base64url_nopad(&compact)
+        ))
+    }
 
-        /// Encodes a v0.3.0 `AD2:` compact sync code with a 16-bit catalog bitmask
-        /// (supporting catalog IDs 1..=16 natively) and an 8-byte BLAKE3 MAC.
-        pub fn to_ad2_sync_code(&self) -> Result<String> {
-            let compact = self.encode_ad2_sync_binary()?;
-            Ok(format!(
-                "{CONFIG_SYNC_AD2_PREFIX}{}",
-                encode_base64url_nopad(&compact)
-            ))
-        }
+    /// Encodes a v0.3.0 `AD2:` compact sync code with a 16-bit catalog bitmask
+    /// (supporting catalog IDs 1..=16 natively) and an 8-byte BLAKE3 MAC.
+    pub fn to_ad2_sync_code(&self) -> Result<String> {
+        let compact = self.encode_ad2_sync_binary()?;
+        Ok(format!(
+            "{CONFIG_SYNC_AD2_PREFIX}{}",
+            encode_base64url_nopad(&compact)
+        ))
+    }
 
     fn encode_ad2_sync_binary(&self) -> Result<Vec<u8>> {
         let mut out = Vec::with_capacity(72);
@@ -1133,7 +1135,10 @@ impl QrConfigSyncPayload {
                 extra_ids.push(id);
             }
         }
-        if extra_ids.is_empty() && self.custom_filter_urls.is_empty() && self.custom_domains.is_empty() {
+        if extra_ids.is_empty()
+            && self.custom_filter_urls.is_empty()
+            && self.custom_domains.is_empty()
+        {
             out.push(catalog_mask);
         } else {
             out.push(catalog_mask | 0x80);
@@ -1166,7 +1171,9 @@ impl QrConfigSyncPayload {
         let mut reader = ByteReader::new(bytes);
         let magic = reader.read_u8()?;
         if magic != 0xA2 {
-            return Err(Error::MalformedPayload("Invalid short PS1 magic byte".into()));
+            return Err(Error::MalformedPayload(
+                "Invalid short PS1 magic byte".into(),
+            ));
         }
         let dev_name = reader.read_u16_str("dev_name")?;
         let ts_bytes = reader.read_exact_array::<4>()?;
@@ -1269,9 +1276,8 @@ impl QrConfigSyncPayload {
         out.extend_from_slice(&self.ts.to_le_bytes());
         out.push(self.flags);
 
-        let filter_count = u16::try_from(self.filter_ids.len()).map_err(|_| {
-            Error::MalformedPayload("filter_ids count exceeds u16::MAX".into())
-        })?;
+        let filter_count = u16::try_from(self.filter_ids.len())
+            .map_err(|_| Error::MalformedPayload("filter_ids count exceeds u16::MAX".into()))?;
         out.extend_from_slice(&filter_count.to_le_bytes());
         for &id in &self.filter_ids {
             out.extend_from_slice(&id.to_le_bytes());
@@ -1285,9 +1291,8 @@ impl QrConfigSyncPayload {
             push_u16_str(&mut out, url, "custom_filter_url")?;
         }
 
-        let domain_count = u16::try_from(self.custom_domains.len()).map_err(|_| {
-            Error::MalformedPayload("custom_domains count exceeds u16::MAX".into())
-        })?;
+        let domain_count = u16::try_from(self.custom_domains.len())
+            .map_err(|_| Error::MalformedPayload("custom_domains count exceeds u16::MAX".into()))?;
         out.extend_from_slice(&domain_count.to_le_bytes());
         for domain in &self.custom_domains {
             push_u16_str(&mut out, domain, "custom_domain")?;
@@ -1965,8 +1970,8 @@ mod tests {
         assert_eq!(decoded_ps1.include_settings(), payload.include_settings());
 
         let full_sync_code = payload.to_full_sync_code().expect("encode full PS1");
-        let decoded_full =
-            QrConfigSyncPayload::from_raw_and_verify(&full_sync_code, ts + 30).expect("verify full PS1");
+        let decoded_full = QrConfigSyncPayload::from_raw_and_verify(&full_sync_code, ts + 30)
+            .expect("verify full PS1");
         assert_eq!(decoded_full, payload);
 
         let json_str = payload.to_json().expect("encode JSON");
@@ -2038,8 +2043,7 @@ mod tests {
         let code = payload.to_sync_code().expect("encode PS1");
         assert!(code.starts_with(CONFIG_SYNC_CODE_PREFIX));
 
-        let decoded =
-            QrConfigSyncPayload::from_raw_and_verify(&code, ts + 30).expect("verify PS1");
+        let decoded = QrConfigSyncPayload::from_raw_and_verify(&code, ts + 30).expect("verify PS1");
         assert_eq!(decoded.dev_name, "Admin-Desktop");
         assert_eq!(decoded.filter_ids, vec![1, 2, 3, 4]);
         assert!(decoded.include_settings());
