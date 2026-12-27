@@ -112,8 +112,11 @@ extension _V030ExtraCardsUI on _AdSinkDnsAppState {
   }
 
   Future<void> _addAllowlistDomain(String rawInput) async {
-    final cleaned = rawInput.trim().toLowerCase().replaceAll(RegExp(r'\.+$'), '');
-    final domainRegex = RegExp(r'^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$');
+    final cleaned =
+        rawInput.trim().toLowerCase().replaceAll(RegExp(r'\.+$'), '');
+    final domainRegex = RegExp(
+      r'^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$',
+    );
     if (cleaned.isEmpty ||
         cleaned.contains('://') ||
         cleaned.contains(' ') ||
@@ -124,7 +127,9 @@ extension _V030ExtraCardsUI on _AdSinkDnsAppState {
       );
       return;
     }
-    if (_isUserRole && _lastSyncPeerName != null && _lastSyncPeerName!.isNotEmpty) {
+    if (_isUserRole &&
+        _lastSyncPeerName != null &&
+        _lastSyncPeerName!.isNotEmpty) {
       _showStatusBanner(
         'Allowlist is managed by your paired Admin device',
         isError: true,
@@ -150,11 +155,14 @@ extension _V030ExtraCardsUI on _AdSinkDnsAppState {
       }
       _allowlistInputController.clear();
     });
+    _rebuildLocalSyncCode();
     _showStatusBanner('Allowed $cleaned (and subdomains)');
   }
 
   Future<void> _removeAllowlistDomain(String domain) async {
-    if (_isUserRole && _lastSyncPeerName != null && _lastSyncPeerName!.isNotEmpty) {
+    if (_isUserRole &&
+        _lastSyncPeerName != null &&
+        _lastSyncPeerName!.isNotEmpty) {
       _showStatusBanner(
         'Allowlist is managed by your paired Admin device',
         isError: true,
@@ -176,22 +184,14 @@ extension _V030ExtraCardsUI on _AdSinkDnsAppState {
       _allowlistDomains =
           _allowlistDomains.where((d) => d != domain).toList();
     });
+    _rebuildLocalSyncCode();
     _showStatusBanner('Removed $domain from Allowlist');
   }
 
-  Widget _buildAllowlistSection({bool isDesktop = true}) {
-    final content = Column(
+  Widget _buildAllowlistContent() {
+    return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        Text(
-          'Allowlist',
-          style: TextStyle(
-            fontSize: isDesktop ? 13 : 12,
-            fontWeight: FontWeight.w700,
-            color: _textMain,
-          ),
-        ),
-        const SizedBox(height: 4),
         Text(
           'Add a domain to always allow (overrides all filter lists, including subdomains). '
           'Allowed domains are included when syncing with your phone.',
@@ -234,21 +234,9 @@ extension _V030ExtraCardsUI on _AdSinkDnsAppState {
         for (final domain in _allowlistDomains) _buildAllowlistRowCard(domain),
       ],
     );
+  }
 
-    if (isDesktop) {
-      return Padding(
-        padding: const EdgeInsets.only(top: 14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Divider(color: _borderSubtle, height: 1),
-            const SizedBox(height: 14),
-            content,
-          ],
-        ),
-      );
-    }
-
+  Widget _buildAllowlistSection({bool isDesktop = true}) {
     return Container(
       margin: const EdgeInsets.only(bottom: 10),
       padding: const EdgeInsets.all(12),
@@ -257,7 +245,21 @@ extension _V030ExtraCardsUI on _AdSinkDnsAppState {
         borderRadius: BorderRadius.circular(14),
         border: Border.all(color: _borderSubtle),
       ),
-      child: content,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text(
+            'Allowlist',
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+              color: _textMain,
+            ),
+          ),
+          const SizedBox(height: 4),
+          _buildAllowlistContent(),
+        ],
+      ),
     );
   }
 

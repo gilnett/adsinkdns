@@ -76,71 +76,100 @@ extension _DesktopTabsUI on _AdSinkDnsAppState {
         const SizedBox(width: 14),
         Expanded(
           flex: 10,
-          child: Container(
-            decoration: BoxDecoration(
-              color: _bgDesktopPanel,
-              borderRadius: BorderRadius.circular(9),
-              border: Border.all(color: _borderSubtle),
-            ),
+          child: SingleChildScrollView(
             child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: <Widget>[
-                _buildDesktopPanelHeader(
-                  title: 'Blacklist',
-                ),
-                Expanded(
-                  child: ListView(
-                    padding: const EdgeInsets.all(12),
+                Container(
+                  decoration: BoxDecoration(
+                    color: _bgDesktopPanel,
+                    borderRadius: BorderRadius.circular(9),
+                    border: Border.all(color: _borderSubtle),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
-                      Text(
-                        'Add a custom filter list URL (hosts/AdBlock format) or a specific domain to block. '
-                        'Its reference URL or rule is included when syncing with your phone.',
-                        style: TextStyle(fontSize: 12, color: _textSub),
+                      _buildDesktopPanelHeader(
+                        title: 'Blacklist',
                       ),
-                      const SizedBox(height: 8),
-                      LayoutBuilder(
-                        builder: (
-                          BuildContext context,
-                          BoxConstraints constraints,
-                        ) {
-                          final input = _buildMonoTextField(
-                            key: const Key('custom_filter_input'),
-                            controller: _customFilterInputController,
-                            hintText: 'https://adaway.org/hosts.txt',
-                          );
-                          final addBtn = _buildActionButton(
-                            key: const Key('add_custom_filter_btn'),
-                            label: '+ Add Filter',
-                            primary: true,
-                            onTap: () => _addCustomFilterOrRule(
-                              _customFilterInputController.text,
+                      Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            Text(
+                              'Add a custom filter list URL (hosts/AdBlock format) or a specific domain to block. '
+                              'Its reference URL or rule is included when syncing with your phone.',
+                              style: TextStyle(fontSize: 12, color: _textSub),
                             ),
-                          );
-                          if (constraints.maxWidth < 210) {
-                            return Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: <Widget>[
-                                input,
-                                const SizedBox(height: 6),
-                                addBtn,
-                              ],
-                            );
-                          }
-                          return Row(
-                            children: <Widget>[
-                              Expanded(child: input),
-                              const SizedBox(width: 6),
-                              addBtn,
-                            ],
-                          );
-                        },
+                            const SizedBox(height: 8),
+                            LayoutBuilder(
+                              builder: (
+                                BuildContext context,
+                                BoxConstraints constraints,
+                              ) {
+                                final input = _buildMonoTextField(
+                                  key: const Key('custom_filter_input'),
+                                  controller: _customFilterInputController,
+                                  hintText: 'https://adaway.org/hosts.txt',
+                                );
+                                final addBtn = _buildActionButton(
+                                  key: const Key('add_custom_filter_btn'),
+                                  label: '+ Add Filter',
+                                  primary: true,
+                                  onTap: () => _addCustomFilterOrRule(
+                                    _customFilterInputController.text,
+                                  ),
+                                );
+                                if (constraints.maxWidth < 210) {
+                                  return Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.stretch,
+                                    children: <Widget>[
+                                      input,
+                                      const SizedBox(height: 6),
+                                      addBtn,
+                                    ],
+                                  );
+                                }
+                                return Row(
+                                  children: <Widget>[
+                                    Expanded(child: input),
+                                    const SizedBox(width: 6),
+                                    addBtn,
+                                  ],
+                                );
+                              },
+                            ),
+                            const SizedBox(height: 12),
+                            for (int i = 0; i < _customFilterUrls.length; i++)
+                              _buildCustomUrlRowCard(
+                                  i + 1, _customFilterUrls[i]),
+                            for (final dom in _customDomains)
+                              _buildCustomDomainRowCard(dom),
+                          ],
+                        ),
                       ),
-                      const SizedBox(height: 12),
-                      for (int i = 0; i < _customFilterUrls.length; i++)
-                        _buildCustomUrlRowCard(i + 1, _customFilterUrls[i]),
-                      for (final dom in _customDomains)
-                        _buildCustomDomainRowCard(dom),
-                      _buildAllowlistSection(isDesktop: true),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Container(
+                  decoration: BoxDecoration(
+                    color: _bgDesktopPanel,
+                    borderRadius: BorderRadius.circular(9),
+                    border: Border.all(color: _borderSubtle),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      _buildDesktopPanelHeader(
+                        title: 'Allowlist',
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: _buildAllowlistContent(),
+                      ),
                     ],
                   ),
                 ),

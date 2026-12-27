@@ -78,13 +78,20 @@ int RunInstallUpdateHandoff(const std::wstring& target_dir_str) {
   fs::path source_dir = self_path.parent_path();
   fs::path target_dir(target_dir_str);
 
-  // Ask any running AdSinkDNS instance to quit cleanly (including tray mode).
+  // Ask any running AdSinkDNS instance to quit cleanly (including tray mode),
+  // remembering whether it was hidden in the systray or visible in foreground.
   const UINT quit_msg = ::RegisterWindowMessageW(L"AdSinkDNS_QuitForUpdate");
+  bool checked_visibility = false;
+  bool was_hidden = false;
   for (int attempt = 0; attempt < 3; ++attempt) {
     HWND existing =
         ::FindWindowW(L"FLUTTER_RUNNER_WIN32_WINDOW", L"AdSinkDNS");
     if (existing == nullptr) {
       break;
+    }
+    if (!checked_visibility) {
+      was_hidden = !::IsWindowVisible(existing);
+      checked_visibility = true;
     }
     DWORD pid = 0;
     ::GetWindowThreadProcessId(existing, &pid);
@@ -174,15 +181,28 @@ int RunInstallUpdateHandoff(const std::wstring& target_dir_str) {
     return EXIT_FAILURE;
   }
 
-  // Relaunch the newly installed executable cleanly.
+  // Relaunch the newly installed executable preserving its prior window state,
+  // breaking away from any parent installer/terminal Job Object.
   fs::path installed_exe = target_dir / self_path.filename();
   std::wstring cmd = L"\"" + installed_exe.wstring() + L"\"";
+  if (was_hidden) {
+    cmd += L" --startup";
+  }
   STARTUPINFOW si{};
   si.cb = sizeof(si);
   PROCESS_INFORMATION pi{};
-  if (::CreateProcessW(installed_exe.c_str(), &cmd[0], nullptr, nullptr, FALSE,
-                       DETACHED_PROCESS, nullptr, target_dir.c_str(), &si,
-                       &pi)) {
+  DWORD create_flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP |
+                       CREATE_BREAKAWAY_FROM_JOB;
+  BOOL launched =
+      ::CreateProcessW(installed_exe.c_str(), &cmd[0], nullptr, nullptr, FALSE,
+                       create_flags, nullptr, target_dir.c_str(), &si, &pi);
+  if (!launched) {
+    launched = ::CreateProcessW(
+        installed_exe.c_str(), &cmd[0], nullptr, nullptr, FALSE,
+        DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP, nullptr,
+        target_dir.c_str(), &si, &pi);
+  }
+  if (launched) {
     ::CloseHandle(pi.hThread);
     ::CloseHandle(pi.hProcess);
     return EXIT_SUCCESS;

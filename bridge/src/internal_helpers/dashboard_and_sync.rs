@@ -549,7 +549,7 @@ pub fn config_sync_export_inner(
     .with_allowlist_domains(&id_snap, allowlist_domains)?;
 
     let qr_json = payload.to_json()?;
-    let sync_code = payload.to_sync_code()?;
+    let sync_code = payload.to_ad2_sync_code()?;
     let (matrix_w, matrix_modules) =
         qr_matrix_from_text(&sync_code).unwrap_or_else(|_| (0, Vec::new()));
 
