@@ -4,7 +4,7 @@ use adsinkdns_core::crypto::admin_auth::AdminAuthManager;
 use adsinkdns_core::crypto::IdentityKeyPair;
 use adsinkdns_core::net::{LanRouteFilter, RouteAction};
 use adsinkdns_core::pairing::{QrConfigSyncPayload, CONFIG_FLAG_DARK_THEME};
-use adsinkdns_core::storage::LocalStore;
+use adsinkdns_core::storage::{LocalStore, TrustedPeer};
 use adsinkdns_core::transfer::{EphemeralMessage, TransferClient, TransferServer};
 use tempfile::tempdir;
 use tokio::sync::mpsc;
@@ -145,6 +145,20 @@ async fn transfer_server_and_client_exchange_ephemeral_message_roundtrip() {
     let store = LocalStore::open(server_dir.path()).expect("open store");
     let server_id = IdentityKeyPair::generate();
     let client_id = IdentityKeyPair::generate();
+    store
+        .upsert_trusted_peer(TrustedPeer {
+            dev_id: "test-ephemeral-client".into(),
+            dev_name: "Test-Client".into(),
+            pk_hex: client_id
+                .public_key_bytes()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect(),
+            paired_at_unix: 1_765_000_000,
+            last_ip: "127.0.0.1".into(),
+            last_port: 15354,
+        })
+        .expect("register trusted peer");
     let (tx, _rx) = mpsc::channel(8);
 
     let server = TransferServer::bind(
