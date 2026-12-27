@@ -671,9 +671,6 @@ class _AdSinkDnsAppState extends State<AdSinkDnsApp>
     }
 
     final targetEnable = !_systemDnsRouted;
-    final nonce = '${pid}_${DateTime.now().microsecondsSinceEpoch}';
-    final scriptPath =
-        '${Directory.systemTemp.path}${Platform.pathSeparator}adsinkdns_dns_$nonce.ps1';
     final scriptBody = targetEnable
         ? r'''
 $adapters = Get-NetAdapter | Where-Object { $_.Status -eq 'Up' }
@@ -697,8 +694,14 @@ Clear-DnsClientCache -ErrorAction SilentlyContinue
 ipconfig /flushdns | Out-Null
 ''';
 
+    final utf16LeBytes = <int>[];
+    for (final unit in scriptBody.codeUnits) {
+      utf16LeBytes.add(unit & 0xFF);
+      utf16LeBytes.add((unit >> 8) & 0xFF);
+    }
+    final encodedCmd = base64Encode(utf16LeBytes);
+
     try {
-      await File(scriptPath).writeAsString(scriptBody);
       await Process.run(
         'powershell.exe',
         <String>[
@@ -706,7 +709,7 @@ ipconfig /flushdns | Out-Null
           '-ExecutionPolicy',
           'Bypass',
           '-Command',
-          'Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList \'-NoProfile -ExecutionPolicy Bypass -File "$scriptPath"\'',
+          'Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList \'-NoProfile -NonInteractive -EncodedCommand $encodedCmd\'',
         ],
       );
       await _checkWindowsSystemDnsState();
@@ -727,13 +730,6 @@ ipconfig /flushdns | Out-Null
         'Could not update Windows System DNS: $e',
         isError: true,
       );
-    } finally {
-      try {
-        final scriptFile = File(scriptPath);
-        if (await scriptFile.exists()) {
-          await scriptFile.delete();
-        }
-      } catch (_) {}
     }
   }
 
