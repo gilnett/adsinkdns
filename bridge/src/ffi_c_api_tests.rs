@@ -687,7 +687,10 @@ fn ffi_firewall_controls_and_dns_rule_lists_roundtrip() {
     let id = init["data"]["engine_id"].as_u64().expect("engine_id");
 
     assert_eq!(
-        call_ffi("isolate_app", &json!({ "engine_id": id, "app_id": "com.example.tracker" }))["ok"],
+        call_ffi(
+            "isolate_app",
+            &json!({ "engine_id": id, "app_id": "com.example.tracker" })
+        )["ok"],
         json!(true)
     );
     let denied = call_ffi(
@@ -711,23 +714,38 @@ fn ffi_firewall_controls_and_dns_rule_lists_roundtrip() {
         json!(true)
     );
     assert_eq!(
-        call_ffi("unisolate_app", &json!({ "engine_id": id, "app_id": "com.example.tracker" }))["ok"],
+        call_ffi(
+            "unisolate_app",
+            &json!({ "engine_id": id, "app_id": "com.example.tracker" })
+        )["ok"],
         json!(true)
     );
     assert_eq!(
-        call_ffi("set_wifi_only", &json!({ "engine_id": id, "app_id": "com.example.sync", "enabled": true }))["ok"],
+        call_ffi(
+            "set_wifi_only",
+            &json!({ "engine_id": id, "app_id": "com.example.sync", "enabled": true })
+        )["ok"],
         json!(true)
     );
     assert_eq!(
-        call_ffi("set_screen_off_cutoff", &json!({ "engine_id": id, "enabled": true }))["ok"],
+        call_ffi(
+            "set_screen_off_cutoff",
+            &json!({ "engine_id": id, "enabled": true })
+        )["ok"],
         json!(true)
     );
     assert_eq!(
-        call_ffi("set_screen_state", &json!({ "engine_id": id, "is_on": true }))["ok"],
+        call_ffi(
+            "set_screen_state",
+            &json!({ "engine_id": id, "is_on": true })
+        )["ok"],
         json!(true)
     );
     assert_eq!(
-        call_ffi("set_kill_switch", &json!({ "engine_id": id, "armed": false }))["ok"],
+        call_ffi(
+            "set_kill_switch",
+            &json!({ "engine_id": id, "armed": false })
+        )["ok"],
         json!(true)
     );
     let fw_list = call_ffi("list_app_firewall_rules", &json!({ "engine_id": id }));
@@ -735,24 +753,36 @@ fn ffi_firewall_controls_and_dns_rule_lists_roundtrip() {
 
     // DNS block & allow rule listing roundtrip
     assert_eq!(
-        call_ffi("add_dns_block_rule", &json!({ "engine_id": id, "domain": "ffi-block.example" }))["ok"],
+        call_ffi(
+            "add_dns_block_rule",
+            &json!({ "engine_id": id, "domain": "ffi-block.example" })
+        )["ok"],
         json!(true)
     );
     let blocks = call_ffi("list_dns_block_rules", &json!({ "engine_id": id }));
     assert_eq!(blocks["ok"], json!(true));
     assert_eq!(
-        call_ffi("remove_dns_block_rule", &json!({ "engine_id": id, "domain": "ffi-block.example" }))["ok"],
+        call_ffi(
+            "remove_dns_block_rule",
+            &json!({ "engine_id": id, "domain": "ffi-block.example" })
+        )["ok"],
         json!(true)
     );
 
     assert_eq!(
-        call_ffi("add_dns_allow_rule", &json!({ "engine_id": id, "domain": "ffi-allow.example" }))["ok"],
+        call_ffi(
+            "add_dns_allow_rule",
+            &json!({ "engine_id": id, "domain": "ffi-allow.example" })
+        )["ok"],
         json!(true)
     );
     let allows = call_ffi("list_dns_allow_rules", &json!({ "engine_id": id }));
     assert_eq!(allows["ok"], json!(true));
     assert_eq!(
-        call_ffi("remove_dns_allow_rule", &json!({ "engine_id": id, "domain": "ffi-allow.example" }))["ok"],
+        call_ffi(
+            "remove_dns_allow_rule",
+            &json!({ "engine_id": id, "domain": "ffi-allow.example" })
+        )["ok"],
         json!(true)
     );
 
@@ -797,4 +827,182 @@ fn ffi_air_gapped_capsule_pack_and_unpack_roundtrip() {
     assert_eq!(unpacked["data"], json!(payload_bytes));
 
     let _ = call_ffi("shutdown", &json!({ "engine_id": id }));
+}
+
+#[test]
+fn r1_bridge_locked_admin_cannot_be_overwritten_by_setup_admin_account() {
+    let temp = TempDir::new().expect("tempdir");
+    let data_dir = temp.path().to_string_lossy().to_string();
+    let init = call_ffi(
+        "init",
+        &json!({ "data_dir": data_dir, "device_name": "Admin-Lock-Node", "dns_port": 0 }),
+    );
+    let id = init["data"]["engine_id"].as_u64().expect("engine_id");
+
+    let setup1 = call_ffi(
+        "setup_admin_account",
+        &json!({
+            "engine_id": id,
+            "pseudo": "RealAdmin",
+            "email": "real@example.org",
+            "password": "RealPassword123!",
+            "remember_unlock": false
+        }),
+    );
+    assert_eq!(setup1["ok"], json!(true));
+
+    let locked = call_ffi("lock_admin", &json!({ "engine_id": id }));
+    assert_eq!(locked["ok"], json!(true));
+
+    let overwrite = call_ffi(
+        "setup_admin_account",
+        &json!({
+            "engine_id": id,
+            "pseudo": "Attacker",
+            "email": "evil@example.org",
+            "password": "EvilPassword123!",
+            "remember_unlock": true
+        }),
+    );
+    assert_eq!(
+        overwrite["ok"],
+        json!(false),
+        "setup_admin_account must fail when an Admin vault is already locked"
+    );
+
+    let _ = call_ffi("shutdown", &json!({ "engine_id": id }));
+}
+
+#[test]
+fn r1_bridge_dns_lookup_test_respects_extended_safesearch_enabled() {
+    let temp = TempDir::new().expect("tempdir");
+    let data_dir = temp.path().to_string_lossy().to_string();
+    let init = call_ffi(
+        "init",
+        &json!({ "data_dir": data_dir, "device_name": "SS-Node", "dns_port": 0 }),
+    );
+    let id = init["data"]["engine_id"].as_u64().expect("engine_id");
+
+    assert_eq!(
+        call_ffi(
+            "set_safesearch_enabled",
+            &json!({ "engine_id": id, "enabled": true })
+        )["ok"],
+        json!(true)
+    );
+    assert_eq!(
+        call_ffi(
+            "set_extended_safesearch_enabled",
+            &json!({ "engine_id": id, "enabled": true })
+        )["ok"],
+        json!(true)
+    );
+
+    let res = call_ffi(
+        "dns_lookup_test",
+        &json!({ "engine_id": id, "domain": "www.youtube.com", "qtype": "A" }),
+    );
+    assert_eq!(res["ok"], json!(true));
+    assert_eq!(
+        res["data"]["rule_tag"],
+        json!("SafeSearch"),
+        "dns_lookup_test must rewrite www.youtube.com when extended_safesearch_enabled is true"
+    );
+    assert_eq!(res["data"]["resolved_ip"], json!("216.239.38.119"));
+
+    let _ = call_ffi("shutdown", &json!({ "engine_id": id }));
+}
+
+#[test]
+fn r1_bridge_ffi_rejects_invalid_network_type_and_theme_preference() {
+    let temp = TempDir::new().expect("tempdir");
+    let data_dir = temp.path().to_string_lossy().to_string();
+    let init = call_ffi(
+        "init",
+        &json!({ "data_dir": data_dir, "device_name": "Strict-FFI", "dns_port": 0 }),
+    );
+    let id = init["data"]["engine_id"].as_u64().expect("engine_id");
+
+    let bad_net = call_ffi(
+        "set_network_type",
+        &json!({ "engine_id": id, "net_type": "definitely_invalid_net" }),
+    );
+    assert_eq!(
+        bad_net["ok"],
+        json!(false),
+        "set_network_type must reject unknown network types"
+    );
+    assert_eq!(bad_net["error_kind"], json!("MalformedPayload"));
+
+    let bad_theme = call_ffi(
+        "set_theme_preference",
+        &json!({ "engine_id": id, "theme": "neon_rainbow_invalid" }),
+    );
+    assert_eq!(
+        bad_theme["ok"],
+        json!(false),
+        "set_theme_preference must reject unknown theme values"
+    );
+    assert_eq!(bad_theme["error_kind"], json!("MalformedPayload"));
+
+    let _ = call_ffi("shutdown", &json!({ "engine_id": id }));
+}
+
+#[test]
+fn r1_bridge_admin_rejects_unpaired_lan_sync_push() {
+    let admin_dir = TempDir::new().expect("admin tempdir");
+    let rogue_dir = TempDir::new().expect("rogue tempdir");
+
+    let admin_init = call_ffi(
+        "init",
+        &json!({ "data_dir": admin_dir.path().to_string_lossy(), "device_name": "Victim-Admin", "dns_port": 0 }),
+    );
+    let admin_id = admin_init["data"]["engine_id"].as_u64().expect("admin_id");
+    assert_eq!(
+        call_ffi(
+            "set_lan_sync_enabled",
+            &json!({ "engine_id": admin_id, "enabled": true })
+        )["ok"],
+        json!(true)
+    );
+    let exported = call_ffi(
+        "config_sync_export",
+        &json!({ "engine_id": admin_id, "include_settings": true }),
+    );
+    let victim_port = exported["data"]["lan_port"]
+        .as_u64()
+        .expect("victim lan_port");
+
+    let rogue_init = call_ffi(
+        "init",
+        &json!({ "data_dir": rogue_dir.path().to_string_lossy(), "device_name": "Rogue-Admin", "dns_port": 0 }),
+    );
+    let rogue_id = rogue_init["data"]["engine_id"].as_u64().expect("rogue_id");
+    assert_eq!(
+        call_ffi(
+            "add_custom_filter_or_rule",
+            &json!({ "engine_id": rogue_id, "input": "rogue-injected.example" })
+        )["ok"],
+        json!(true)
+    );
+
+    let push_res = call_ffi(
+        "send_config_to_lan_peer",
+        &json!({
+            "engine_id": rogue_id,
+            "peer_id": "victim",
+            "peer_name": "Victim-Admin",
+            "peer_ip": "127.0.0.1",
+            "peer_port": victim_port,
+            "include_settings": true
+        }),
+    );
+    assert_eq!(
+        push_res["ok"],
+        json!(false),
+        "Admin device must reject unsolicited LAN sync push from an untrusted peer"
+    );
+
+    let _ = call_ffi("shutdown", &json!({ "engine_id": rogue_id }));
+    let _ = call_ffi("shutdown", &json!({ "engine_id": admin_id }));
 }

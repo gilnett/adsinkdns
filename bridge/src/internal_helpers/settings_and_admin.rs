@@ -106,6 +106,11 @@ pub fn setup_admin_account_inner(
         let id_snap = inner.identity_clone();
         let dev_id_snap = inner.device_id_str();
         let mut auth = inner.admin_auth.write().unwrap_or_else(|p| p.into_inner());
+        if auth.is_locked {
+            return Err(BridgeError::Crypto(
+                "Admin vault is locked — unlock before modifying Admin account".to_string(),
+            ));
+        }
         let enc = auth.setup_admin(
             &pseudo,
             &email,

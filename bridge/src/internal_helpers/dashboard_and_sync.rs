@@ -392,6 +392,7 @@ pub fn dns_lookup_test_inner(
     };
 
     let safesearch_on = inner.safesearch_enabled.load(Ordering::Relaxed);
+    let extended_safesearch_on = inner.extended_safesearch_enabled.load(Ordering::Relaxed);
     let (blocked, safesearch_rewritten, resolved_ip, reason, rule_tag) = match verdict {
         DnsVerdict::Block(msg) => {
             let sinkhole = if qtype_num == 28 { "::" } else { "0.0.0.0" };
@@ -405,7 +406,9 @@ pub fn dns_lookup_test_inner(
         }
         DnsVerdict::Allow => {
             if safesearch_on {
-                if let Some((canonical, vip)) = SafeSearchEngine::rewrite_domain(&cleaned) {
+                if let Some((canonical, vip)) =
+                    SafeSearchEngine::rewrite_domain_with_extended(&cleaned, extended_safesearch_on)
+                {
                     (
                         false,
                         true,
@@ -810,7 +813,10 @@ async fn handle_incoming_lan_sync(
     mut stream: TcpStream,
     inner: &Arc<EngineInner>,
 ) -> Result<(), BridgeError> {
-    let mut reader = BufReader::new(&mut stream);
+    use tokio::io::AsyncReadExt;
+    const MAX_LAN_SYNC_LINE_BYTES: u64 = 65_536;
+    let limited = (&mut stream).take(MAX_LAN_SYNC_LINE_BYTES);
+    let mut reader = BufReader::new(limited);
     let mut line = String::new();
     let n = tokio::time::timeout(Duration::from_secs(3), reader.read_line(&mut line))
         .await
@@ -818,6 +824,13 @@ async fn handle_incoming_lan_sync(
         .map_err(|e| BridgeError::Network(format!("LAN sync read error: {e}")))?;
     if n == 0 {
         return Ok(());
+    }
+    if line.len() as u64 >= MAX_LAN_SYNC_LINE_BYTES && !line.ends_with('\n') {
+        let msg = "ERR:LAN sync payload exceeds 64 KiB limit\n";
+        let _ = stream.write_all(msg.as_bytes()).await;
+        return Err(BridgeError::MalformedPayload(
+            "LAN sync payload exceeds 64 KiB limit".to_string(),
+        ));
     }
     let payload = line.trim().to_string();
     let now_verify = inner.current_unix_secs();
@@ -910,6 +923,30 @@ async fn handle_incoming_lan_sync(
                     let _ = stream.shutdown().await;
                     return Err(BridgeError::Crypto(
                         "Unauthorized Admin key — Ed25519 public key mismatch".to_string(),
+                    ));
+                }
+            } else {
+                // Admin devices must also verify that the sender is a known trusted peer or group Admin
+                let is_trusted = inner
+                    .store
+                    .find_trusted_peer_by_pk(&sender_pk_hex)
+                    .ok()
+                    .flatten()
+                    .is_some();
+                let in_admin_group = inner
+                    .admin_auth
+                    .read()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .admin_group_pubkeys
+                    .iter()
+                    .any(|p| p.eq_ignore_ascii_case(&sender_pk_hex));
+                if !is_trusted && !in_admin_group {
+                    let msg = "ERR:Unauthorized peer — pair device before pushing LAN config\n";
+                    let _ = stream.write_all(msg.as_bytes()).await;
+                    let _ = stream.flush().await;
+                    let _ = stream.shutdown().await;
+                    return Err(BridgeError::Crypto(
+                        "Unauthorized peer — pair device before pushing LAN config".to_string(),
                     ));
                 }
             }
