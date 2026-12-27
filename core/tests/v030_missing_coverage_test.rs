@@ -15,7 +15,10 @@ fn local_store_admin_vault_and_session_roundtrip() {
     let store = LocalStore::open(dir.path()).expect("open store");
     let id = IdentityKeyPair::generate();
 
-    assert!(store.load_admin_vault().expect("load empty vault").is_none());
+    assert!(store
+        .load_admin_vault()
+        .expect("load empty vault")
+        .is_none());
     assert!(store
         .load_admin_session()
         .expect("load empty session")
@@ -94,7 +97,12 @@ fn lan_route_filter_covers_rfc1918_loopback_link_local_ula_and_public_ips() {
         );
     }
 
-    let intercepted_ips = ["1.1.1.1", "8.8.8.8", "93.184.216.34", "2606:4700:4700::1111"];
+    let intercepted_ips = [
+        "1.1.1.1",
+        "8.8.8.8",
+        "93.184.216.34",
+        "2606:4700:4700::1111",
+    ];
     for raw in intercepted_ips {
         let ip: IpAddr = raw.parse().expect("valid IP");
         assert_eq!(

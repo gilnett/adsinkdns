@@ -86,14 +86,18 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '21'
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
-      - name: Flutter Pub Get
+      - name: Flutter Pub Get & Generate Gradle Wrapper
         working-directory: app
-        run: flutter pub get
+        run: |
+          flutter pub get
+          flutter build apk --config-only
       - name: Run Android Gradle Unit Tests
         working-directory: app/android
-        run: ./gradlew testDebugUnitTest
+        run: |
+          chmod +x gradlew
+          ./gradlew testDebugUnitTest --no-daemon -Dorg.gradle.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=1g"

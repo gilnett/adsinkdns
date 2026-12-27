@@ -687,7 +687,10 @@ fn ffi_firewall_controls_and_dns_rule_lists_roundtrip() {
     let id = init["data"]["engine_id"].as_u64().expect("engine_id");
 
     assert_eq!(
-        call_ffi("isolate_app", &json!({ "engine_id": id, "app_id": "com.example.tracker" }))["ok"],
+        call_ffi(
+            "isolate_app",
+            &json!({ "engine_id": id, "app_id": "com.example.tracker" })
+        )["ok"],
         json!(true)
     );
     let denied = call_ffi(
@@ -711,23 +714,38 @@ fn ffi_firewall_controls_and_dns_rule_lists_roundtrip() {
         json!(true)
     );
     assert_eq!(
-        call_ffi("unisolate_app", &json!({ "engine_id": id, "app_id": "com.example.tracker" }))["ok"],
+        call_ffi(
+            "unisolate_app",
+            &json!({ "engine_id": id, "app_id": "com.example.tracker" })
+        )["ok"],
         json!(true)
     );
     assert_eq!(
-        call_ffi("set_wifi_only", &json!({ "engine_id": id, "app_id": "com.example.sync", "enabled": true }))["ok"],
+        call_ffi(
+            "set_wifi_only",
+            &json!({ "engine_id": id, "app_id": "com.example.sync", "enabled": true })
+        )["ok"],
         json!(true)
     );
     assert_eq!(
-        call_ffi("set_screen_off_cutoff", &json!({ "engine_id": id, "enabled": true }))["ok"],
+        call_ffi(
+            "set_screen_off_cutoff",
+            &json!({ "engine_id": id, "enabled": true })
+        )["ok"],
         json!(true)
     );
     assert_eq!(
-        call_ffi("set_screen_state", &json!({ "engine_id": id, "is_on": true }))["ok"],
+        call_ffi(
+            "set_screen_state",
+            &json!({ "engine_id": id, "is_on": true })
+        )["ok"],
         json!(true)
     );
     assert_eq!(
-        call_ffi("set_kill_switch", &json!({ "engine_id": id, "armed": false }))["ok"],
+        call_ffi(
+            "set_kill_switch",
+            &json!({ "engine_id": id, "armed": false })
+        )["ok"],
         json!(true)
     );
     let fw_list = call_ffi("list_app_firewall_rules", &json!({ "engine_id": id }));
@@ -735,24 +753,36 @@ fn ffi_firewall_controls_and_dns_rule_lists_roundtrip() {
 
     // DNS block & allow rule listing roundtrip
     assert_eq!(
-        call_ffi("add_dns_block_rule", &json!({ "engine_id": id, "domain": "ffi-block.example" }))["ok"],
+        call_ffi(
+            "add_dns_block_rule",
+            &json!({ "engine_id": id, "domain": "ffi-block.example" })
+        )["ok"],
         json!(true)
     );
     let blocks = call_ffi("list_dns_block_rules", &json!({ "engine_id": id }));
     assert_eq!(blocks["ok"], json!(true));
     assert_eq!(
-        call_ffi("remove_dns_block_rule", &json!({ "engine_id": id, "domain": "ffi-block.example" }))["ok"],
+        call_ffi(
+            "remove_dns_block_rule",
+            &json!({ "engine_id": id, "domain": "ffi-block.example" })
+        )["ok"],
         json!(true)
     );
 
     assert_eq!(
-        call_ffi("add_dns_allow_rule", &json!({ "engine_id": id, "domain": "ffi-allow.example" }))["ok"],
+        call_ffi(
+            "add_dns_allow_rule",
+            &json!({ "engine_id": id, "domain": "ffi-allow.example" })
+        )["ok"],
         json!(true)
     );
     let allows = call_ffi("list_dns_allow_rules", &json!({ "engine_id": id }));
     assert_eq!(allows["ok"], json!(true));
     assert_eq!(
-        call_ffi("remove_dns_allow_rule", &json!({ "engine_id": id, "domain": "ffi-allow.example" }))["ok"],
+        call_ffi(
+            "remove_dns_allow_rule",
+            &json!({ "engine_id": id, "domain": "ffi-allow.example" })
+        )["ok"],
         json!(true)
     );
 
