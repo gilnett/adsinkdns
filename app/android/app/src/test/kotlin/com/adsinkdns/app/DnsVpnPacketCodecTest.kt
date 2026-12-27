@@ -412,4 +412,24 @@ class DnsVpnPacketCodecTest {
             ),
         )
     }
+
+    @Test
+    fun parseRejectsEmptyAndTruncatedIpv4Packets() {
+        val empty = ByteArray(0)
+        assertEquals(
+            DnsVpnPacketCodec.ParsedVpnPacket.Ignored(
+                DnsVpnPacketCodec.PacketIgnoreReason.EMPTY_OR_TRUNCATED_IP,
+            ),
+            DnsVpnPacketCodec.parseIpPacket(empty, 0, vpnDnsIp),
+        )
+
+        val tooShort = ByteArray(19)
+        tooShort[0] = 0x45
+        assertEquals(
+            DnsVpnPacketCodec.ParsedVpnPacket.Ignored(
+                DnsVpnPacketCodec.PacketIgnoreReason.EMPTY_OR_TRUNCATED_IP,
+            ),
+            DnsVpnPacketCodec.parseIpPacket(tooShort, tooShort.size, vpnDnsIp),
+        )
+    }
 }

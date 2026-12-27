@@ -109,4 +109,41 @@ class BootAutoStartHelperTest {
             tmpDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun unknown_action_and_missing_consent_never_start_vpn() {
+        val state = BootAutoStartHelper.BootState(
+            launchAtStartup = true,
+            desiredShieldActive = true,
+            notificationsEnabled = true,
+            dnsPort = 15353,
+        )
+        assertFalse(
+            BootAutoStartHelper.shouldAutoStartVpn(
+                action = "android.intent.action.AIRPLANE_MODE",
+                state = state,
+                hasVpnConsent = true,
+            ),
+        )
+        assertFalse(
+            BootAutoStartHelper.shouldAutoStartVpn(
+                action = BootAutoStartHelper.ACTION_BOOT_COMPLETED,
+                state = state,
+                hasVpnConsent = false,
+            ),
+        )
+    }
+
+    @Test
+    fun read_state_on_empty_dir_returns_safe_defaults() {
+        val tmpDir = Files.createTempDirectory("adsinkdns_boot_empty").toFile()
+        try {
+            val state = BootAutoStartHelper.readState(tmpDir)
+            assertFalse(state.launchAtStartup)
+            assertFalse(state.desiredShieldActive)
+            assertEquals(15353, state.dnsPort)
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
 }

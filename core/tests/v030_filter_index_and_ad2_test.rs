@@ -6,7 +6,7 @@ use adsinkdns_core::dns::{DnsFilterEngine, DnsVerdict};
 use adsinkdns_core::pairing::qr::CONFIG_FLAG_INCLUDE_SETTINGS;
 use adsinkdns_core::pairing::{
     QrConfigSyncPayload, CONFIG_FLAG_DARK_THEME, CONFIG_FLAG_KILL_SWITCH, CONFIG_FLAG_SAFE_SEARCH,
-    CONFIG_SYNC_CODE_PREFIX,
+    CONFIG_SYNC_AD2_PREFIX, CONFIG_SYNC_CODE_PREFIX,
 };
 use adsinkdns_core::storage::{compute_v02_config_hash, LocalStore, PersistedV02Config};
 use tempfile::tempdir;
@@ -168,4 +168,102 @@ fn ps1_signed_config_sync_roundtrip_and_tamper_rejection_remain_backward_compati
             "malformed sync input must be rejected: {bad}"
         );
     }
+}
+
+#[test]
+fn binary_filter_index_roundtrips_and_rejects_tampering() {
+    let dir = tempdir().expect("create tempdir");
+    let store = LocalStore::open(dir.path()).expect("open store");
+    let index_path = store.filter_index_path();
+
+    let mut engine = DnsFilterEngine::new();
+    engine
+        .import_url_rules_returning_parsed(
+            "REF #4",
+            "||blocked-by-cat.example^\n||exc-sub.example^\n@@||exc-sub.example^\n",
+        )
+        .expect("import REF #4");
+    engine
+        .add_custom_domain("custom-block.example")
+        .expect("add custom block");
+    engine
+        .save_binary_index(&index_path)
+        .expect("save binary index");
+
+    let mut restored = DnsFilterEngine::new();
+    assert!(
+        restored
+            .load_binary_index(&index_path)
+            .expect("load intact binary index"),
+        "intact binary index must load cleanly"
+    );
+    assert_eq!(
+        restored.evaluate_with_tag("blocked-by-cat.example"),
+        (
+            DnsVerdict::Block("Blocked by filter catalog"),
+            "REF #4".to_string()
+        )
+    );
+    assert_eq!(
+        restored.evaluate_with_tag("custom-block.example"),
+        (
+            DnsVerdict::Block("Blocked by custom domain rule"),
+            "Custom Rule".to_string()
+        )
+    );
+
+    // Flipping a byte inside filter_index.bin must trigger trailer hash rejection (returns Ok(false))
+    let mut raw = fs::read(&index_path).expect("read binary index");
+    let mid = raw.len() / 2;
+    raw[mid] ^= 0xFF;
+    fs::write(&index_path, raw).expect("write tampered binary index");
+
+    let mut tampered = DnsFilterEngine::new();
+    assert!(
+        !tampered
+            .load_binary_index(&index_path)
+            .expect("tampered binary index must return Ok(false) rather than panic"),
+        "tampered binary index must be rejected"
+    );
+}
+
+#[test]
+fn ad2_compact_sync_code_roundtrips_and_rejects_mac_tamper() {
+    let admin_id = IdentityKeyPair::generate();
+    let ts = 1_765_000_000u64;
+    let flags = CONFIG_FLAG_DARK_THEME | CONFIG_FLAG_SAFE_SEARCH | CONFIG_FLAG_INCLUDE_SETTINGS;
+
+    let payload = QrConfigSyncPayload::create_signed(
+        &admin_id,
+        "Admin-Desktop",
+        ts,
+        flags,
+        vec![1, 2, 3, 4, 6, 14],
+        vec!["https://example.org/custom-ad2.txt".to_string()],
+        vec!["ads-ad2.example".to_string()],
+        Some("192.168.1.25".to_string()),
+        Some(15354),
+    )
+    .expect("create signed AD2 payload");
+
+    let ad2_code = payload.to_ad2_sync_code().expect("encode AD2 sync code");
+    assert!(
+        ad2_code.starts_with(CONFIG_SYNC_AD2_PREFIX),
+        "AD2 sync code must start with AD2: prefix"
+    );
+
+    let decoded = QrConfigSyncPayload::from_raw_and_verify(&ad2_code, ts + 10)
+        .expect("verify valid AD2 code");
+    assert_eq!(decoded.filter_ids, vec![1, 2, 3, 4, 6, 14]);
+    assert_eq!(decoded.flags, flags);
+    assert_eq!(decoded.custom_domains, vec!["ads-ad2.example".to_string()]);
+
+    // Mutate trailing character to invalidate BLAKE3 MAC
+    let mut tampered = ad2_code.clone();
+    let last_char = tampered.pop().expect("non-empty AD2 code");
+    tampered.push(if last_char == 'A' { 'B' } else { 'A' });
+    assert!(
+        QrConfigSyncPayload::from_raw_and_verify(&tampered, ts + 10).is_err(),
+        "tampered AD2 sync code must be rejected"
+    );
 }
