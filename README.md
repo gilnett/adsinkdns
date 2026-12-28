@@ -22,7 +22,7 @@
   <a href="#windows-desktop">Windows Desktop</a> •
   <a href="#android-mobile">Android Mobile</a> •
   <a href="#key-features">Features</a> •
-  <a href="#documentation--developers">Documentation</a> •
+  <a href="#documentation">Documentation</a> •
   <a href="#support">Support</a> •
   <a href="#license">License</a>
 </p>
@@ -75,7 +75,7 @@
 
 ---
 
-## Documentation & Developers
+## Documentation
 
 All technical details and build instructions are kept in separate documents:
 
