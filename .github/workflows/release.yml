@@ -1,0 +1,176 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: 'Release Tag (e.g. v0.3.0)'
+        required: true
+        type: string
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Build & Package Windows (x86_64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Extract Version Tag
+        id: get_version
+        shell: pwsh
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag_name }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          $tag = if ($env:EVENT_NAME -eq "workflow_dispatch") { $env:INPUT_TAG } else { $env:REF_NAME }
+          if ($tag -notmatch '^v?[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$') {
+            Write-Error "Invalid release tag format: '$tag' (expected SemVer vX.Y.Z)."
+            exit 1
+          }
+          if ($tag -notmatch '^v') { $tag = "v$tag" }
+          $ver = $tag.TrimStart('v')
+          "version_tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "version_num=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: stable
+
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Build Native Rust Bridge (Release)
+        run: cargo build --release -p adsinkdns-bridge
+
+      - name: Build Flutter Windows App (Release)
+        working-directory: app
+        run: |
+          flutter pub get
+          flutter build windows --release
+
+      - name: Bundle Bridge DLL, Verify SHA-256 & Package Installer + Portable ZIP
+        shell: pwsh
+        env:
+          VERSION_TAG: ${{ steps.get_version.outputs.version_tag }}
+          VERSION_NUM: ${{ steps.get_version.outputs.version_num }}
+        run: |
+          $releaseDir = "app/build/windows/x64/runner/Release"
+          $bridgeSrc = "target/release/adsinkdns_bridge.dll"
+          $bridgeDst = Join-Path $releaseDir "adsinkdns_bridge.dll"
+
+          Copy-Item -Path $bridgeSrc -Destination $bridgeDst -Force
+          $hSrc = (Get-FileHash -Path $bridgeSrc -Algorithm SHA256).Hash
+          $hDst = (Get-FileHash -Path $bridgeDst -Algorithm SHA256).Hash
+          if ($hSrc -ne $hDst) {
+            Write-Error "Bridge DLL SHA-256 mismatch between target/release and Flutter Release bundle."
+            exit 1
+          }
+
+          New-Item -ItemType Directory -Path "dist-windows" -Force | Out-Null
+
+          # 1. Portable ZIP
+          $zipName = "AdSinkDNS-$env:VERSION_TAG-windows-x86_64-portable.zip"
+          $zipPath = "dist-windows/$zipName"
+          Compress-Archive -Path "$releaseDir/*" -DestinationPath $zipPath -Force
+
+          # 2. Inno Setup Installer (.exe)
+          $iscc = Get-Command iscc -ErrorAction SilentlyContinue
+          if (-not $iscc) {
+            $defaultIscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+            if (Test-Path $defaultIscc) { $iscc = $defaultIscc }
+          } else {
+            $iscc = $iscc.Source
+          }
+          if (-not $iscc) {
+            Write-Error "Inno Setup compiler (ISCC.exe) not found on runner."
+            exit 1
+          }
+          & $iscc "/DMyAppVersion=$env:VERSION_NUM" "packaging\windows\adsinkdns.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $exeName = "AdSinkDNS-$env:VERSION_TAG-windows-x86_64-setup.exe"
+          $exePath = "dist-windows/$exeName"
+          if (-not (Test-Path $exePath)) {
+            Write-Error "Expected Inno Setup output missing: $exePath"
+            exit 1
+          }
+
+          # 3. Checksums
+          $exeHash = (Get-FileHash -Path $exePath -Algorithm SHA256).Hash.ToLower()
+          $zipHash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLower()
+          $sums = "$exeHash  $exeName`n$zipHash  $zipName`n"
+          [System.IO.File]::WriteAllText((Resolve-Path "dist-windows").Path + "\checksums-windows.txt", $sums, [System.Text.UTF8Encoding]::new($false))
+          Write-Host $sums
+
+      - name: Upload Windows Artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-x86_64-assets
+          path: dist-windows/*
+
+  create-draft-release:
+    name: Create Draft Release
+    runs-on: ubuntu-latest
+    needs: build-windows
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download Packaged Artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: release-assets
+
+      - name: Assemble Final Release Assets & SHA256SUMS.txt
+        shell: bash
+        run: |
+          mkdir -p final-assets
+          find release-assets/ -type f \( -name "*.exe" -o -name "*.zip" -o -name "*.apk" \) -exec cp {} final-assets/ \;
+          find release-assets/ -type f -name "checksums-*.txt" -exec cat {} + > final-assets/SHA256SUMS.txt
+          ls -la final-assets/
+          cat final-assets/SHA256SUMS.txt
+
+      - name: Extract Tag Name
+        id: release_tag
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag_name }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG="$INPUT_TAG"
+          else
+            TAG="$REF_NAME"
+          fi
+          case "$TAG" in
+            v*) ;;
+            *) TAG="v$TAG" ;;
+          esac
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Publish Draft GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.release_tag.outputs.tag }}
+        run: |
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" final-assets/* --clobber --repo "${{ github.repository }}"
+          else
+            gh release create "$TAG" final-assets/* \
+              --draft \
+              --title "AdSinkDNS $TAG" \
+              --generate-notes \
+              --repo "${{ github.repository }}"
+          fi
