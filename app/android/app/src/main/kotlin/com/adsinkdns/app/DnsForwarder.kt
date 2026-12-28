@@ -120,8 +120,8 @@ object DnsForwarder {
                 )
                 if (response != null) {
                     markPrimaryRecovered()
+                    return response
                 }
-                return response
             } catch (_: SocketTimeoutException) {
                 // Isolated UDP timeouts happen on weak/congested Wi-Fi; fall back for this query
                 // without tripping the primary cooldown unless timeouts persist.
@@ -197,8 +197,8 @@ object DnsForwarder {
                 )
                 if (response != null) {
                     markPrimaryRecovered()
+                    return response
                 }
-                return response
             } catch (_: SocketTimeoutException) {
                 // Isolated UDP timeouts happen on weak/congested Wi-Fi; fall back for this query
                 // without tripping the primary cooldown unless timeouts persist.
