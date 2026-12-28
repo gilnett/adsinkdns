@@ -14,4 +14,4 @@
 
 - [ ] I confirm that my contribution respects and is licensed under **GPL-3.0-only** ([LICENSE](../LICENSE))
 - [ ] No AI assistance was used in this PR
-- [ ] AI-assisted additions are cited in the summary above (no need to disclose which AI model or tool was used)
+- [ ] AI assistance was used in this PR
