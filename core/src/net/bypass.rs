@@ -12,11 +12,17 @@ impl LanRouteFilter {
     pub fn evaluate_destination(dest: &IpAddr) -> RouteAction {
         match dest {
             IpAddr::V4(ipv4) => {
+                let octets = ipv4.octets();
+                let is_cgnat = octets[0] == 100 && (64..=127).contains(&octets[1]);
+                let is_reserved = octets[0] >= 240;
                 if Self::is_rfc1918_private(ipv4)
                     || ipv4.is_loopback()
                     || ipv4.is_link_local()
                     || ipv4.is_multicast()
                     || ipv4.is_broadcast()
+                    || ipv4.is_unspecified()
+                    || is_cgnat
+                    || is_reserved
                 {
                     RouteAction::DirectBypass
                 } else {
@@ -24,8 +30,12 @@ impl LanRouteFilter {
                 }
             }
             IpAddr::V6(ipv6) => {
+                if let Some(mapped) = ipv6.to_ipv4_mapped() {
+                    return Self::evaluate_destination(&IpAddr::V4(mapped));
+                }
                 if ipv6.is_loopback()
                     || ipv6.is_multicast()
+                    || ipv6.is_unspecified()
                     || Self::is_ipv6_link_local(ipv6)
                     || Self::is_ipv6_unique_local(ipv6)
                 {

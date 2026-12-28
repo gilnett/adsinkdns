@@ -524,7 +524,7 @@ async fn chromium_random_startup_probe_offline_returns_refused_without_blocking(
     // Arrange
     let mut dns = TestDnsHarness::start_offline(false).await;
     // Act
-    let (resp, log) = dns.udp_and_log("xklqwpzmt.local", QTYPE_A, 0x3201).await;
+    let (resp, log) = dns.udp_and_log("xklqwpzmt", QTYPE_A, 0x3201).await;
     // Assert
     assert_resp(&resp, 0x3201, RCODE_REFUSED, 0);
     assert_allowed_log(&log, QTYPE_A);
@@ -536,7 +536,7 @@ async fn chromium_random_startup_probe_forwards_upstream_nxdomain_without_blocki
     // Arrange
     let mut dns = TestDnsHarness::start_with_mock_upstream(false, RCODE_NXDOMAIN, None).await;
     // Act
-    let (resp, log) = dns.udp_and_log("xklqwpzmt.local", QTYPE_A, 0x3202).await;
+    let (resp, log) = dns.udp_and_log("xklqwpzmt", QTYPE_A, 0x3202).await;
     // Assert
     assert_resp(&resp, 0x3202, RCODE_NXDOMAIN, 0);
     assert!(resp.aa);

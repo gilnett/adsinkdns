@@ -405,7 +405,7 @@ async fn blocked_custom_domain_txt_returns_nxdomain_empty_answer() {
 async fn chromium_random_probe_offline_returns_refused_unblocked() {
     // Arrange
     let mut c = Ctx::off(true);
-    let p = q(0x3101, "xklqwpzmt.local", A);
+    let p = q(0x3101, "xklqwpzmt", A);
     // Act
     let (r, l) = c.send_log(&p).await;
     // Assert
@@ -417,7 +417,7 @@ async fn chromium_random_probe_forwards_upstream_nxdomain_unblocked() {
     // Arrange
     let (up, h) = udp_mock(RCODE_NXDOMAIN, None).await;
     let mut c = Ctx::new(true, vec![up], DnsFilterEngine::new());
-    let p = q(0x3102, "xklqwpzmt.local", A);
+    let p = q(0x3102, "xklqwpzmt", A);
     // Act
     let (r, l) = c.send_log(&p).await;
     // Assert

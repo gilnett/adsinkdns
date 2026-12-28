@@ -1138,6 +1138,7 @@ impl QrConfigSyncPayload {
         if extra_ids.is_empty()
             && self.custom_filter_urls.is_empty()
             && self.custom_domains.is_empty()
+            && self.allowlist_domains.is_empty()
         {
             out.push(catalog_mask);
         } else {
@@ -1159,6 +1160,14 @@ impl QrConfigSyncPayload {
             out.push(dom_cnt);
             for dom in &self.custom_domains {
                 push_u16_str(&mut out, dom, "custom_domain")?;
+            }
+            if !self.allowlist_domains.is_empty() {
+                let allow_cnt = u8::try_from(self.allowlist_domains.len())
+                    .map_err(|_| Error::MalformedPayload("Too many allowlist domains".into()))?;
+                out.push(allow_cnt);
+                for allow in &self.allowlist_domains {
+                    push_u16_str(&mut out, allow, "allowlist_domain")?;
+                }
             }
         }
 
@@ -1190,6 +1199,7 @@ impl QrConfigSyncPayload {
 
         let mut custom_filter_urls = Vec::new();
         let mut custom_domains = Vec::new();
+        let mut allowlist_domains = Vec::new();
         if (catalog_mask & 0x80) != 0 {
             let extra_cnt = reader.read_u8()? as usize;
             for _ in 0..extra_cnt {
@@ -1202,6 +1212,12 @@ impl QrConfigSyncPayload {
             let dom_cnt = reader.read_u8()? as usize;
             for _ in 0..dom_cnt {
                 custom_domains.push(reader.read_u16_str("custom_domain")?);
+            }
+            if reader.remaining() > 8 {
+                let allow_cnt = reader.read_u8()? as usize;
+                for _ in 0..allow_cnt {
+                    allowlist_domains.push(reader.read_u16_str("allowlist_domain")?);
+                }
             }
         }
 
@@ -1223,7 +1239,7 @@ impl QrConfigSyncPayload {
             filter_ids,
             custom_filter_urls,
             custom_domains,
-            allowlist_domains: Vec::new(),
+            allowlist_domains,
             lan_ip: None,
             lan_port: None,
             ed25519_pub: [0u8; 32],
@@ -1262,7 +1278,13 @@ impl QrConfigSyncPayload {
                 Self::decode_compact_binary(&binary)?
             }
         } else {
-            serde_json::from_str(trimmed)?
+            let json_payload: Self = serde_json::from_str(trimmed)?;
+            if json_payload.ed25519_pub == [0u8; 32] {
+                return Err(Error::Crypto(
+                    "JSON config sync payload must include a non-zero Ed25519 public key".into(),
+                ));
+            }
+            json_payload
         };
 
         payload.verify_with_time(current_time)?;
@@ -1305,12 +1327,24 @@ impl QrConfigSyncPayload {
         if self.lan_port.is_some() {
             lan_mask |= 0x02;
         }
+        if !self.allowlist_domains.is_empty() {
+            lan_mask |= 0x04;
+        }
         out.push(lan_mask);
         if let Some(ip) = &self.lan_ip {
             push_u16_str(&mut out, ip, "lan_ip")?;
         }
         if let Some(port) = self.lan_port {
             out.extend_from_slice(&port.to_le_bytes());
+        }
+        if !self.allowlist_domains.is_empty() {
+            let allow_count = u16::try_from(self.allowlist_domains.len()).map_err(|_| {
+                Error::MalformedPayload("allowlist_domains count exceeds u16::MAX".into())
+            })?;
+            out.extend_from_slice(&allow_count.to_le_bytes());
+            for domain in &self.allowlist_domains {
+                push_u16_str(&mut out, domain, "allowlist_domain")?;
+            }
         }
 
         out.extend_from_slice(&self.ed25519_pub);
@@ -1371,7 +1405,7 @@ impl QrConfigSyncPayload {
         }
 
         let lan_mask = reader.read_u8()?;
-        if (lan_mask & !0x03) != 0 {
+        if (lan_mask & !0x07) != 0 {
             return Err(Error::MalformedPayload(
                 "Invalid LAN presence mask in PS1 payload".into(),
             ));
@@ -1385,6 +1419,21 @@ impl QrConfigSyncPayload {
             Some(reader.read_u16_le()?)
         } else {
             None
+        };
+        let allowlist_domains = if (lan_mask & 0x04) != 0 {
+            let allow_count = reader.read_u16_le()? as usize;
+            if allow_count * 2 > reader.remaining() {
+                return Err(Error::MalformedPayload(
+                    "Truncated allowlist_domains array in PS1 payload".into(),
+                ));
+            }
+            let mut allow = Vec::with_capacity(allow_count);
+            for _ in 0..allow_count {
+                allow.push(reader.read_u16_str("allowlist_domain")?);
+            }
+            allow
+        } else {
+            Vec::new()
         };
 
         let ed25519_pub = reader.read_exact_array::<32>()?;
@@ -1404,7 +1453,7 @@ impl QrConfigSyncPayload {
             filter_ids,
             custom_filter_urls,
             custom_domains,
-            allowlist_domains: Vec::new(),
+            allowlist_domains,
             lan_ip,
             lan_port,
             ed25519_pub,
