@@ -327,6 +327,7 @@ impl AdminAuthManager {
 
         let pubkey_hex = String::from_utf8(plaintext)
             .map_err(|_| Error::Crypto("Invalid session token payload".to_string()))?;
+        self.is_admin = true;
         self.is_locked = false;
         self.failed_attempts = 0;
         Ok(pubkey_hex)
@@ -429,6 +430,11 @@ impl AdminAuthManager {
 
         let req_eph_pk = X25519PublicKey::from(request.requester_ephemeral_pk);
         let shared = approver_eph_secret.diffie_hellman(&req_eph_pk);
+        if !shared.was_contributory() {
+            return Err(Error::Crypto(
+                "Non-contributory X25519 public key in 2FA request".to_string(),
+            ));
+        }
         let mut sym_key = derive_2fa_transport_key(
             shared.as_bytes(),
             &request.requester_ephemeral_pk,
@@ -514,8 +520,8 @@ impl AdminAuthManager {
         }
 
         let approver_pk_hex = encode_hex(&approval.approver_pubkey);
-        if !self.admin_group_pubkeys.is_empty()
-            && !self.admin_group_pubkeys.contains(&approver_pk_hex)
+        if self.admin_group_pubkeys.is_empty()
+            || !self.admin_group_pubkeys.contains(&approver_pk_hex)
         {
             return Err(Error::Crypto(
                 "Approver is not an authorized Admin of this group".to_string(),
@@ -541,6 +547,11 @@ impl AdminAuthManager {
         let req_eph_pk = X25519PublicKey::from(&req_eph_secret);
         let approver_eph_pk = X25519PublicKey::from(approver_eph_pk_bytes);
         let shared = req_eph_secret.diffie_hellman(&approver_eph_pk);
+        if !shared.was_contributory() {
+            return Err(Error::Crypto(
+                "Non-contributory X25519 public key in 2FA approval".to_string(),
+            ));
+        }
         let mut sym_key = derive_2fa_transport_key(
             shared.as_bytes(),
             req_eph_pk.as_bytes(),

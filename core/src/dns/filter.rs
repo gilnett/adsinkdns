@@ -528,7 +528,10 @@ impl DnsFilterEngine {
 
     pub fn add_block_rule(&mut self, domain: &str) {
         let cleaned = normalize_domain(domain);
-        if cleaned.is_empty() {
+        if cleaned.is_empty()
+            || !is_valid_host_domain(&cleaned)
+            || is_ignorable_host_entry(&cleaned)
+        {
             return;
         }
         if let Some(existing) = self.custom_domains.iter_mut().find(|r| r.domain == cleaned) {
@@ -1075,15 +1078,41 @@ impl DnsFilterEngine {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let tmp_path = path.with_extension("bin.tmp");
-        let mut file = File::create(&tmp_path)?;
+        let pid = std::process::id();
+        let tmp_name = format!(
+            "{}.{}.{}.tmp",
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("filter_index.bin"),
+            pid,
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        );
+        let tmp_path = path.with_file_name(tmp_name);
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)?;
         file.write_all(&buf)?;
         file.sync_all()?;
         drop(file);
-        if path.exists() {
-            let _ = fs::remove_file(path);
+        if let Err(err) = fs::rename(&tmp_path, path) {
+            // Windows fs::rename may fail if destination already exists; only remove & retry then.
+            if err.kind() == std::io::ErrorKind::AlreadyExists
+                || err.kind() == std::io::ErrorKind::PermissionDenied
+            {
+                let _ = fs::remove_file(path);
+                if let Err(err2) = fs::rename(&tmp_path, path) {
+                    let _ = fs::remove_file(&tmp_path);
+                    return Err(Error::Io(err2));
+                }
+            } else {
+                let _ = fs::remove_file(&tmp_path);
+                return Err(Error::Io(err));
+            }
         }
-        fs::rename(&tmp_path, path)?;
         Ok(())
     }
 
@@ -1091,6 +1120,15 @@ impl DnsFilterEngine {
     /// cryptographically intact (BLAKE3 trailer verified). Returns `Ok(false)`
     /// if missing or corrupted so callers can trigger a clean rebuild.
     pub fn load_binary_index(&mut self, path: &Path) -> Result<bool> {
+        const MAX_BINARY_INDEX_BYTES: u64 = 64 * 1024 * 1024;
+        let meta = match fs::metadata(path) {
+            Ok(m) => m,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(err) => return Err(Error::Io(err)),
+        };
+        if meta.len() > MAX_BINARY_INDEX_BYTES {
+            return Ok(false);
+        }
         let bytes = match fs::read(path) {
             Ok(b) => b,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
@@ -1307,16 +1345,23 @@ impl DnsFilterEngine {
 
     fn lookup_active_tag(&self, domain: &str) -> Option<u16> {
         let mut current = domain;
+        let mut first_match: Option<u16> = None;
         loop {
             let hash = domain_hash64(current);
             if let Ok(idx) = self.active_hashes.binary_search(&hash) {
-                return Some(self.active_tags[idx]);
+                let tag = self.active_tags[idx];
+                if tag == TAG_CUSTOM_RULE {
+                    return Some(TAG_CUSTOM_RULE);
+                }
+                if first_match.is_none() {
+                    first_match = Some(tag);
+                }
             }
             match current.find('.') {
                 Some(dot_idx) if dot_idx + 1 < current.len() => {
                     current = &current[dot_idx + 1..];
                 }
-                _ => return None,
+                _ => return first_match,
             }
         }
     }
@@ -1479,19 +1524,15 @@ pub fn validate_custom_filter_url(raw: &str) -> Result<String> {
         ));
     }
 
-    if !trimmed.starts_with("https://") {
+    if trimmed.len() < 8 || !trimmed[..8].eq_ignore_ascii_case("https://") {
         return Err(Error::MalformedPayload(
             "Custom filter URL must use https:// scheme".to_string(),
         ));
     }
 
     let after_scheme = &trimmed["https://".len()..];
-    let authority = after_scheme.split('/').next().unwrap_or("");
-    if authority.is_empty()
-        || authority.contains('@')
-        || authority.contains('?')
-        || authority.contains('#')
-    {
+    let authority = after_scheme.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
         return Err(Error::MalformedPayload(
             "Custom filter URL has invalid authority or forbidden userinfo".to_string(),
         ));
@@ -1501,6 +1542,33 @@ pub fn validate_custom_filter_url(raw: &str) -> Result<String> {
         return Err(Error::MalformedPayload(
             "Custom filter URL has invalid host or port".to_string(),
         ));
+    }
+
+    // SSRF guard: reject loopback, private/RFC1918, link-local, CGNAT, ULA, and local hostnames
+    let raw_host = if let Some(rest) = authority.strip_prefix('[') {
+        rest.split(']').next().unwrap_or("")
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    let lower_host = raw_host.to_ascii_lowercase();
+    if lower_host == "localhost"
+        || lower_host.ends_with(".localhost")
+        || lower_host.ends_with(".local")
+        || lower_host.ends_with(".lan")
+    {
+        return Err(Error::MalformedPayload(
+            "Custom filter URL cannot target local or loopback hosts".to_string(),
+        ));
+    }
+    if let Ok(ip) = raw_host.parse::<std::net::IpAddr>() {
+        if crate::net::LanRouteFilter::evaluate_destination(&ip)
+            == crate::net::RouteAction::DirectBypass
+        {
+            return Err(Error::MalformedPayload(
+                "Custom filter URL cannot target private, loopback, or link-local IP addresses"
+                    .to_string(),
+            ));
+        }
     }
 
     Ok(trimmed.to_string())
@@ -1906,12 +1974,14 @@ mod tests {
             validate_custom_filter_url("  https://adaway.org/hosts.txt  ").expect("valid https"),
             "https://adaway.org/hosts.txt"
         );
-        assert!(validate_custom_filter_url("https://[::1]:8443/list.txt").is_ok());
+        assert!(validate_custom_filter_url("HTTPS://adaway.org/hosts.txt").is_ok());
+        assert!(validate_custom_filter_url("https://[2606:4700:4700::1111]:8443/list.txt").is_ok());
 
         for bad in [
             "",
             "http://adaway.org/hosts.txt",
-            "HTTPS://adaway.org/hosts.txt",
+            "https://[::1]:8443/list.txt",
+            "https://127.0.0.1/list.txt",
             "javascript:alert(1)",
             "file:///etc/passwd",
             "data:text/plain,evil",
