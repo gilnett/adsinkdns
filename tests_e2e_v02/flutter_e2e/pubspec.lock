@@ -7,7 +7,7 @@ packages:
       path: "../../app"
       relative: true
     source: path
-    version: "0.2.2+4"
+    version: "0.3.0+5"
   args:
     dependency: transitive
     description:
