@@ -21,6 +21,35 @@ part 'tabs/v030_extra_cards.dart';
 part 'widgets/common_controls.dart';
 part 'widgets/painters.dart';
 
+/// Builds the elevated PowerShell script that routes Windows active network
+/// adapters strictly through the local AdSinkDNS loopback listener
+/// (`127.0.0.1` IPv4 and `::1` IPv6) with zero external fallback DNS servers,
+/// or restores DHCP DNS when disabled.
+@visibleForTesting
+String buildWindowsSystemDnsScript({required bool enable}) {
+  return enable
+      ? r'''
+$adapters = Get-NetAdapter | Where-Object { $_.Status -eq 'Up' }
+foreach ($a in $adapters) {
+    Set-DnsClientServerAddress -InterfaceIndex $a.ifIndex -ServerAddresses @('127.0.0.1','::1') -ErrorAction SilentlyContinue
+    netsh interface ipv4 set dnsservers name="$($a.Name)" static 127.0.0.1 primary validate=no | Out-Null
+    netsh interface ipv6 set dnsservers name="$($a.Name)" static ::1 primary validate=no | Out-Null
+}
+Clear-DnsClientCache -ErrorAction SilentlyContinue
+ipconfig /flushdns | Out-Null
+'''
+      : r'''
+$adapters = Get-NetAdapter | Where-Object { $_.Status -eq 'Up' }
+foreach ($a in $adapters) {
+    Set-DnsClientServerAddress -InterfaceIndex $a.ifIndex -ResetServerAddresses -ErrorAction SilentlyContinue
+    netsh interface ipv4 set dnsservers name="$($a.Name)" dhcp | Out-Null
+    netsh interface ipv6 set dnsservers name="$($a.Name)" dhcp | Out-Null
+}
+Clear-DnsClientCache -ErrorAction SilentlyContinue
+ipconfig /flushdns | Out-Null
+''';
+}
+
 Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
   final startedAtBoot = args.contains('--startup');
@@ -671,28 +700,7 @@ class _AdSinkDnsAppState extends State<AdSinkDnsApp>
     }
 
     final targetEnable = !_systemDnsRouted;
-    final scriptBody = targetEnable
-        ? r'''
-$adapters = Get-NetAdapter | Where-Object { $_.Status -eq 'Up' }
-foreach ($a in $adapters) {
-    Set-DnsClientServerAddress -InterfaceIndex $a.ifIndex -ServerAddresses @('127.0.0.1','::1','1.1.1.1') -ErrorAction SilentlyContinue
-    netsh interface ipv4 set dnsservers name="$($a.Name)" static 127.0.0.1 primary validate=no | Out-Null
-    netsh interface ipv4 add dnsservers name="$($a.Name)" 1.1.1.1 index=2 validate=no | Out-Null
-    netsh interface ipv6 set dnsservers name="$($a.Name)" static ::1 primary validate=no | Out-Null
-}
-Clear-DnsClientCache -ErrorAction SilentlyContinue
-ipconfig /flushdns | Out-Null
-'''
-        : r'''
-$adapters = Get-NetAdapter | Where-Object { $_.Status -eq 'Up' }
-foreach ($a in $adapters) {
-    Set-DnsClientServerAddress -InterfaceIndex $a.ifIndex -ResetServerAddresses -ErrorAction SilentlyContinue
-    netsh interface ipv4 set dnsservers name="$($a.Name)" dhcp | Out-Null
-    netsh interface ipv6 set dnsservers name="$($a.Name)" dhcp | Out-Null
-}
-Clear-DnsClientCache -ErrorAction SilentlyContinue
-ipconfig /flushdns | Out-Null
-''';
+    final scriptBody = buildWindowsSystemDnsScript(enable: targetEnable);
 
     final utf16LeBytes = <int>[];
     for (final unit in scriptBody.codeUnits) {

@@ -91,5 +91,44 @@ void main() {
         expect(mainDart, isNot(contains('.ps1')));
       },
     );
+
+    test(
+      'Windows system DNS routing uses strictly loopback (127.0.0.1 / ::1) with zero external fallback DNS',
+      () {
+        final mainDart = File('lib/main.dart').readAsStringSync();
+        expect(
+          mainDart,
+          isNot(contains('1.1.1.1')),
+          reason:
+              'External secondary DNS (1.1.1.1) triggers Chromium DoH auto-upgrade and Windows failover bypass',
+        );
+        expect(mainDart, isNot(contains('1.0.0.1')));
+        expect(mainDart, isNot(contains('8.8.8.8')));
+        expect(mainDart, isNot(contains('8.8.4.4')));
+        expect(mainDart, isNot(contains('9.9.9.9')));
+        expect(
+          mainDart,
+          isNot(contains('index=2')),
+          reason: 'No secondary external DNS server may be added via netsh',
+        );
+
+        final enableScript = buildWindowsSystemDnsScript(enable: true);
+        expect(enableScript, contains("@('127.0.0.1','::1')"));
+        expect(enableScript, contains('static 127.0.0.1 primary'));
+        expect(enableScript, contains('static ::1 primary'));
+        expect(enableScript, contains('Clear-DnsClientCache'));
+        expect(enableScript, contains('ipconfig /flushdns'));
+        expect(enableScript, isNot(contains('1.1.1.1')));
+        expect(enableScript, isNot(contains('index=2')));
+
+        final disableScript = buildWindowsSystemDnsScript(enable: false);
+        expect(disableScript, contains('-ResetServerAddresses'));
+        expect(disableScript, contains('ipv4 set dnsservers'));
+        expect(disableScript, contains('ipv6 set dnsservers'));
+        expect(disableScript, contains('dhcp'));
+        expect(disableScript, contains('Clear-DnsClientCache'));
+        expect(disableScript, contains('ipconfig /flushdns'));
+      },
+    );
   });
 }
