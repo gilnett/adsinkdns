@@ -694,7 +694,10 @@ extension _OnboardingAndAuthUI on _AdSinkDnsAppState {
                 onTap: () async {
                   final eng = widget.engine;
                   if (eng == null) {
-                    _updateState(() => _isAdminLocked = false);
+                    _showStatusBanner(
+                      'Cannot unlock: native engine unavailable',
+                      isError: true,
+                    );
                     return;
                   }
                   try {

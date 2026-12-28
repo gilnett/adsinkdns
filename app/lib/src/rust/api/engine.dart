@@ -334,6 +334,19 @@ class AdSinkDnsEngine {
     RustLib.instance.callJson('shutdown', <String, Object?>{
       'engine_id': _engineId,
     });
+
+    if (!_stateController.isClosed) {
+      await _stateController.close();
+    }
+    if (!_logsController.isClosed) {
+      await _logsController.close();
+    }
+    if (!_transferController.isClosed) {
+      await _transferController.close();
+    }
+    if (!_messagesController.isClosed) {
+      await _messagesController.close();
+    }
   }
 
   Future<QrPayloadDto> createQrPayload() async {

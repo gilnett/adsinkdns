@@ -46,11 +46,11 @@ extension _V030ExtraCardsUI on _AdSinkDnsAppState {
       );
       final normalizedLatest =
           latestTag.startsWith('v') ? latestTag.substring(1) : latestTag;
-      final isUpToDate = normalizedLatest == _appVersion;
+      final hasUpdate = _isNewerSemVer(normalizedLatest, _appVersion);
       _updateState(() {
-        _updateCheckStatus = isUpToDate
+        _updateCheckStatus = !hasUpdate
             ? 'Up to date (v$_appVersion)'
-            : 'Update available: $latestTag (${hasChecksums ? 'SHA256SUMS verified asset present' : 'verify checksum manually'})';
+            : 'Update available: $latestTag (${hasChecksums ? 'SHA256SUMS.txt asset listed; verify locally' : 'verify checksum manually'})';
       });
     } catch (e) {
       _updateState(() {
@@ -65,6 +65,25 @@ extension _V030ExtraCardsUI on _AdSinkDnsAppState {
         });
       }
     }
+  }
+
+  bool _isNewerSemVer(String latest, String current) {
+    final lParts = latest.split('+').first.split('-').first.split('.');
+    final cParts = current.split('+').first.split('-').first.split('.');
+    if (lParts.length < 3 || cParts.length < 3) {
+      return false;
+    }
+    for (var i = 0; i < 3; i++) {
+      final lVal = int.tryParse(lParts[i]);
+      final cVal = int.tryParse(cParts[i]);
+      if (lVal == null || cVal == null) {
+        return false;
+      }
+      if (lVal != cVal) {
+        return lVal > cVal;
+      }
+    }
+    return false;
   }
 
   Widget _buildReleaseUpdaterCard() {

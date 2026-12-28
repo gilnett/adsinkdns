@@ -1017,6 +1017,7 @@ ipconfig /flushdns | Out-Null
     _elevCode2faController.dispose();
     _elevApprovalJsonController.dispose();
     _elevRequestJsonController.dispose();
+    _allowlistInputController.dispose();
     super.dispose();
   }
 
