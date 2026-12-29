@@ -183,3 +183,48 @@ jobs:
               --generate-notes \
               --repo "${{ github.repository }}"
           fi
+
+      - name: Publish Draft Codeberg Release
+        shell: bash
+        env:
+          CODEBERG_TOKEN: ${{ secrets.CODEBERG_TOKEN }}
+          TAG: ${{ steps.release_tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ -z "$CODEBERG_TOKEN" ]; then
+            echo "CODEBERG_TOKEN secret is not set; skipping Codeberg draft release sync."
+            exit 0
+          fi
+
+          API="https://codeberg.org/api/v1/repos/gilnett/adsinkdns/releases"
+          AUTH="Authorization: token $CODEBERG_TOKEN"
+
+          RELEASE_ID=$(curl --fail-with-body -sS -H "$AUTH" "$API?limit=50" \
+            | jq -r --arg tag "$TAG" '.[] | select(.tag_name == $tag) | .id' | head -n 1)
+
+          if [ -z "$RELEASE_ID" ]; then
+            PAYLOAD=$(jq -n --arg tag "$TAG" --arg name "AdSinkDNS $TAG" \
+              '{tag_name: $tag, name: $name, draft: true, prerelease: false}')
+            RELEASE_ID=$(curl --fail-with-body -sS -X POST "$API" \
+              -H "$AUTH" \
+              -H "Content-Type: application/json" \
+              -d "$PAYLOAD" | jq -r '.id')
+          fi
+
+          if [ -z "$RELEASE_ID" ] || [ "$RELEASE_ID" = "null" ]; then
+            echo "Failed to resolve or create Codeberg draft release for $TAG" >&2
+            exit 1
+          fi
+
+          EXISTING_ASSETS=$(curl --fail-with-body -sS -H "$AUTH" "$API/$RELEASE_ID/assets")
+          for FILE in final-assets/*; do
+            NAME=$(basename "$FILE")
+            OLD_ID=$(echo "$EXISTING_ASSETS" | jq -r --arg n "$NAME" '.[] | select(.name == $n) | .id' | head -n 1)
+            if [ -n "$OLD_ID" ] && [ "$OLD_ID" != "null" ]; then
+              curl --fail-with-body -sS -X DELETE -H "$AUTH" "$API/$RELEASE_ID/assets/$OLD_ID" >/dev/null
+            fi
+            curl --fail-with-body -sS -X POST "$API/$RELEASE_ID/assets?name=$NAME" \
+              -H "$AUTH" \
+              -F "attachment=@$FILE" >/dev/null
+            echo "Uploaded $NAME to Codeberg draft release $TAG (id=$RELEASE_ID)"
+          done
