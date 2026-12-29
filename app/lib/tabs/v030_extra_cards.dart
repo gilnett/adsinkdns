@@ -4,10 +4,10 @@ const int _maxReleaseResponseBytes = 256 * 1024;
 
 extension _V030ExtraCardsUI on _AdSinkDnsAppState {
   Future<void> _checkForUpdatesOptIn() async {
-    if (_isCheckingUpdates) return;
+    if (_isAndroid || _isCheckingUpdates) return;
     _updateState(() {
       _isCheckingUpdates = true;
-      _updateCheckStatus = 'Checking Codeberg Releases...';
+      _updateCheckStatus = 'Checking GitHub Releases...';
     });
     final client = HttpClient();
     client.connectionTimeout = const Duration(seconds: 8);
@@ -15,11 +15,11 @@ extension _V030ExtraCardsUI on _AdSinkDnsAppState {
       final req = await client
           .getUrl(
             Uri.parse(
-              'https://codeberg.org/api/v1/repos/gilnett/adsinkdns/releases/latest',
+              'https://api.github.com/repos/gilnett/adsinkdns/releases/latest',
             ),
           )
           .timeout(const Duration(seconds: 10));
-      req.headers.set(HttpHeaders.acceptHeader, 'application/json');
+      req.headers.set(HttpHeaders.acceptHeader, 'application/vnd.github+json');
       req.headers.set(HttpHeaders.userAgentHeader, 'AdSinkDNS/$_appVersion');
       final res = await req.close().timeout(const Duration(seconds: 10));
       if (res.statusCode != 200) {
@@ -37,21 +37,67 @@ extension _V030ExtraCardsUI on _AdSinkDnsAppState {
       if (decoded is! Map<String, dynamic>) {
         throw const FormatException('Unexpected release response format');
       }
-      final latestTag = (decoded['tag_name'] ?? '').toString().trim();
-      final assets = (decoded['assets'] as List<dynamic>? ?? const <dynamic>[]);
-      final hasChecksums = assets.any(
-        (a) =>
-            a is Map<String, dynamic> &&
-            (a['name'] ?? '').toString().toUpperCase() == 'SHA256SUMS.TXT',
+      final info = parseGitHubReleasePayload(
+        decoded,
+        currentVersion: _appVersion,
       );
-      final normalizedLatest =
-          latestTag.startsWith('v') ? latestTag.substring(1) : latestTag;
-      final hasUpdate = _isNewerSemVer(normalizedLatest, _appVersion);
       _updateState(() {
-        _updateCheckStatus = !hasUpdate
+        _updateCheckStatus = !info.hasUpdate
             ? 'Up to date (v$_appVersion)'
-            : 'Update available: $latestTag (${hasChecksums ? 'SHA256SUMS.txt asset listed; verify locally' : 'verify checksum manually'})';
+            : 'Update available: ${info.latestTag} (${info.hasChecksums ? 'SHA256SUMS.txt asset listed; verify locally' : 'verify checksum manually'})';
       });
+      if (info.hasUpdate && mounted) {
+        final targetUrl = info.downloadUrl;
+        final openConfirmed = await showDialog<bool>(
+          context: context,
+          builder: (BuildContext dialogContext) {
+            return AlertDialog(
+              backgroundColor: _bgCard,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+                side: BorderSide(color: _borderSubtle),
+              ),
+              title: Text(
+                'Update Available (${info.latestTag})',
+                style: TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                  color: _textMain,
+                ),
+              ),
+              content: Text(
+                'A newer version of AdSinkDNS is available on GitHub Releases.\n\n'
+                'Current version: v$_appVersion\n'
+                'Latest release: ${info.latestTag}\n'
+                '${info.hasChecksums ? 'SHA256SUMS.txt is published with this release for local verification.' : 'Verify the installer checksum manually on GitHub.'}\n\n'
+                'Open the GitHub release installer in your browser?',
+                style: TextStyle(fontSize: 12.5, color: _textSub, height: 1.4),
+              ),
+              actions: <Widget>[
+                TextButton(
+                  onPressed: () => Navigator.of(dialogContext).pop(false),
+                  child: Text('Cancel', style: TextStyle(color: _textSub)),
+                ),
+                ElevatedButton(
+                  onPressed: targetUrl == null
+                      ? null
+                      : () => Navigator.of(dialogContext).pop(true),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: _greenMain,
+                    foregroundColor: const Color(0xFF0A0D0E),
+                  ),
+                  child: const Text('Open on GitHub'),
+                ),
+              ],
+            );
+          },
+        );
+        if (openConfirmed == true &&
+            targetUrl != null &&
+            isTrustedGitHubReleaseUrl(targetUrl)) {
+          await _openExternalUrl(targetUrl);
+        }
+      }
     } catch (e) {
       _updateState(() {
         _updateCheckStatus = 'Update check failed: $e';
@@ -67,26 +113,8 @@ extension _V030ExtraCardsUI on _AdSinkDnsAppState {
     }
   }
 
-  bool _isNewerSemVer(String latest, String current) {
-    final lParts = latest.split('+').first.split('-').first.split('.');
-    final cParts = current.split('+').first.split('-').first.split('.');
-    if (lParts.length < 3 || cParts.length < 3) {
-      return false;
-    }
-    for (var i = 0; i < 3; i++) {
-      final lVal = int.tryParse(lParts[i]);
-      final cVal = int.tryParse(cParts[i]);
-      if (lVal == null || cVal == null) {
-        return false;
-      }
-      if (lVal != cVal) {
-        return lVal > cVal;
-      }
-    }
-    return false;
-  }
-
   Widget _buildReleaseUpdaterCard() {
+    if (_isAndroid) return const SizedBox.shrink();
     return Container(
       margin: const EdgeInsets.only(bottom: 9),
       padding: const EdgeInsets.all(14),

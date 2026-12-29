@@ -32,13 +32,15 @@ void main() {
 
     test('release checker uses SemVer comparison and honest SHA256SUMS wording', () {
       final src = File('lib/tabs/v030_extra_cards.dart').readAsStringSync();
+      final helperSrc =
+          File('lib/utils/github_release_updater.dart').readAsStringSync();
       expect(
         src.contains('SHA256SUMS verified asset present'),
         isFalse,
         reason: 'UI must not claim SHA256SUMS is cryptographically verified when only filename is checked',
       );
       expect(
-        src.contains('_isNewerSemVer('),
+        helperSrc.contains('isNewerSemVer('),
         isTrue,
         reason: 'Update checker must compare SemVer numerically rather than string equality',
       );

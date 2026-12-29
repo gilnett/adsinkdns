@@ -596,7 +596,6 @@ extension _SyncAndSettingsTabsUI on _AdSinkDnsAppState {
             ),
           ),
         ),
-        _buildReleaseUpdaterCard(),
         _buildSupportCard(),
         const SizedBox(height: 8),
         _buildDiagnosticsPanel(),
