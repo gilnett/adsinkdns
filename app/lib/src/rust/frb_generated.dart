@@ -3,6 +3,7 @@ import 'dart:ffi' as ffi;
 import 'dart:io';
 
 import 'package:ffi/ffi.dart';
+import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 import 'api/dto.dart';
@@ -71,6 +72,13 @@ class RustLib {
   static ffi.DynamicLibrary _openDefaultDynamicLibrary() {
     if (Platform.isAndroid) {
       return ffi.DynamicLibrary.open('libadsinkdns_bridge.so');
+    }
+
+    if (!kDebugMode) {
+      final exeDir = File(Platform.resolvedExecutable).parent.path;
+      final pinnedPath =
+          '$exeDir${Platform.pathSeparator}adsinkdns_bridge.dll';
+      return ffi.DynamicLibrary.open(pinnedPath);
     }
 
     final candidates = <String>[

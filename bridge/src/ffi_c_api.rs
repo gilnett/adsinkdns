@@ -977,19 +977,17 @@ pub unsafe extern "C" fn adsinkdns_ffi_json_call(
         Err(err) => err_json(err),
     };
 
-    let mut bytes = serde_json::to_vec(&envelope)
+    let bytes = serde_json::to_vec(&envelope)
         .unwrap_or_else(|_| b"{\"ok\":false,\"error_kind\":\"MalformedPayload\",\"error\":\"MalformedPayload: serialization failure\"}".to_vec());
-    bytes.shrink_to_fit();
-    let len = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
+    let boxed: Box<[u8]> = bytes.into_boxed_slice();
+    let len = u32::try_from(boxed.len()).unwrap_or(u32::MAX);
     if !out_len.is_null() {
         // SAFETY: `out_len` was checked non-null and caller guarantees it is writable and aligned.
         unsafe {
             *out_len = len;
         }
     }
-    let ptr = bytes.as_mut_ptr();
-    std::mem::forget(bytes);
-    ptr
+    Box::into_raw(boxed) as *mut u8
 }
 
 /// Frees a byte buffer returned by [`adsinkdns_ffi_json_call`].
@@ -1001,9 +999,9 @@ pub unsafe extern "C" fn adsinkdns_ffi_free_buf(ptr: *mut u8, len: u32) {
     if !ptr.is_null() && len > 0 {
         let len_usize = len as usize;
         // SAFETY: Caller guarantees `(ptr, len)` was returned by `adsinkdns_ffi_json_call`
-        // (after `shrink_to_fit`, so capacity == length) and has not been freed yet.
+        // via `Box::into_raw(bytes.into_boxed_slice())` and has not been freed yet.
         unsafe {
-            let _ = Vec::from_raw_parts(ptr, len_usize, len_usize);
+            let _ = Box::from_raw(std::ptr::slice_from_raw_parts_mut(ptr, len_usize));
         }
     }
 }

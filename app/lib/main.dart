@@ -33,21 +33,21 @@ String buildWindowsSystemDnsScript({required bool enable}) {
 $adapters = Get-NetAdapter | Where-Object { $_.Status -eq 'Up' }
 foreach ($a in $adapters) {
     Set-DnsClientServerAddress -InterfaceIndex $a.ifIndex -ServerAddresses @('127.0.0.1','::1') -ErrorAction SilentlyContinue
-    netsh interface ipv4 set dnsservers name="$($a.Name)" static 127.0.0.1 primary validate=no | Out-Null
-    netsh interface ipv6 set dnsservers name="$($a.Name)" static ::1 primary validate=no | Out-Null
+    & "$env:SystemRoot\System32\netsh.exe" interface ipv4 set dnsservers name="$($a.Name)" static 127.0.0.1 primary validate=no | Out-Null
+    & "$env:SystemRoot\System32\netsh.exe" interface ipv6 set dnsservers name="$($a.Name)" static ::1 primary validate=no | Out-Null
 }
 Clear-DnsClientCache -ErrorAction SilentlyContinue
-ipconfig /flushdns | Out-Null
+& "$env:SystemRoot\System32\ipconfig.exe" /flushdns | Out-Null
 '''
       : r'''
 $adapters = Get-NetAdapter | Where-Object { $_.Status -eq 'Up' }
 foreach ($a in $adapters) {
     Set-DnsClientServerAddress -InterfaceIndex $a.ifIndex -ResetServerAddresses -ErrorAction SilentlyContinue
-    netsh interface ipv4 set dnsservers name="$($a.Name)" dhcp | Out-Null
-    netsh interface ipv6 set dnsservers name="$($a.Name)" dhcp | Out-Null
+    & "$env:SystemRoot\System32\netsh.exe" interface ipv4 set dnsservers name="$($a.Name)" dhcp | Out-Null
+    & "$env:SystemRoot\System32\netsh.exe" interface ipv6 set dnsservers name="$($a.Name)" dhcp | Out-Null
 }
 Clear-DnsClientCache -ErrorAction SilentlyContinue
-ipconfig /flushdns | Out-Null
+& "$env:SystemRoot\System32\ipconfig.exe" /flushdns | Out-Null
 ''';
 }
 
@@ -677,11 +677,16 @@ class _AdSinkDnsAppState extends State<AdSinkDnsApp>
     }
   }
 
+  String _windowsSystem32Binary(String relativePath) {
+    final sysRoot = Platform.environment['SystemRoot'] ?? r'C:\Windows';
+    return '$sysRoot\\System32\\$relativePath';
+  }
+
   Future<void> _checkWindowsSystemDnsState() async {
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.windows) return;
     try {
       final res = await Process.run(
-        'ipconfig.exe',
+        _windowsSystem32Binary('ipconfig.exe'),
         const <String>['/all'],
       );
       final out = res.stdout.toString();
@@ -711,16 +716,18 @@ class _AdSinkDnsAppState extends State<AdSinkDnsApp>
       utf16LeBytes.add((unit >> 8) & 0xFF);
     }
     final encodedCmd = base64Encode(utf16LeBytes);
+    final psExe = _windowsSystem32Binary(r'WindowsPowerShell\v1.0\powershell.exe');
+    final escapedPsExe = psExe.replaceAll("'", "''");
 
     try {
       await Process.run(
-        'powershell.exe',
+        psExe,
         <String>[
           '-NoProfile',
           '-ExecutionPolicy',
           'Bypass',
           '-Command',
-          'Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList \'-NoProfile -NonInteractive -EncodedCommand $encodedCmd\'',
+          "Start-Process -FilePath '$escapedPsExe' -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList '-NoProfile -NonInteractive -EncodedCommand $encodedCmd'",
         ],
       );
       await _checkWindowsSystemDnsState();

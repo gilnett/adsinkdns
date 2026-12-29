@@ -91,7 +91,6 @@ struct ApprovalBundlePlaintext {
     admin_group_pubkeys: Vec<String>,
     email_hash: [u8; 32],
     password_commitment: [u8; 32],
-    code_2fa: String,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -142,6 +141,11 @@ impl AdminAuthManager {
         remember_unlock: bool,
         now_unix: u64,
     ) -> Result<EncryptedAdminVault> {
+        if self.is_locked {
+            return Err(Error::Crypto(
+                "Admin account is locked; unlock before modifying Admin setup".to_string(),
+            ));
+        }
         if self.link_mode == AdminRoleLinkMode::Managed && !self.is_admin {
             return Err(Error::Crypto(
                 "Managed user cannot create a standalone Admin without 2FA approval".to_string(),
@@ -192,6 +196,22 @@ impl AdminAuthManager {
         admin_pubkey_hex: &str,
         own_device_id: &str,
     ) -> Result<()> {
+        if self.is_locked {
+            return Err(Error::Crypto(
+                "Device is locked; unlock Admin before changing link mode".to_string(),
+            ));
+        }
+        if self.is_admin {
+            return Err(Error::Crypto(
+                "Active Admin device cannot join as a managed User".to_string(),
+            ));
+        }
+        if self.link_mode == AdminRoleLinkMode::Managed {
+            return Err(Error::Crypto(
+                "Device is already a managed User; Admin approval or authorized reset is required"
+                    .to_string(),
+            ));
+        }
         let trimmed_pk = admin_pubkey_hex.trim().to_ascii_lowercase();
         if trimmed_pk.len() != 64 || !trimmed_pk.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(Error::MalformedPayload(
@@ -219,6 +239,11 @@ impl AdminAuthManager {
     }
 
     pub fn set_device_role_direct(&mut self, role: &str) -> Result<()> {
+        if self.is_locked {
+            return Err(Error::Crypto(
+                "Admin account is locked; unlock before changing device role".to_string(),
+            ));
+        }
         let normalized = role.trim().to_ascii_lowercase();
         if normalized == "user" {
             self.is_admin = false;
@@ -369,7 +394,7 @@ impl AdminAuthManager {
         let mut nonce = [0u8; 16];
         OsRng.fill_bytes(&mut nonce);
 
-        let password_commitment = compute_password_commitment(&clean_email, password);
+        let password_commitment = compute_password_commitment(&clean_email, password, &nonce)?;
         let mut req = AdminElevationRequest {
             requester_device_id,
             requester_pubkey,
@@ -440,7 +465,8 @@ impl AdminAuthManager {
             &request.requester_ephemeral_pk,
             approver_eph_pk.as_bytes(),
             &request.nonce,
-        );
+            &code_2fa,
+        )?;
 
         let mut ephemeral_nonce = [0u8; 12];
         OsRng.fill_bytes(&mut ephemeral_nonce);
@@ -449,7 +475,6 @@ impl AdminAuthManager {
             admin_group_pubkeys: self.admin_group_pubkeys.clone(),
             email_hash: *blake3::hash(vault.email.as_bytes()).as_bytes(),
             password_commitment: request.password_commitment,
-            code_2fa: code_2fa.clone(),
         };
         let bundle_json = serde_json::to_vec(&bundle)
             .map_err(|e| Error::Crypto(format!("Serialize 2FA bundle failed: {e}")))?;
@@ -557,20 +582,28 @@ impl AdminAuthManager {
             req_eph_pk.as_bytes(),
             &approver_eph_pk_bytes,
             &approval.nonce,
-        );
+            params.code_2fa.trim(),
+        )?;
 
         let cipher = ChaCha20Poly1305::new(Key::from_slice(&sym_key));
         sym_key.zeroize();
         let aad = build_aad(ADMIN_2FA_AAD_PREFIX, &own_device_id);
-        let plaintext = cipher
-            .decrypt(
-                Nonce::from_slice(&approval.ephemeral_nonce),
-                Payload {
-                    msg: ciphertext,
-                    aad: &aad,
-                },
-            )
-            .map_err(|_| Error::Crypto("2FA bundle decryption failed".to_string()))?;
+        let plaintext = match cipher.decrypt(
+            Nonce::from_slice(&approval.ephemeral_nonce),
+            Payload {
+                msg: ciphertext,
+                aad: &aad,
+            },
+        ) {
+            Ok(pt) => pt,
+            Err(_) => {
+                self.failed_attempts = self.failed_attempts.saturating_add(1);
+                if self.failed_attempts >= MAX_UNLOCK_FAILURES {
+                    self.consumed_2fa_nonces.push(approval.nonce);
+                }
+                return Err(Error::Crypto("2FA bundle decryption failed".to_string()));
+            }
+        };
 
         let bundle: ApprovalBundlePlaintext = serde_json::from_slice(&plaintext)
             .map_err(|e| Error::Crypto(format!("Malformed 2FA bundle JSON: {e}")))?;
@@ -582,17 +615,12 @@ impl AdminAuthManager {
                 "Email mismatch in 2FA completion".to_string(),
             ));
         }
-        let pw_commit = compute_password_commitment(&clean_email, params.password);
+        let pw_commit =
+            compute_password_commitment(&clean_email, params.password, &approval.nonce)?;
         if !constant_time_eq(&pw_commit, &bundle.password_commitment) {
             return Err(Error::Crypto(
                 "Password mismatch in 2FA completion".to_string(),
             ));
-        }
-        if !constant_time_eq(
-            params.code_2fa.trim().as_bytes(),
-            bundle.code_2fa.as_bytes(),
-        ) {
-            return Err(Error::Crypto("Invalid 2FA verification code".to_string()));
         }
 
         self.consumed_2fa_nonces.push(approval.nonce);
@@ -725,23 +753,32 @@ fn derive_2fa_transport_key(
     req_eph_pk: &[u8; 32],
     approver_eph_pk: &[u8; 32],
     nonce: &[u8; 16],
-) -> [u8; 32] {
+    code_2fa: &str,
+) -> Result<[u8; 32]> {
+    let mut code_key = derive_argon2_key(code_2fa.trim(), nonce)?;
     let mut hasher = blake3::Hasher::new();
     hasher.update(ADMIN_2FA_AAD_PREFIX);
     hasher.update(shared_secret);
     hasher.update(req_eph_pk);
     hasher.update(approver_eph_pk);
     hasher.update(nonce);
-    *hasher.finalize().as_bytes()
+    hasher.update(&code_key);
+    code_key.zeroize();
+    Ok(*hasher.finalize().as_bytes())
 }
 
-fn compute_password_commitment(clean_email: &str, password: &str) -> [u8; 32] {
-    let mut hasher = blake3::Hasher::new();
-    hasher.update(b"adsinkdns-pw-commit-v1");
-    hasher.update(clean_email.as_bytes());
-    hasher.update(b":");
-    hasher.update(password.as_bytes());
-    *hasher.finalize().as_bytes()
+fn compute_password_commitment(
+    clean_email: &str,
+    password: &str,
+    nonce: &[u8; 16],
+) -> Result<[u8; 32]> {
+    let mut material = String::with_capacity(clean_email.len() + 1 + password.len());
+    material.push_str(clean_email);
+    material.push(':');
+    material.push_str(password);
+    let out = derive_argon2_key(&material, nonce)?;
+    material.zeroize();
+    Ok(out)
 }
 
 fn build_aad(prefix: &[u8], device_id: &str) -> Vec<u8> {

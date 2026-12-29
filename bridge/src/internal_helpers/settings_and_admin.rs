@@ -181,11 +181,10 @@ pub fn set_admin_remember_unlock_inner(
         .ok_or_else(|| BridgeError::Storage("No encrypted Admin vault found".to_string()))?;
     let dev_id_snap = inner.device_id_str();
     let id_snap = inner.identity_clone();
-    let mut decrypted = adsinkdns_core::crypto::admin_auth::decrypt_admin_vault(
-        &encrypted,
-        &password,
-        &dev_id_snap,
-    )?;
+    let mut decrypted = {
+        let mut auth = inner.admin_auth.write().unwrap_or_else(|p| p.into_inner());
+        auth.unlock_with_password(&encrypted, &password, &dev_id_snap)?
+    };
     decrypted.remember_unlock = true;
     let updated = adsinkdns_core::crypto::admin_auth::encrypt_admin_vault(&decrypted, &password)?;
     inner.store.save_admin_vault(&updated)?;
@@ -242,11 +241,10 @@ pub fn approve_admin_elevation_2fa_inner(
         .ok_or_else(|| BridgeError::Storage("No encrypted Admin vault found".to_string()))?;
     let dev_id_snap = inner.device_id_str();
     let id_snap = inner.identity_clone();
-    let vault = adsinkdns_core::crypto::admin_auth::decrypt_admin_vault(
-        &encrypted,
-        &password,
-        &dev_id_snap,
-    )?;
+    let vault = {
+        let mut auth = inner.admin_auth.write().unwrap_or_else(|p| p.into_inner());
+        auth.unlock_with_password(&encrypted, &password, &dev_id_snap)?
+    };
     let now_unix = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()

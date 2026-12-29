@@ -111,7 +111,6 @@ object BootAutoStartHelper {
             ACTION_MY_PACKAGE_REPLACED -> true
             ACTION_BOOT_COMPLETED,
             ACTION_LOCKED_BOOT_COMPLETED,
-            ACTION_QUICKBOOT_POWERON,
             -> state.launchAtStartup
             else -> false
         }

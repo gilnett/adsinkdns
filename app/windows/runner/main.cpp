@@ -33,6 +33,31 @@ bool IsReparsePointOrSymlink(const std::filesystem::path& p) {
   return false;
 }
 
+std::wstring StripTrailingSeparators(std::wstring s) {
+  while (s.size() > 3 && (s.back() == L'\\' || s.back() == L'/')) {
+    s.pop_back();
+  }
+  return s;
+}
+
+bool HasReparsePointInAncestors(const std::filesystem::path& target) {
+  namespace fs = std::filesystem;
+  if (target.empty()) {
+    return true;
+  }
+  fs::path cur;
+  for (const auto& part : target) {
+    cur /= part;
+    if (cur == target.root_name() || cur == target.root_path()) {
+      continue;
+    }
+    if (IsReparsePointOrSymlink(cur)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 bool IsPathConfinedWithoutSymlinks(const std::filesystem::path& root,
                                    const std::filesystem::path& canon_root,
                                    const std::filesystem::path& rel) {
@@ -107,7 +132,7 @@ int RunInstallUpdateHandoff(const std::wstring& target_dir_str) {
   }
   fs::path self_path(self_path_buf);
   fs::path source_dir = self_path.parent_path();
-  fs::path target_dir(target_dir_str);
+  fs::path target_dir(StripTrailingSeparators(target_dir_str));
 
   // Ask any running AdSinkDNS instance to quit cleanly (including tray mode),
   // remembering whether it was hidden in the systray or visible in foreground.
@@ -154,11 +179,11 @@ int RunInstallUpdateHandoff(const std::wstring& target_dir_str) {
   ::Sleep(300);
 
   std::error_code ec;
-  if (target_dir.empty() || IsReparsePointOrSymlink(target_dir)) {
+  if (target_dir.empty() || HasReparsePointInAncestors(target_dir)) {
     return EXIT_FAILURE;
   }
   fs::create_directories(target_dir, ec);
-  if (ec || IsReparsePointOrSymlink(target_dir)) {
+  if (ec || HasReparsePointInAncestors(target_dir)) {
     return EXIT_FAILURE;
   }
   fs::path canon_src = fs::weakly_canonical(source_dir, ec);

@@ -143,6 +143,27 @@ pub fn unpack_air_gapped_capsule_inner(
     let key = decode_hex_fixed::<KEY_SIZE>(&shared_key_hex, "shared key")?;
     let capsule: QrAirGappedCapsule = serde_json::from_str(&capsule_json)
         .map_err(|e| BridgeError::MalformedPayload(format!("Invalid capsule JSON: {e}")))?;
+    let sender_pk_lower = capsule.sender_pk_hex.trim().to_ascii_lowercase();
+    let own_pk_lower = inner.identity_clone().public_key_hex().to_ascii_lowercase();
+    let trusted_peers = inner.store.load_trusted_peers().unwrap_or_default();
+    let admin_pks = inner
+        .admin_auth
+        .read()
+        .unwrap_or_else(|p| p.into_inner())
+        .admin_group_pubkeys
+        .clone();
+    let is_authorized_sender = sender_pk_lower == own_pk_lower
+        || trusted_peers
+            .iter()
+            .any(|p| p.pk_hex.eq_ignore_ascii_case(&sender_pk_lower))
+        || admin_pks
+            .iter()
+            .any(|pk| pk.eq_ignore_ascii_case(&sender_pk_lower));
+    if !is_authorized_sender {
+        return Err(BridgeError::Crypto(
+            "Air-gapped capsule sender is not a trusted peer or group Admin".to_string(),
+        ));
+    }
     let plain = capsule.unpack_and_decrypt(&key)?;
     Ok(plain)
 }

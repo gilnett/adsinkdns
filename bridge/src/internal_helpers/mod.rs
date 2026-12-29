@@ -819,17 +819,24 @@ pub async fn init_engine_inner_with_options(
     admin_auth_mgr.admin_group_pubkeys = v02_cfg.admin_group_pubkeys.clone();
     admin_auth_mgr.is_admin = v02_cfg.device_role.eq_ignore_ascii_case("admin");
     if admin_auth_mgr.is_admin {
-        if let Ok(Some(_vault)) = store.load_admin_vault() {
-            let unsealed = store
-                .load_admin_session()
-                .ok()
-                .flatten()
-                .is_some_and(|tok| {
-                    admin_auth_mgr
-                        .unseal_session_token(&tok, &identity, &strict_device_id)
-                        .is_ok()
-                });
-            admin_auth_mgr.is_locked = !unsealed;
+        match store.load_admin_vault() {
+            Ok(Some(_vault)) => {
+                let unsealed = store
+                    .load_admin_session()
+                    .ok()
+                    .flatten()
+                    .is_some_and(|tok| {
+                        admin_auth_mgr
+                            .unseal_session_token(&tok, &identity, &strict_device_id)
+                            .is_ok()
+                    });
+                admin_auth_mgr.is_locked = !unsealed;
+            }
+            Ok(None) => {}
+            Err(_) => {
+                // Fail closed if the encrypted Admin vault exists/fails to parse.
+                admin_auth_mgr.is_locked = true;
+            }
         }
     }
 
@@ -1038,7 +1045,11 @@ pub(super) fn spawn_background_filter_hydration(inner: &Arc<EngineInner>) {
 pub(super) fn detect_local_lan_dns_upstreams() -> Vec<SocketAddr> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let Ok(output) = std::process::Command::new("route")
+    let sys_root = std::env::var_os("SystemRoot")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"));
+    let route_exe = sys_root.join("System32").join("route.exe");
+    let Ok(output) = std::process::Command::new(route_exe)
         .args(["PRINT", "0.0.0.0"])
         .creation_flags(CREATE_NO_WINDOW)
         .output()
