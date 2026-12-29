@@ -117,12 +117,15 @@ pub fn get_dashboard_state_inner(
         .collect();
 
     let uptime_secs = now_unix_secs().saturating_sub(inner.started_at_unix_secs);
-    let effective_port = if inner.dns_port == 0 {
-        15353
+    let bound_port = inner.bound_dns_port.load(Ordering::Relaxed);
+    let effective_port = if bound_port > 0 {
+        bound_port
     } else {
         inner.dns_port
     };
-    let dns_listen_addr = if inner.dns53_active.load(Ordering::Relaxed) {
+    let dns_listen_addr = if effective_port == 0 {
+        "unbound".to_string()
+    } else if inner.dns53_active.load(Ordering::Relaxed) {
         format!("127.0.0.1:53 & 127.0.0.1:{effective_port}")
     } else {
         format!("127.0.0.1:{effective_port}")
