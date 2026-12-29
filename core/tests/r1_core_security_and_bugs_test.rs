@@ -224,8 +224,12 @@ fn validate_custom_filter_url_blocks_loopback_rfc1918_and_accepts_query_and_uppe
     }
 
     assert!(
-        validate_custom_filter_url("HTTPS://example.org/lists/ads.txt?v=2").is_ok(),
-        "validate_custom_filter_url must accept uppercase HTTPS and query string"
+        validate_custom_filter_url("HTTPS://example.org/lists/ads.txt").is_ok(),
+        "validate_custom_filter_url must accept uppercase HTTPS"
+    );
+    assert!(
+        validate_custom_filter_url("HTTPS://example.org/lists/ads.txt?v=2").is_err(),
+        "validate_custom_filter_url must reject query strings on user-supplied custom URLs (RC-16)"
     );
 }
 

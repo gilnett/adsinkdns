@@ -8,8 +8,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, ToSocketAddrs};
 
 use crate::crypto::{
-    derive_directional_keys, derive_ecdh_session_key, hash_blake3, DirectionalSessionKeys,
-    EphemeralKeyPair, IdentityKeyPair, SignedEphemeralPublic, KEY_SIZE,
+    derive_directional_keys_with_identities, derive_ecdh_session_key_with_identities, hash_blake3,
+    DirectionalSessionKeys, EphemeralKeyPair, IdentityKeyPair, SignedEphemeralPublic, KEY_SIZE,
 };
 use crate::error::{Error, Result};
 use crate::pairing::sas::compute_sas_code;
@@ -180,16 +180,20 @@ async fn perform_initiator_handshake(
 
     let shared_secret = local_eph.diffie_hellman(&peer_signed.ephemeral_pk)?;
     let transcript_nonce = compute_transcript_nonce(&local_nonce, &peer_nonce);
-    let session_key = derive_ecdh_session_key(
+    let session_key = derive_ecdh_session_key_with_identities(
         &shared_secret,
         &local_signed.ephemeral_pk,
         &peer_signed.ephemeral_pk,
+        &identity.public_key_bytes(),
+        &peer_signed.identity_pk,
         &transcript_nonce,
     );
-    let directional_keys = derive_directional_keys(
+    let directional_keys = derive_directional_keys_with_identities(
         &shared_secret,
         &local_signed.ephemeral_pk,
         &peer_signed.ephemeral_pk,
+        &identity.public_key_bytes(),
+        &peer_signed.identity_pk,
         true,
         &transcript_nonce,
     );
@@ -234,16 +238,20 @@ async fn perform_responder_handshake(
 
     let shared_secret = local_eph.diffie_hellman(&peer_signed.ephemeral_pk)?;
     let transcript_nonce = compute_transcript_nonce(&peer_nonce, &local_nonce);
-    let session_key = derive_ecdh_session_key(
+    let session_key = derive_ecdh_session_key_with_identities(
         &shared_secret,
         &peer_signed.ephemeral_pk,
         &local_signed.ephemeral_pk,
+        &peer_signed.identity_pk,
+        &identity.public_key_bytes(),
         &transcript_nonce,
     );
-    let directional_keys = derive_directional_keys(
+    let directional_keys = derive_directional_keys_with_identities(
         &shared_secret,
         &peer_signed.ephemeral_pk,
         &local_signed.ephemeral_pk,
+        &peer_signed.identity_pk,
+        &identity.public_key_bytes(),
         false,
         &transcript_nonce,
     );

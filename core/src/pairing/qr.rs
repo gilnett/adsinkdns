@@ -248,9 +248,10 @@ impl QrAirGappedCapsule {
     ) -> Result<Self> {
         let cipher = SymmetricCipher::new(symmetric_key);
         let nonce = SymmetricCipher::generate_nonce();
-        let ciphertext = cipher.encrypt(&nonce, data)?;
-        let tag = hash_blake3(&ciphertext);
         let sender_pk_bytes = sender_identity.public_key_bytes();
+        let aad = capsule_aead_aad(QR_PROTOCOL_VERSION, capsule_type, &sender_pk_bytes);
+        let ciphertext = cipher.encrypt_with_aad(&nonce, data, &aad)?;
+        let tag = hash_blake3(&ciphertext);
 
         let transcript = capsule_signing_transcript(
             QR_PROTOCOL_VERSION,
@@ -307,7 +308,8 @@ impl QrAirGappedCapsule {
         IdentityKeyPair::verify(&sender_pk_bytes, &transcript, &sig_bytes)?;
 
         let cipher = SymmetricCipher::new(symmetric_key);
-        cipher.decrypt(&nonce_bytes, &ciphertext)
+        let aad = capsule_aead_aad(self.v, &self.capsule_type, &sender_pk_bytes);
+        cipher.decrypt_with_aad(&nonce_bytes, &ciphertext, &aad)
     }
 
     pub fn unpack_and_decrypt_from(
@@ -328,6 +330,16 @@ impl QrAirGappedCapsule {
     pub fn to_json(&self) -> Result<String> {
         serde_json::to_string(self).map_err(Error::Serialization)
     }
+}
+
+fn capsule_aead_aad(version: u32, capsule_type: &str, sender_pk: &[u8; 32]) -> Vec<u8> {
+    let mut aad = Vec::with_capacity(24 + 4 + 4 + capsule_type.len() + 32);
+    aad.extend_from_slice(b"adsinkdns-capsule-aad-v1");
+    aad.extend_from_slice(&version.to_le_bytes());
+    aad.extend_from_slice(&(capsule_type.len() as u32).to_le_bytes());
+    aad.extend_from_slice(capsule_type.as_bytes());
+    aad.extend_from_slice(sender_pk);
+    aad
 }
 
 mod hex_array {

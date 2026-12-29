@@ -239,16 +239,46 @@ impl SymmetricCipher {
     }
 
     pub fn encrypt(&self, nonce_bytes: &[u8; NONCE_SIZE], plaintext: &[u8]) -> Result<Vec<u8>> {
+        self.encrypt_with_aad(nonce_bytes, plaintext, b"")
+    }
+
+    pub fn encrypt_with_aad(
+        &self,
+        nonce_bytes: &[u8; NONCE_SIZE],
+        plaintext: &[u8],
+        aad: &[u8],
+    ) -> Result<Vec<u8>> {
         let nonce = Nonce::from_slice(nonce_bytes);
         self.cipher
-            .encrypt(nonce, plaintext)
+            .encrypt(
+                nonce,
+                chacha20poly1305::aead::Payload {
+                    msg: plaintext,
+                    aad,
+                },
+            )
             .map_err(|e| Error::Crypto(format!("Encryption error: {e}")))
     }
 
     pub fn decrypt(&self, nonce_bytes: &[u8; NONCE_SIZE], ciphertext: &[u8]) -> Result<Vec<u8>> {
+        self.decrypt_with_aad(nonce_bytes, ciphertext, b"")
+    }
+
+    pub fn decrypt_with_aad(
+        &self,
+        nonce_bytes: &[u8; NONCE_SIZE],
+        ciphertext: &[u8],
+        aad: &[u8],
+    ) -> Result<Vec<u8>> {
         let nonce = Nonce::from_slice(nonce_bytes);
         self.cipher
-            .decrypt(nonce, ciphertext)
+            .decrypt(
+                nonce,
+                chacha20poly1305::aead::Payload {
+                    msg: ciphertext,
+                    aad,
+                },
+            )
             .map_err(|e| Error::Crypto(format!("Decryption error: {e}")))
     }
 
@@ -316,6 +346,66 @@ pub fn derive_directional_keys(
     transcript.extend_from_slice(shared_secret);
     transcript.extend_from_slice(initiator_ephemeral_pk);
     transcript.extend_from_slice(responder_ephemeral_pk);
+    transcript.extend_from_slice(&(salt.len() as u32).to_le_bytes());
+    transcript.extend_from_slice(salt);
+
+    let i2r_key = blake3::derive_key(ECDH_I2R_KEY_CTX, &transcript);
+    let r2i_key = blake3::derive_key(ECDH_R2I_KEY_CTX, &transcript);
+
+    if is_initiator {
+        DirectionalSessionKeys {
+            send_key: i2r_key,
+            recv_key: r2i_key,
+        }
+    } else {
+        DirectionalSessionKeys {
+            send_key: r2i_key,
+            recv_key: i2r_key,
+        }
+    }
+}
+
+pub fn derive_ecdh_session_key_with_identities(
+    shared_secret: &[u8; 32],
+    pk_a: &[u8; 32],
+    pk_b: &[u8; 32],
+    initiator_identity_pk: &[u8; 32],
+    responder_identity_pk: &[u8; 32],
+    salt: &[u8],
+) -> [u8; KEY_SIZE] {
+    let (first_pk, second_pk) = if pk_a <= pk_b {
+        (pk_a, pk_b)
+    } else {
+        (pk_b, pk_a)
+    };
+
+    let mut transcript = Vec::with_capacity(32 * 5 + 4 + salt.len());
+    transcript.extend_from_slice(shared_secret);
+    transcript.extend_from_slice(first_pk);
+    transcript.extend_from_slice(second_pk);
+    transcript.extend_from_slice(initiator_identity_pk);
+    transcript.extend_from_slice(responder_identity_pk);
+    transcript.extend_from_slice(&(salt.len() as u32).to_le_bytes());
+    transcript.extend_from_slice(salt);
+
+    blake3::derive_key(ECDH_SESSION_KEY_CTX, &transcript)
+}
+
+pub fn derive_directional_keys_with_identities(
+    shared_secret: &[u8; 32],
+    initiator_ephemeral_pk: &[u8; 32],
+    responder_ephemeral_pk: &[u8; 32],
+    initiator_identity_pk: &[u8; 32],
+    responder_identity_pk: &[u8; 32],
+    is_initiator: bool,
+    salt: &[u8],
+) -> DirectionalSessionKeys {
+    let mut transcript = Vec::with_capacity(32 * 5 + 4 + salt.len());
+    transcript.extend_from_slice(shared_secret);
+    transcript.extend_from_slice(initiator_ephemeral_pk);
+    transcript.extend_from_slice(responder_ephemeral_pk);
+    transcript.extend_from_slice(initiator_identity_pk);
+    transcript.extend_from_slice(responder_identity_pk);
     transcript.extend_from_slice(&(salt.len() as u32).to_le_bytes());
     transcript.extend_from_slice(salt);
 

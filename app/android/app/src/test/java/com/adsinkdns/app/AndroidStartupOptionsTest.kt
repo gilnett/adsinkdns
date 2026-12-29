@@ -47,13 +47,19 @@ class AndroidStartupOptionsTest {
         for (bootAction in listOf(
             BootAutoStartHelper.ACTION_BOOT_COMPLETED,
             BootAutoStartHelper.ACTION_LOCKED_BOOT_COMPLETED,
-            BootAutoStartHelper.ACTION_QUICKBOOT_POWERON,
         )) {
             assertTrue(BootAutoStartHelper.shouldAutoStartVpn(bootAction, activeBoot, hasVpnConsent = true))
             assertFalse(BootAutoStartHelper.shouldAutoStartVpn(bootAction, activeBoot, hasVpnConsent = false))
             assertFalse(BootAutoStartHelper.shouldAutoStartVpn(bootAction, manualOnly, hasVpnConsent = true))
             assertFalse(BootAutoStartHelper.shouldAutoStartVpn(bootAction, shieldOff, hasVpnConsent = true))
         }
+        assertFalse(
+            BootAutoStartHelper.shouldAutoStartVpn(
+                BootAutoStartHelper.ACTION_QUICKBOOT_POWERON,
+                activeBoot,
+                hasVpnConsent = true,
+            ),
+        )
 
         // App update (MY_PACKAGE_REPLACED) resumes shield whenever desiredShieldActive && consent
         assertTrue(

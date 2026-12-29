@@ -279,7 +279,6 @@ pub fn is_local_lan_domain(domain: &str) -> bool {
         ".home.arpa",
         ".localdomain",
         ".internal",
-        ".box",
         ".fritz.box",
         ".in-addr.arpa",
         ".ip6.arpa",
@@ -300,6 +299,9 @@ pub fn is_local_lan_domain(domain: &str) -> bool {
     DNS_SD_PREFIXES
         .iter()
         .any(|prefix| cleaned.starts_with(prefix))
+        && LOCAL_SUFFIXES
+            .iter()
+            .any(|suffix| cleaned.ends_with(suffix))
 }
 
 fn is_essential_printer_or_driver_domain(domain: &str) -> bool {
@@ -1483,10 +1485,37 @@ impl DnsFilterEngine {
     }
 }
 
+const PETER_LOWE_CATALOG_URL: &str =
+    "https://pgl.yoyo.org/adservers/serverlist.php?hostformat=hosts&showintro=0&mimetype=plaintext";
+
 pub fn fetch_https_filter_text(url: &str) -> Result<String> {
-    let validated = validate_custom_filter_url(url)?;
+    let allow_query = url.trim().eq_ignore_ascii_case(PETER_LOWE_CATALOG_URL);
+    let validated = validate_filter_url_internal(url, allow_query)?;
+
+    // Resolve destination host and reject private/loopback/link-local targets before connecting
+    let after_scheme = &validated["https://".len()..];
+    let authority = after_scheme.split(['/', '?', '#']).next().unwrap_or("");
+    let host_port = if authority.contains(':') && !authority.ends_with(']') {
+        authority.to_string()
+    } else {
+        format!("{authority}:443")
+    };
+    if let Ok(addrs) = std::net::ToSocketAddrs::to_socket_addrs(&host_port) {
+        for addr in addrs {
+            if crate::net::LanRouteFilter::evaluate_destination(&addr.ip())
+                == crate::net::RouteAction::DirectBypass
+            {
+                return Err(Error::MalformedPayload(
+                    "Filter URL resolved to a private, loopback, or link-local IP address"
+                        .to_string(),
+                ));
+            }
+        }
+    }
+
     let config = ureq::config::Config::builder()
         .timeout_global(Some(std::time::Duration::from_secs(4)))
+        .max_redirects(0)
         .build();
     let agent = ureq::Agent::new_with_config(config);
     let mut response = agent
@@ -1507,6 +1536,10 @@ pub fn fetch_https_filter_text(url: &str) -> Result<String> {
 }
 
 pub fn validate_custom_filter_url(raw: &str) -> Result<String> {
+    validate_filter_url_internal(raw, false)
+}
+
+fn validate_filter_url_internal(raw: &str, allow_query: bool) -> Result<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > MAX_CUSTOM_FILTER_URL_LEN {
         return Err(Error::MalformedPayload(
@@ -1524,7 +1557,17 @@ pub fn validate_custom_filter_url(raw: &str) -> Result<String> {
         ));
     }
 
-    if trimmed.len() < 8 || !trimmed[..8].eq_ignore_ascii_case("https://") {
+    if !allow_query && (trimmed.contains('?') || trimmed.contains('#')) {
+        return Err(Error::MalformedPayload(
+            "Custom filter URL cannot contain query parameters or fragments".to_string(),
+        ));
+    }
+
+    if trimmed
+        .as_bytes()
+        .get(..8)
+        .is_none_or(|prefix| !prefix.eq_ignore_ascii_case(b"https://"))
+    {
         return Err(Error::MalformedPayload(
             "Custom filter URL must use https:// scheme".to_string(),
         ));

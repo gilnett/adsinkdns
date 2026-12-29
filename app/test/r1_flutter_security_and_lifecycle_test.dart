@@ -56,9 +56,9 @@ void main() {
 
       final mainSrc = File('windows/runner/main.cpp').readAsStringSync();
       expect(
-        mainSrc.contains('IsReparsePointOrSymlink(target_dir)'),
+        mainSrc.contains('HasReparsePointInAncestors(target_dir)'),
         isTrue,
-        reason: '--install-update must use IsReparsePointOrSymlink instead of fs::is_symlink on target_dir',
+        reason: '--install-update must inspect target_dir and every ancestor for reparse points',
       );
     });
   });

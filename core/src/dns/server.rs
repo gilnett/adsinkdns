@@ -343,6 +343,7 @@ impl DnsProxyServer {
     pub async fn run_until(self, mut shutdown: watch::Receiver<bool>) -> Result<()> {
         let mut udp_buf = [0u8; MAX_UDP_RECV_BYTES];
         let mut active_tasks: Vec<tokio::task::JoinHandle<()>> = Vec::new();
+        let concurrency_limit = Arc::new(tokio::sync::Semaphore::new(256));
 
         loop {
             active_tasks.retain(|h| !h.is_finished());
@@ -383,8 +384,9 @@ impl DnsProxyServer {
                                         }
                                     }
                                 }
-                            } else {
+                            } else if let Ok(permit) = Arc::clone(&concurrency_limit).try_acquire_owned() {
                                 let handle = tokio::spawn(async move {
+                                    let _permit = permit;
                                     if let Some(response) = process_dns_packet_async(
                                         &pkt,
                                         &config,
@@ -415,15 +417,18 @@ impl DnsProxyServer {
                 tcp_res = self.tcp_listener.accept() => {
                     match tcp_res {
                         Ok((stream, _peer_addr)) => {
-                            let config = self.config.clone();
-                            let filter = Arc::clone(&self.filter);
-                            let log_tx = self.log_tx.clone();
-                            let dropped_logs = Arc::clone(&self.dropped_logs);
-                            let metrics = Arc::clone(&self.metrics);
-                            let handle = tokio::spawn(async move {
-                                handle_tcp_client(stream, config, filter, log_tx, dropped_logs, metrics).await;
-                            });
-                            active_tasks.push(handle);
+                            if let Ok(permit) = Arc::clone(&concurrency_limit).try_acquire_owned() {
+                                let config = self.config.clone();
+                                let filter = Arc::clone(&self.filter);
+                                let log_tx = self.log_tx.clone();
+                                let dropped_logs = Arc::clone(&self.dropped_logs);
+                                let metrics = Arc::clone(&self.metrics);
+                                let handle = tokio::spawn(async move {
+                                    let _permit = permit;
+                                    handle_tcp_client(stream, config, filter, log_tx, dropped_logs, metrics).await;
+                                });
+                                active_tasks.push(handle);
+                            }
                         }
                         Err(err) => {
                             warn!(error = %err, "TCP DNS accept error");
@@ -519,17 +524,32 @@ async fn forward_to_upstreams(
     prefer_tcp: bool,
 ) -> Option<Vec<u8>> {
     for &upstream in upstreams {
-        if !prefer_tcp {
-            if let Ok(sock) = UdpSocket::bind("0.0.0.0:0").await {
-                if sock.send_to(pkt, upstream).await.is_ok() {
-                    let mut buf = [0u8; MAX_DNS_PACKET_LEN];
-                    if let Ok(Ok((len, _))) =
-                        tokio::time::timeout(UPSTREAM_UDP_TIMEOUT, sock.recv_from(&mut buf)).await
-                    {
-                        if len >= 12 && buf[0] == pkt[0] && buf[1] == pkt[1] {
-                            let tc_bit = (buf[2] & 0x02) != 0;
-                            if !tc_bit {
-                                return Some(buf[..len].to_vec());
+        if !prefer_tcp && pkt.len() >= 12 {
+            let bind_addr = if upstream.is_ipv6() {
+                "[::]:0"
+            } else {
+                "0.0.0.0:0"
+            };
+            if let Ok(sock) = UdpSocket::bind(bind_addr).await {
+                if sock.connect(upstream).await.is_ok() {
+                    let mut outbound = pkt.to_vec();
+                    let mut rand_txid = [0u8; 2];
+                    rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut rand_txid);
+                    outbound[0] = rand_txid[0];
+                    outbound[1] = rand_txid[1];
+                    if sock.send(&outbound).await.is_ok() {
+                        let mut buf = [0u8; MAX_DNS_PACKET_LEN];
+                        if let Ok(Ok(len)) =
+                            tokio::time::timeout(UPSTREAM_UDP_TIMEOUT, sock.recv(&mut buf)).await
+                        {
+                            let is_response = len >= 12 && (buf[2] & 0x80) != 0;
+                            if is_response && buf[0] == rand_txid[0] && buf[1] == rand_txid[1] {
+                                let tc_bit = (buf[2] & 0x02) != 0;
+                                if !tc_bit {
+                                    buf[0] = pkt[0];
+                                    buf[1] = pkt[1];
+                                    return Some(buf[..len].to_vec());
+                                }
                             }
                         }
                     }

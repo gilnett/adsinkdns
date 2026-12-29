@@ -6,14 +6,32 @@ use rqrr::PreparedImage;
 use crate::error::{Error, Result};
 
 const MAX_MULTI_PASS_EDGE_PX: usize = 1280;
+const MAX_QR_ENCODED_BYTES: usize = 16 * 1024 * 1024;
+const MAX_QR_IMAGE_EDGE_PX: u32 = 8192;
+const MAX_QR_DECODE_ALLOC_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Decodes a QR code from encoded image bytes (PNG or JPEG) using pure-Rust `image` + `rqrr`.
 pub fn decode_qr_from_bytes(bytes: &[u8]) -> Result<String> {
     if bytes.is_empty() {
         return Err(Error::MalformedPayload("Empty QR image buffer".into()));
     }
+    if bytes.len() > MAX_QR_ENCODED_BYTES {
+        return Err(Error::MalformedPayload(format!(
+            "QR image buffer exceeds {} byte limit",
+            MAX_QR_ENCODED_BYTES
+        )));
+    }
 
-    let dyn_img = image::load_from_memory(bytes).map_err(|err| match err {
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(Error::Io)?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_QR_IMAGE_EDGE_PX);
+    limits.max_image_height = Some(MAX_QR_IMAGE_EDGE_PX);
+    limits.max_alloc = Some(MAX_QR_DECODE_ALLOC_BYTES);
+    reader.limits(limits);
+
+    let dyn_img = reader.decode().map_err(|err| match err {
         ImageError::IoError(io_err) => Error::Io(io_err),
         other => Error::MalformedPayload(format!("Invalid QR image bytes: {other}")),
     })?;
@@ -408,17 +426,17 @@ fn gaussian_3x3(width: usize, height: usize, luma: &[u8]) -> Vec<u8> {
 
 fn resize_bilinear(src_w: usize, src_h: usize, luma: &[u8], dst_w: usize, dst_h: usize) -> Vec<u8> {
     let mut out = Vec::with_capacity(dst_w * dst_h);
-    let x_denom = dst_w.saturating_sub(1).max(1);
-    let y_denom = dst_h.saturating_sub(1).max(1);
+    let x_denom = dst_w.saturating_sub(1).max(1) as u64;
+    let y_denom = dst_h.saturating_sub(1).max(1) as u64;
     for dy in 0..dst_h {
-        let sy_fp = (dy * src_h.saturating_sub(1) * 256) / y_denom;
-        let y0 = sy_fp / 256;
+        let sy_fp = ((dy as u64) * (src_h.saturating_sub(1) as u64) * 256) / y_denom;
+        let y0 = (sy_fp / 256) as usize;
         let fy = (sy_fp % 256) as u32;
         let y1 = (y0 + 1).min(src_h - 1);
         let inv_fy = 256 - fy;
         for dx in 0..dst_w {
-            let sx_fp = (dx * src_w.saturating_sub(1) * 256) / x_denom;
-            let x0 = sx_fp / 256;
+            let sx_fp = ((dx as u64) * (src_w.saturating_sub(1) as u64) * 256) / x_denom;
+            let x0 = (sx_fp / 256) as usize;
             let fx = (sx_fp % 256) as u32;
             let x1 = (x0 + 1).min(src_w - 1);
             let inv_fx = 256 - fx;

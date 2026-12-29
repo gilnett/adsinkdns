@@ -117,7 +117,7 @@ void main() {
         expect(enableScript, contains('static 127.0.0.1 primary'));
         expect(enableScript, contains('static ::1 primary'));
         expect(enableScript, contains('Clear-DnsClientCache'));
-        expect(enableScript, contains('ipconfig /flushdns'));
+        expect(enableScript, contains(r'System32\ipconfig.exe" /flushdns'));
         expect(enableScript, isNot(contains('1.1.1.1')));
         expect(enableScript, isNot(contains('index=2')));
 
@@ -127,7 +127,7 @@ void main() {
         expect(disableScript, contains('ipv6 set dnsservers'));
         expect(disableScript, contains('dhcp'));
         expect(disableScript, contains('Clear-DnsClientCache'));
-        expect(disableScript, contains('ipconfig /flushdns'));
+        expect(disableScript, contains(r'System32\ipconfig.exe" /flushdns'));
       },
     );
   });
