@@ -362,6 +362,7 @@ pub fn set_device_name_inner(
 
 pub fn reset_app_state_inner(inner: &Arc<EngineInner>) -> Result<DashboardStateDto, BridgeError> {
     inner.ensure_not_shutdown()?;
+    inner.ensure_policy_writable()?;
     stop_lan_sync_services(inner);
     inner.lan_sync_enabled.store(false, Ordering::Relaxed);
     inner.auto_sync_enabled.store(false, Ordering::Relaxed);

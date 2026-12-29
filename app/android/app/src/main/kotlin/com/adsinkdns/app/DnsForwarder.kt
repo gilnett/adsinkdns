@@ -104,7 +104,7 @@ object DnsForwarder {
         primaryHost: String,
         primaryPort: Int,
         primaryTimeoutMs: Int,
-        fallbackHost: String,
+        fallbackHost: String?,
         fallbackPort: Int,
         fallbackTimeoutMs: Int,
         protectSocket: (DatagramSocket) -> Unit = {},
@@ -123,12 +123,13 @@ object DnsForwarder {
                     return response
                 }
             } catch (_: SocketTimeoutException) {
-                // Isolated UDP timeouts happen on weak/congested Wi-Fi; fall back for this query
-                // without tripping the primary cooldown unless timeouts persist.
                 recordTimeoutFailure()
             } catch (_: IOException) {
                 markPrimaryDown()
             }
+        }
+        if (fallbackHost.isNullOrBlank() || fallbackPort <= 0) {
+            return null
         }
         return try {
             forwardUdpSingle(
@@ -179,7 +180,7 @@ object DnsForwarder {
         dnsQuery: ByteArray,
         primaryHost: String,
         primaryPort: Int,
-        fallbackHost: String,
+        fallbackHost: String?,
         fallbackPort: Int,
         connectTimeoutMs: Int = 1500,
         readTimeoutMs: Int = 2500,
@@ -200,12 +201,13 @@ object DnsForwarder {
                     return response
                 }
             } catch (_: SocketTimeoutException) {
-                // Isolated UDP timeouts happen on weak/congested Wi-Fi; fall back for this query
-                // without tripping the primary cooldown unless timeouts persist.
                 recordTimeoutFailure()
             } catch (_: IOException) {
                 markPrimaryDown()
             }
+        }
+        if (fallbackHost.isNullOrBlank() || fallbackPort <= 0) {
+            return null
         }
         return try {
             forwardTcpSingle(

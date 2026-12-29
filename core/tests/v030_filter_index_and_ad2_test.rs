@@ -130,30 +130,35 @@ fn ps1_signed_config_sync_roundtrip_and_tamper_rejection_remain_backward_compati
     )
     .expect("create signed config sync payload");
 
-    // 1. Short PS1 sync code roundtrip + tamper rejection
-    let short_code = payload.to_sync_code().expect("encode short sync code");
+    // 1. Legacy PS1 sync codes are retired and must be rejected (RC-02)
+    let short_code = payload
+        .to_sync_code()
+        .expect("encode legacy short sync code");
+    assert!(short_code.starts_with(CONFIG_SYNC_CODE_PREFIX));
     assert!(
-        short_code.starts_with(CONFIG_SYNC_CODE_PREFIX),
-        "legacy PS1 sync code prefix must remain valid"
+        QrConfigSyncPayload::from_raw_and_verify(&short_code, ts + 10).is_err(),
+        "retired short PS1 code must be rejected"
     );
-    let parsed_short = QrConfigSyncPayload::from_raw_and_verify(&short_code, ts + 10)
-        .expect("verify valid short PS1 code");
-    assert_eq!(parsed_short.filter_ids, vec![1, 2, 3, 4]);
-    assert_eq!(parsed_short.flags, flags);
 
-    // 2. Full Ed25519-signed PS1 sync code roundtrip + pubkey + tamper rejection
     let full_code = payload
         .to_full_sync_code()
-        .expect("encode full signed sync code");
+        .expect("encode legacy full signed sync code");
     assert!(full_code.starts_with(CONFIG_SYNC_CODE_PREFIX));
-    let parsed_full = QrConfigSyncPayload::from_raw_and_verify(&full_code, ts + 10)
-        .expect("verify valid full signed PS1 code");
-    assert_eq!(parsed_full.filter_ids, vec![1, 2, 3, 4]);
-    assert_eq!(parsed_full.flags, flags);
-    assert_eq!(parsed_full.ed25519_pub, admin_id.public_key_bytes());
+    assert!(
+        QrConfigSyncPayload::from_raw_and_verify(&full_code, ts + 10).is_err(),
+        "retired full PS1 code must be rejected"
+    );
+
+    // 2. Signed AD2 v3 sync code roundtrip + pubkey + tamper rejection
+    let ad2_code = payload.to_ad2_sync_code().expect("encode signed AD2 code");
+    let parsed_ad2 = QrConfigSyncPayload::from_raw_and_verify(&ad2_code, ts + 10)
+        .expect("verify valid signed AD2 code");
+    assert_eq!(parsed_ad2.filter_ids, vec![1, 2, 3, 4]);
+    assert_eq!(parsed_ad2.flags, flags);
+    assert_eq!(parsed_ad2.ed25519_pub, admin_id.public_key_bytes());
 
     // Tampering a single character in the signed code must fail Ed25519 verification
-    let mut tampered = full_code.clone();
+    let mut tampered = ad2_code.clone();
     let last_char = tampered.pop().expect("non-empty code");
     tampered.push(if last_char == 'A' { 'B' } else { 'A' });
     assert!(

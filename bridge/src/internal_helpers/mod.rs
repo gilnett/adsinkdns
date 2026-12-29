@@ -180,8 +180,8 @@ pub struct EngineInner {
     pub revoked_lan_peer_ids: Mutex<Vec<String>>,
     pub lan_tcp_shutdown_tx: Mutex<Option<watch::Sender<bool>>>,
     pub lan_tcp_port: Mutex<Option<u16>>,
-    pub safesearch_enabled: AtomicBool,
-    pub extended_safesearch_enabled: AtomicBool,
+    pub safesearch_enabled: Arc<AtomicBool>,
+    pub extended_safesearch_enabled: Arc<AtomicBool>,
     pub pause_until_unix_ms: AtomicU64,
     pub download_mbps_bits: AtomicU64,
     pub upload_mbps_bits: AtomicU64,
@@ -490,6 +490,58 @@ impl EngineInner {
         }
     }
 
+    pub fn ensure_admin_unlocked(&self) -> Result<(), BridgeError> {
+        let locked = self
+            .admin_auth
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_locked;
+        if locked {
+            return Err(BridgeError::Crypto(
+                "Admin Lock is active — unlock Admin first".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn ensure_policy_writable(&self) -> Result<(), BridgeError> {
+        self.ensure_admin_unlocked()?;
+        let is_user = self
+            .device_role
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .eq_ignore_ascii_case("user");
+        if is_user {
+            let is_managed = self
+                .admin_auth
+                .read()
+                .unwrap_or_else(|p| p.into_inner())
+                .link_mode
+                == AdminRoleLinkMode::Managed;
+            let has_paired_admin = self
+                .last_sync_peer_id
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .as_deref()
+                .map(|s| !s.is_empty())
+                .unwrap_or(false)
+                || self
+                    .last_sync_peer_name
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .as_deref()
+                    .map(|s| !s.is_empty())
+                    .unwrap_or(false);
+            if is_managed || has_paired_admin {
+                return Err(BridgeError::Crypto(
+                    "Policy is managed by the paired Admin — Admin authorization required"
+                        .to_string(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     pub fn persist_dns_rules(&self) -> Result<(), BridgeError> {
         let safesearch = self.safesearch_enabled.load(Ordering::Relaxed);
         let rules = {
@@ -660,7 +712,12 @@ pub async fn init_engine_inner_with_options(
 
     let mut dns_engine = DnsFilterEngine::new();
     persisted_dns.apply_to_engine(&mut dns_engine);
-    for id in 1..=5u16 {
+    let catalog_ids: Vec<u16> = dns_engine
+        .catalog_entries()
+        .iter()
+        .map(|entry| entry.id)
+        .collect();
+    for id in catalog_ids {
         let should_enable = v02_cfg.enabled_catalog_ids.contains(&id);
         let _ = dns_engine.toggle_catalog_entry(id, should_enable);
         if let Ok(Some(cached)) = store.load_cached_filter_domains(&format!("v2_catalog_{id}")) {
@@ -821,8 +878,8 @@ pub async fn init_engine_inner_with_options(
         revoked_lan_peer_ids: Mutex::new(v02_cfg.revoked_lan_peer_ids.clone()),
         lan_tcp_shutdown_tx: Mutex::new(None),
         lan_tcp_port: Mutex::new(None),
-        safesearch_enabled: AtomicBool::new(v02_cfg.safe_search_enabled),
-        extended_safesearch_enabled: AtomicBool::new(v02_cfg.extended_safesearch_enabled),
+        safesearch_enabled: Arc::new(AtomicBool::new(v02_cfg.safe_search_enabled)),
+        extended_safesearch_enabled: Arc::new(AtomicBool::new(v02_cfg.extended_safesearch_enabled)),
         pause_until_unix_ms: AtomicU64::new(0),
         download_mbps_bits: AtomicU64::new(0.0f64.to_bits()),
         upload_mbps_bits: AtomicU64::new(0.0f64.to_bits()),
@@ -1085,11 +1142,12 @@ pub async fn start_protection_inner(
     if inner.dns_port > 0 {
         let local_upstreams = detect_local_lan_dns_upstreams();
         let (dns_log_tx, mut dns_log_rx) = mpsc::channel::<DnsQueryLog>(LOSSY_LOG_CHANNEL_CAPACITY);
-        let mut config = DnsProxyConfig::loopback_with_port(inner.dns_port)
-            .with_local_upstreams(local_upstreams.clone());
-        config.safesearch_enabled = inner.safesearch_enabled.load(Ordering::Relaxed);
-        config.extended_safesearch_enabled =
-            inner.extended_safesearch_enabled.load(Ordering::Relaxed);
+        let config = DnsProxyConfig::loopback_with_port(inner.dns_port)
+            .with_local_upstreams(local_upstreams.clone())
+            .with_live_safesearch_flags(
+                Arc::clone(&inner.safesearch_enabled),
+                Arc::clone(&inner.extended_safesearch_enabled),
+            );
         let filter_clone = Arc::clone(&inner.dns_filter);
         let dropped_clone = Arc::clone(&inner.dropped_logs_count);
         let metrics_clone = Arc::clone(&inner.dns_metrics);
@@ -1132,11 +1190,12 @@ pub async fn start_protection_inner(
         if inner.dns_port != 53 {
             let (dns53_log_tx, mut dns53_log_rx) =
                 mpsc::channel::<DnsQueryLog>(LOSSY_LOG_CHANNEL_CAPACITY);
-            let mut cfg53 = DnsProxyConfig::loopback_with_port(53)
-                .with_local_upstreams(local_upstreams.clone());
-            cfg53.safesearch_enabled = inner.safesearch_enabled.load(Ordering::Relaxed);
-            cfg53.extended_safesearch_enabled =
-                inner.extended_safesearch_enabled.load(Ordering::Relaxed);
+            let cfg53 = DnsProxyConfig::loopback_with_port(53)
+                .with_local_upstreams(local_upstreams.clone())
+                .with_live_safesearch_flags(
+                    Arc::clone(&inner.safesearch_enabled),
+                    Arc::clone(&inner.extended_safesearch_enabled),
+                );
             let filter53 = Arc::clone(&inner.dns_filter);
             let dropped53 = Arc::clone(&inner.dropped_logs_count);
             let metrics53 = Arc::clone(&inner.dns_metrics);
@@ -1172,13 +1231,14 @@ pub async fn start_protection_inner(
             let (dns53_v6_log_tx, mut dns53_v6_log_rx) =
                 mpsc::channel::<DnsQueryLog>(LOSSY_LOG_CHANNEL_CAPACITY);
             let v6_addr = SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, 53));
-            let mut cfg53_v6 =
-                DnsProxyConfig::loopback_with_port(53).with_local_upstreams(local_upstreams);
+            let mut cfg53_v6 = DnsProxyConfig::loopback_with_port(53)
+                .with_local_upstreams(local_upstreams)
+                .with_live_safesearch_flags(
+                    Arc::clone(&inner.safesearch_enabled),
+                    Arc::clone(&inner.extended_safesearch_enabled),
+                );
             cfg53_v6.udp_bind = v6_addr;
             cfg53_v6.tcp_bind = v6_addr;
-            cfg53_v6.safesearch_enabled = inner.safesearch_enabled.load(Ordering::Relaxed);
-            cfg53_v6.extended_safesearch_enabled =
-                inner.extended_safesearch_enabled.load(Ordering::Relaxed);
             let filter53_v6 = Arc::clone(&inner.dns_filter);
             let dropped53_v6 = Arc::clone(&inner.dropped_logs_count);
             let metrics53_v6 = Arc::clone(&inner.dns_metrics);
@@ -1512,6 +1572,8 @@ mod pairing_and_transfer;
 mod settings_and_admin;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod v031_wave1_tdd_tests;
 
 pub use dashboard_and_sync::{
     add_custom_filter_or_rule_inner, config_sync_apply_inner, config_sync_export_inner,

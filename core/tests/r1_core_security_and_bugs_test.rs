@@ -144,24 +144,25 @@ fn ps1_short_and_full_sync_codes_preserve_allowlist_and_reject_zero_pubkey_json(
     .with_allowlist_domains(&id, vec!["allowed-partner.example".to_string()])
     .expect("attach allowlist");
 
-    let short_code = payload.to_sync_code().expect("encode short PS1");
-    let decoded_short = QrConfigSyncPayload::from_raw_and_verify(&short_code, ts + 5)
-        .expect("short PS1 with allowlist must verify");
-    assert_eq!(
-        decoded_short.allowlist_domains,
-        vec!["allowed-partner.example".to_string()]
-    );
+    // Retired PS1: codes must be rejected (RC-02 PS1 sunset)
+    let short_code = payload.to_sync_code().expect("encode legacy short PS1");
+    assert!(QrConfigSyncPayload::from_raw_and_verify(&short_code, ts + 5).is_err());
 
-    let full_code = payload.to_full_sync_code().expect("encode full PS1");
-    let decoded_full = QrConfigSyncPayload::from_raw_and_verify(&full_code, ts + 5)
-        .expect("full PS1 with allowlist must verify");
+    let full_code = payload.to_full_sync_code().expect("encode legacy full PS1");
+    assert!(QrConfigSyncPayload::from_raw_and_verify(&full_code, ts + 5).is_err());
+
+    // Signed AD2: v3 code must preserve allowlist and Ed25519 signature
+    let ad2_code = payload.to_ad2_sync_code().expect("encode signed AD2");
+    let decoded_ad2 = QrConfigSyncPayload::from_raw_and_verify(&ad2_code, ts + 5)
+        .expect("signed AD2 with allowlist must verify");
     assert_eq!(
-        decoded_full.allowlist_domains,
+        decoded_ad2.allowlist_domains,
         vec!["allowed-partner.example".to_string()]
     );
+    assert_ne!(decoded_ad2.ed25519_pub, [0u8; 32]);
 
     // Forged JSON payload with all-zero ed25519_pub must be rejected
-    let mut forged = decoded_short.clone();
+    let mut forged = decoded_ad2.clone();
     forged.ed25519_pub = [0u8; 32];
     let forged_json = forged.to_json().expect("serialize forged json");
     assert!(

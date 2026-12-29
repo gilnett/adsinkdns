@@ -273,7 +273,7 @@ void main() {
       expect(find.byKey(const Key('accept_admin_sync_btn')), findsNothing);
     }
 
-    // Valid PS1 payload passes inspection, shows Accept Admin Sync popup, and applies Replace mode
+    // Without native engine, unsigned PS1 payload fails closed instead of opening Accept Admin Sync (RC-07)
     await tester.ensureVisible(
       find.byKey(const Key('offline_sync_code_input')),
     );
@@ -283,19 +283,8 @@ void main() {
     );
     await tester.tap(find.byKey(const Key('paste_sync_code_btn')));
     await tester.pumpAndSettle();
-    expect(find.byKey(const Key('accept_admin_sync_btn')), findsOneWidget);
-
-    await tester.tap(find.byKey(const Key('accept_admin_sync_btn')));
-    await tester.pumpAndSettle();
-    expect(
-      find.textContaining('Applied Config Sync in Replace mode'),
-      findsOneWidget,
-    );
-
-    // Verify theme returned to Dark after Replace sync
-    await tester.tap(find.byKey(const Key('nav_pc_settings')));
-    await tester.pump();
-    expect(find.text('Dark'), findsOneWidget);
+    expect(find.byKey(const Key('accept_admin_sync_btn')), findsNothing);
+    expect(find.textContaining('Native DNS engine unavailable'), findsOneWidget);
   });
 
   test('4. UI source code and pubspec enforce Material Icons font, zero emojis, and 100% English', () {

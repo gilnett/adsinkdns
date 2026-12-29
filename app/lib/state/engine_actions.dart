@@ -44,6 +44,11 @@ extension _EngineActions on _AdSinkDnsAppState {
     }
   }
 
+  bool get _isPolicyLockedForCurrentUser =>
+      _isAdminLocked ||
+      (_isUserRole &&
+          (_userLinkMode.toLowerCase() == 'managed' || _isPairedUser));
+
   Future<void> _openAdmin2faElevationDialog() async {
     final ctx = _navigatorKey.currentContext;
     if (ctx == null) return;
@@ -176,7 +181,13 @@ extension _EngineActions on _AdSinkDnsAppState {
           ],
         );
       },
-    );
+    ).whenComplete(() {
+      _elevPasswordController.clear();
+      _elevCode2faController.clear();
+      _elevApprovalJsonController.clear();
+      _pendingElevRequestJson = '';
+      _pendingElevEphemeralSk = '';
+    });
   }
 
   Future<void> _saveDeviceName(String rawName) async {
@@ -314,6 +325,13 @@ extension _EngineActions on _AdSinkDnsAppState {
 
   Future<void> _toggleShield() async {
     final nextState = !_shieldActive;
+    if (!nextState && _isPolicyLockedForCurrentUser) {
+      _showStatusBanner(
+        'DNS shield is locked by your paired Admin',
+        isError: true,
+      );
+      return;
+    }
     _updateState(() {
       _shieldActive = nextState;
     });
@@ -417,6 +435,13 @@ extension _EngineActions on _AdSinkDnsAppState {
   }
 
   Future<void> _toggleCatalogFilter(int id, bool enabled) async {
+    if (_isPolicyLockedForCurrentUser) {
+      _showStatusBanner(
+        'Filter lists are managed by your paired Admin',
+        isError: true,
+      );
+      return;
+    }
     _updateState(() {
       _filterCatalog = _filterCatalog
           .map(
@@ -449,6 +474,13 @@ extension _EngineActions on _AdSinkDnsAppState {
   }
 
   Future<void> _addCustomFilterOrRule(String rawInput) async {
+    if (_isPolicyLockedForCurrentUser) {
+      _showStatusBanner(
+        'Custom rules are managed by your paired Admin',
+        isError: true,
+      );
+      return;
+    }
     final trimmed = rawInput.trim();
     if (trimmed.isEmpty) return;
 
@@ -508,6 +540,13 @@ extension _EngineActions on _AdSinkDnsAppState {
   }
 
   Future<void> _toggleCustomUrl(String url, bool enabled) async {
+    if (_isPolicyLockedForCurrentUser) {
+      _showStatusBanner(
+        'Custom filter URLs are managed by your paired Admin',
+        isError: true,
+      );
+      return;
+    }
     _updateState(() {
       _customFilterUrls = _customFilterUrls
           .map(
@@ -539,6 +578,13 @@ extension _EngineActions on _AdSinkDnsAppState {
   }
 
   Future<void> _toggleCustomDomain(String domain, bool enabled) async {
+    if (_isPolicyLockedForCurrentUser) {
+      _showStatusBanner(
+        'Custom domain rules are managed by your paired Admin',
+        isError: true,
+      );
+      return;
+    }
     _updateState(() {
       _customDomains = _customDomains
           .map(
@@ -674,6 +720,13 @@ extension _EngineActions on _AdSinkDnsAppState {
   }
 
   Future<void> _confirmResetApp() async {
+    if (_isPolicyLockedForCurrentUser) {
+      _showStatusBanner(
+        'Reset App requires Admin authorization on managed devices',
+        isError: true,
+      );
+      return;
+    }
     final dialogContext = _navigatorKey.currentContext ?? context;
     final confirmed = await showDialog<bool>(
       context: dialogContext,
@@ -865,6 +918,13 @@ extension _EngineActions on _AdSinkDnsAppState {
 
   Future<void> _toggleLaunchAtStartup() async {
     final next = !_launchAtStartup;
+    if (!next && _isPolicyLockedForCurrentUser) {
+      _showStatusBanner(
+        'Launch at startup is locked by your paired Admin',
+        isError: true,
+      );
+      return;
+    }
     _updateState(() => _launchAtStartup = next);
     if (!kIsWeb) {
       try {

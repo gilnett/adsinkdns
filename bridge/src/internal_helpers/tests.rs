@@ -161,8 +161,15 @@ mod lan_gating_tests {
         .expect("initial push must succeed");
         assert!(ok_res.success);
 
-        // Reset User app -> clears sync auth, onboarding_completed=false, stops LAN sync
-        let reset_dash = reset_app_state_inner(&user).expect("reset user app");
+        // Paired User cannot self-reset without Admin authorization (RC-04)
+        assert!(
+            reset_app_state_inner(&user).is_err(),
+            "Paired User must not bypass Admin pairing via reset_app_state_inner"
+        );
+        // After Admin unpairs the User, standalone reset succeeds and breaks subsequent Admin push
+        *user.last_sync_peer_name.lock().unwrap() = None;
+        *user.last_sync_peer_id.lock().unwrap() = None;
+        let reset_dash = reset_app_state_inner(&user).expect("reset unpaired user app");
         assert!(!reset_dash.onboarding_completed);
         assert!(reset_dash.last_sync_peer_name.is_none());
         assert!(!reset_dash.lan_sync_enabled);
@@ -543,8 +550,16 @@ mod lan_gating_tests {
             "PC-User must reject push from reset Android-Admin with rotated key"
         );
 
-        // Re-pair PC-User with rotated Android-Admin QR -> push succeeds again
+        // Rotated Android-Admin QR must be rejected while PC-User is still pinned to the old Admin key (RC-02)
         let exported2 = config_sync_export_inner(&phone_admin, true).expect("export rotated");
+        assert!(
+            config_sync_apply_inner(&pc_user, exported2.sync_code.clone(), "Replace".to_string())
+                .is_err(),
+            "Paired User must reject sync code from a rotated Admin key until unpaired"
+        );
+        // After unpairing PC-User, re-pairing with the rotated Android-Admin QR succeeds
+        *pc_user.last_sync_peer_name.lock().unwrap() = None;
+        *pc_user.last_sync_peer_id.lock().unwrap() = None;
         config_sync_apply_inner(&pc_user, exported2.sync_code, "Replace".to_string())
             .expect("re-pair rotated phone admin");
         let push2 = send_config_to_lan_peer_inner(
@@ -626,8 +641,11 @@ mod lan_gating_tests {
         );
         assert_eq!(visible.len(), 1);
 
-        // User resets and re-pairs -> push works cleanly again
-        reset_app_state_inner(&user).expect("reset user");
+        // Paired User cannot self-reset; after Admin unpairs, reset and re-pair works cleanly
+        assert!(reset_app_state_inner(&user).is_err());
+        *user.last_sync_peer_name.lock().unwrap() = None;
+        *user.last_sync_peer_id.lock().unwrap() = None;
+        reset_app_state_inner(&user).expect("reset unpaired user");
         *user.device_role.write().unwrap() = "user".to_string();
         user.onboarding_completed.store(true, Ordering::Relaxed);
         user.lan_sync_enabled.store(true, Ordering::Relaxed);

@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::io::ErrorKind;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -47,18 +47,36 @@ const RCODE_NXDOMAIN: u8 = 3;
 const RCODE_NOTIMP: u8 = 4;
 const RCODE_REFUSED: u8 = 5;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct DnsProxyConfig {
     pub udp_bind: SocketAddr,
     pub tcp_bind: SocketAddr,
     pub safesearch_enabled: bool,
     pub extended_safesearch_enabled: bool,
+    pub safesearch_flag: Option<Arc<AtomicBool>>,
+    pub extended_safesearch_flag: Option<Arc<AtomicBool>>,
     pub sinkhole_ipv4: Ipv4Addr,
     pub sinkhole_ipv6: Ipv6Addr,
     pub response_ttl: u32,
     pub upstream_servers: Vec<SocketAddr>,
     pub local_upstreams: Vec<SocketAddr>,
 }
+
+impl PartialEq for DnsProxyConfig {
+    fn eq(&self, other: &Self) -> bool {
+        self.udp_bind == other.udp_bind
+            && self.tcp_bind == other.tcp_bind
+            && self.is_safesearch_enabled() == other.is_safesearch_enabled()
+            && self.is_extended_safesearch_enabled() == other.is_extended_safesearch_enabled()
+            && self.sinkhole_ipv4 == other.sinkhole_ipv4
+            && self.sinkhole_ipv6 == other.sinkhole_ipv6
+            && self.response_ttl == other.response_ttl
+            && self.upstream_servers == other.upstream_servers
+            && self.local_upstreams == other.local_upstreams
+    }
+}
+
+impl Eq for DnsProxyConfig {}
 
 impl Default for DnsProxyConfig {
     fn default() -> Self {
@@ -75,6 +93,8 @@ impl DnsProxyConfig {
             tcp_bind: addr,
             safesearch_enabled: true,
             extended_safesearch_enabled: false,
+            safesearch_flag: None,
+            extended_safesearch_flag: None,
             sinkhole_ipv4: Ipv4Addr::UNSPECIFIED,
             sinkhole_ipv6: Ipv6Addr::UNSPECIFIED,
             response_ttl: 60,
@@ -92,6 +112,8 @@ impl DnsProxyConfig {
             tcp_bind: addr,
             safesearch_enabled: true,
             extended_safesearch_enabled: false,
+            safesearch_flag: None,
+            extended_safesearch_flag: None,
             sinkhole_ipv4: Ipv4Addr::UNSPECIFIED,
             sinkhole_ipv6: Ipv6Addr::UNSPECIFIED,
             response_ttl: 60,
@@ -111,6 +133,32 @@ impl DnsProxyConfig {
     pub fn with_local_upstreams(mut self, local_upstreams: Vec<SocketAddr>) -> Self {
         self.local_upstreams = local_upstreams;
         self
+    }
+
+    pub fn with_live_safesearch_flags(
+        mut self,
+        safesearch: Arc<AtomicBool>,
+        extended_safesearch: Arc<AtomicBool>,
+    ) -> Self {
+        self.safesearch_enabled = safesearch.load(Ordering::Relaxed);
+        self.extended_safesearch_enabled = extended_safesearch.load(Ordering::Relaxed);
+        self.safesearch_flag = Some(safesearch);
+        self.extended_safesearch_flag = Some(extended_safesearch);
+        self
+    }
+
+    pub fn is_safesearch_enabled(&self) -> bool {
+        self.safesearch_flag
+            .as_ref()
+            .map(|f| f.load(Ordering::Relaxed))
+            .unwrap_or(self.safesearch_enabled)
+    }
+
+    pub fn is_extended_safesearch_enabled(&self) -> bool {
+        self.extended_safesearch_flag
+            .as_ref()
+            .map(|f| f.load(Ordering::Relaxed))
+            .unwrap_or(self.extended_safesearch_enabled)
     }
 }
 
@@ -694,10 +742,10 @@ async fn process_dns_packet_async(
                 }
             }
             DnsVerdict::Allow => {
-                let ss_match = if config.safesearch_enabled {
+                let ss_match = if config.is_safesearch_enabled() {
                     SafeSearchEngine::rewrite_domain_with_extended(
                         &query.domain,
-                        config.extended_safesearch_enabled,
+                        config.is_extended_safesearch_enabled(),
                     )
                 } else {
                     None

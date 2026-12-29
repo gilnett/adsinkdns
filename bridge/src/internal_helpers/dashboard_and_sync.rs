@@ -12,7 +12,7 @@ use adsinkdns_core::crypto::admin_auth::AdminRoleLinkMode;
 use adsinkdns_core::dns::{format_hms_from_unix_ms, DnsQueryLog, DnsVerdict, SafeSearchEngine};
 use adsinkdns_core::net::{DiscoveryConfig, LanDiscoveryService};
 use adsinkdns_core::pairing::{qr_matrix_from_text, QrConfigSyncPayload};
-use adsinkdns_core::storage::{compute_v02_config_hash, TrustedPeer};
+use adsinkdns_core::storage::compute_v02_config_hash;
 
 use crate::api::dto::{
     BridgeError, ConfigSyncExportDto, ConfigSyncInspectDto, CustomDomainRuleDto,
@@ -191,6 +191,7 @@ pub fn toggle_filter_list_inner(
     enabled: bool,
 ) -> Result<DashboardStateDto, BridgeError> {
     inner.ensure_not_shutdown()?;
+    inner.ensure_policy_writable()?;
     {
         let mut guard = inner
             .dns_filter
@@ -210,6 +211,7 @@ pub fn add_custom_filter_or_rule_inner(
     input: String,
 ) -> Result<DashboardStateDto, BridgeError> {
     inner.ensure_not_shutdown()?;
+    inner.ensure_policy_writable()?;
     let trimmed = input.trim();
     if trimmed.is_empty() {
         return Err(BridgeError::MalformedPayload(
@@ -251,6 +253,7 @@ pub fn toggle_custom_filter_or_rule_inner(
     enabled: bool,
 ) -> Result<DashboardStateDto, BridgeError> {
     inner.ensure_not_shutdown()?;
+    inner.ensure_policy_writable()?;
     let trimmed = target.trim();
     let updated = {
         let mut guard = inner
@@ -277,6 +280,7 @@ pub fn remove_custom_filter_or_rule_inner(
     target: String,
 ) -> Result<DashboardStateDto, BridgeError> {
     inner.ensure_not_shutdown()?;
+    inner.ensure_policy_writable()?;
     let trimmed = target.trim();
     {
         let mut guard = inner
@@ -358,6 +362,7 @@ pub fn set_safesearch_enabled_inner(
     enabled: bool,
 ) -> Result<DashboardStateDto, BridgeError> {
     inner.ensure_not_shutdown()?;
+    inner.ensure_policy_writable()?;
     inner.safesearch_enabled.store(enabled, Ordering::Relaxed);
     inner.persist_dns_rules()?;
     get_dashboard_state_inner(inner)
@@ -581,7 +586,9 @@ pub fn config_sync_inspect_inner(
 ) -> Result<ConfigSyncInspectDto, BridgeError> {
     inner.ensure_not_shutdown()?;
     let now = inner.current_unix_secs();
-    let payload = QrConfigSyncPayload::from_raw_and_verify(&raw_payload, now)?;
+    let allow_legacy = !is_user_paired_to_admin(inner);
+    let (payload, _is_legacy) =
+        QrConfigSyncPayload::from_raw_and_verify_with_legacy_ad2(&raw_payload, now, allow_legacy)?;
     ensure_paired_admin_matches(inner, &payload.dev_name)?;
     Ok(ConfigSyncInspectDto {
         dev_name: payload.dev_name.clone(),
@@ -606,7 +613,44 @@ pub fn config_sync_apply_inner(
 ) -> Result<DashboardStateDto, BridgeError> {
     inner.ensure_not_shutdown()?;
     let now = inner.current_unix_secs();
-    let payload = QrConfigSyncPayload::from_raw_and_verify(&raw_payload, now)?;
+    let already_paired = is_user_paired_to_admin(inner);
+    let (payload, is_legacy_unsigned) = QrConfigSyncPayload::from_raw_and_verify_with_legacy_ad2(
+        &raw_payload,
+        now,
+        !already_paired,
+    )?;
+    if already_paired {
+        ensure_paired_admin_matches(inner, &payload.dev_name)?;
+        let sender_pk_hex: String = payload
+            .ed25519_pub
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let pinned_pk = inner
+            .last_sync_peer_id
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        let group_pks = inner
+            .admin_auth
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .admin_group_pubkeys
+            .clone();
+        let matches_pinned = pinned_pk
+            .as_deref()
+            .map(|p| p.eq_ignore_ascii_case(&sender_pk_hex))
+            .unwrap_or(false);
+        let matches_group = group_pks
+            .iter()
+            .any(|p| p.eq_ignore_ascii_case(&sender_pk_hex));
+        if !matches_pinned && !matches_group {
+            return Err(BridgeError::Crypto(
+                "Unauthorized Admin key — signed sync code does not match paired Admin Ed25519 key"
+                    .to_string(),
+            ));
+        }
+    }
     let replace = match mode.trim().to_ascii_lowercase().as_str() {
         "replace" | "replace_all" | "replaceall" => true,
         "merge" | "merge_custom" | "mergecustom" => false,
@@ -654,20 +698,17 @@ pub fn config_sync_apply_inner(
             .store(payload.safe_search(), Ordering::Relaxed);
     }
 
-    *inner
-        .last_sync_at_unix
-        .lock()
-        .unwrap_or_else(|p| p.into_inner()) = Some(now);
-    let prev_peer_name = {
-        let mut name_guard = inner
+    // Option C hybrid transition: legacy unsigned AD2 codes on unpaired devices
+    // apply one-shot filter rules WITHOUT pinning an Admin identity or enabling LAN auto-sync.
+    if !is_legacy_unsigned {
+        *inner
+            .last_sync_at_unix
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(now);
+        *inner
             .last_sync_peer_name
             .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        let prev = name_guard.clone();
-        *name_guard = Some(payload.dev_name.clone());
-        prev
-    };
-    if payload.ed25519_pub != [0u8; 32] {
+            .unwrap_or_else(|p| p.into_inner()) = Some(payload.dev_name.clone());
         let pk_hex: String = payload
             .ed25519_pub
             .iter()
@@ -677,16 +718,11 @@ pub fn config_sync_apply_inner(
             .last_sync_peer_id
             .lock()
             .unwrap_or_else(|p| p.into_inner()) = Some(pk_hex);
-    } else if prev_peer_name.as_deref() != Some(payload.dev_name.as_str()) {
-        *inner
-            .last_sync_peer_id
-            .lock()
-            .unwrap_or_else(|p| p.into_inner()) = None;
-    }
 
-    if is_user_paired_to_admin(inner) {
-        inner.lan_sync_enabled.store(true, Ordering::Relaxed);
-        let _ = start_lan_sync_services(inner, 15354);
+        if is_user_paired_to_admin(inner) {
+            inner.lan_sync_enabled.store(true, Ordering::Relaxed);
+            let _ = start_lan_sync_services(inner, 15354);
+        }
     }
 
     inner.persist_dns_rules()?;
@@ -915,24 +951,22 @@ async fn handle_incoming_lan_sync(
                 let pk_matches_group = group_pks
                     .iter()
                     .any(|p| ct_eq(p.to_ascii_lowercase().as_bytes(), sender_pk_hex.as_bytes()));
-                if (has_pinned || !group_pks.is_empty()) && !pk_matches_pinned && !pk_matches_group
+                if (!has_pinned && group_pks.is_empty())
+                    || (!pk_matches_pinned && !pk_matches_group)
                 {
-                    let msg = "ERR:Unauthorized Admin key — Ed25519 public key mismatch\n";
+                    let msg =
+                        "ERR:Unauthorized Admin key — Ed25519 public key not pinned or mismatch\n";
                     let _ = stream.write_all(msg.as_bytes()).await;
                     let _ = stream.flush().await;
                     let _ = stream.shutdown().await;
                     return Err(BridgeError::Crypto(
-                        "Unauthorized Admin key — Ed25519 public key mismatch".to_string(),
+                        "Unauthorized Admin key — Ed25519 public key not pinned or mismatch"
+                            .to_string(),
                     ));
                 }
             } else {
-                // Admin devices must also verify that the sender is a known trusted peer or group Admin
-                let is_trusted = inner
-                    .store
-                    .find_trusted_peer_by_pk(&sender_pk_hex)
-                    .ok()
-                    .flatten()
-                    .is_some();
+                // Admin devices only accept incoming LAN config pushes from authorized group Admins
+                // (never from supervised User devices in trusted_peers.json).
                 let in_admin_group = inner
                     .admin_auth
                     .read()
@@ -940,13 +974,14 @@ async fn handle_incoming_lan_sync(
                     .admin_group_pubkeys
                     .iter()
                     .any(|p| p.eq_ignore_ascii_case(&sender_pk_hex));
-                if !is_trusted && !in_admin_group {
-                    let msg = "ERR:Unauthorized peer — pair device before pushing LAN config\n";
+                if !in_admin_group {
+                    let msg = "ERR:Unauthorized peer — only authorized Admin group members may push LAN config\n";
                     let _ = stream.write_all(msg.as_bytes()).await;
                     let _ = stream.flush().await;
                     let _ = stream.shutdown().await;
                     return Err(BridgeError::Crypto(
-                        "Unauthorized peer — pair device before pushing LAN config".to_string(),
+                        "Unauthorized peer — only authorized Admin group members may push LAN config"
+                            .to_string(),
                     ));
                 }
             }
@@ -1157,7 +1192,7 @@ pub fn send_config_to_lan_peer_inner(
         .write_all(payload_line.as_bytes())
         .map_err(|e| BridgeError::Network(format!("Write error during sync: {e}")))?;
 
-    let mut reader = std::io::BufReader::new(&stream);
+    let mut reader = std::io::BufReader::new(std::io::Read::take(&stream, 4096));
     let mut ack = String::new();
     std::io::BufRead::read_line(&mut reader, &mut ack)
         .map_err(|e| BridgeError::Network(format!("ACK read error: {e}")))?;
@@ -1170,14 +1205,6 @@ pub fn send_config_to_lan_peer_inner(
     }
 
     let now = now_unix_secs();
-    let _ = inner.store.upsert_trusted_peer(TrustedPeer {
-        dev_id: peer_id.clone(),
-        dev_name: peer_name.clone(),
-        pk_hex: peer_id.clone(),
-        last_ip: peer_ip.clone(),
-        last_port: target_port,
-        paired_at_unix: now,
-    });
     *inner
         .last_sync_at_unix
         .lock()
@@ -1233,7 +1260,19 @@ pub fn sync_if_needed_inner(
         return Ok(None);
     }
 
-    let peers = list_lan_peers_inner(inner)?;
+    let trusted_peers = inner.store.load_trusted_peers().unwrap_or_default();
+    if trusted_peers.is_empty() {
+        return Ok(None);
+    }
+    let peers: Vec<_> = list_lan_peers_inner(inner)?
+        .into_iter()
+        .filter(|p| {
+            trusted_peers.iter().any(|tp| {
+                tp.dev_id.eq_ignore_ascii_case(&p.dev_id)
+                    || tp.pk_hex.eq_ignore_ascii_case(&p.dev_id)
+            })
+        })
+        .collect();
     if peers.is_empty() {
         return Ok(None);
     }

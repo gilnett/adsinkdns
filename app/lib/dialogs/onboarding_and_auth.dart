@@ -553,6 +553,13 @@ extension _OnboardingAndAuthUI on _AdSinkDnsAppState {
                         }
                         if (isAdminRole && _onboardingStep == 1) {
                           final eng = widget.engine;
+                          if (eng == null) {
+                            _showStatusBanner(
+                              'Native DNS engine unavailable — cannot complete Admin setup.',
+                              isError: true,
+                            );
+                            return;
+                          }
                           if (_onboardingAdminSubMode == 'create') {
                             if (_adminPasswordController.text !=
                                 _adminPasswordConfirmController.text) {
@@ -560,23 +567,40 @@ extension _OnboardingAndAuthUI on _AdSinkDnsAppState {
                                   isError: true);
                               return;
                             }
-                            if (eng != null) {
-                              try {
-                                final dash = await eng.setupAdminAccount(
-                                  pseudo: _deviceNameController.text.trim(),
-                                  email: _adminEmailController.text.trim(),
-                                  password: _adminPasswordController.text,
-                                  rememberUnlock: _onboardingRememberUnlock,
-                                );
-                                if (!mounted) return;
-                                _updateState(() => _applyDashboardDto(dash));
-                              } catch (e) {
-                                if (mounted) {
-                                  _showStatusBanner('Admin setup error: $e',
-                                      isError: true);
-                                }
-                                return;
+                            try {
+                              final dash = await eng.setupAdminAccount(
+                                pseudo: _deviceNameController.text.trim(),
+                                email: _adminEmailController.text.trim(),
+                                password: _adminPasswordController.text,
+                                rememberUnlock: _onboardingRememberUnlock,
+                              );
+                              if (!mounted) return;
+                              _updateState(() => _applyDashboardDto(dash));
+                            } catch (e) {
+                              if (mounted) {
+                                _showStatusBanner('Admin setup error: $e',
+                                    isError: true);
                               }
+                              return;
+                            }
+                          } else if (_onboardingAdminSubMode == 'join') {
+                            try {
+                              final dash = await eng.completeAdminElevation2fa(
+                                approvalJson:
+                                    _elevApprovalJsonController.text.trim(),
+                                ephemeralSkHex: _pendingElevEphemeralSk,
+                                email: _elevEmailController.text.trim(),
+                                password: _elevPasswordController.text,
+                                code2fa: _elevCode2faController.text.trim(),
+                              );
+                              if (!mounted) return;
+                              _updateState(() => _applyDashboardDto(dash));
+                            } catch (e) {
+                              if (mounted) {
+                                _showStatusBanner('Admin 2FA join error: $e',
+                                    isError: true);
+                              }
+                              return;
                             }
                           }
                           if (!mounted) return;

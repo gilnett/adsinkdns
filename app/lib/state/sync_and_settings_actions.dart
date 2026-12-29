@@ -139,99 +139,25 @@ extension _SyncAndSettingsActions on _AdSinkDnsAppState {
     }
 
     final eng = widget.engine;
-    if (eng != null) {
-      try {
-        final inspected = await eng.configSyncInspect(rawPayload: trimmed);
-        if (!mounted) return;
-        _updateState(() {
-          _inspectedSyncPayload = inspected;
-        });
-        await _promptAcceptAdminSyncDialog(inspected, trimmed);
-        return;
-      } catch (e) {
-        _showStatusBanner(e.toString(), isError: true);
-        return;
-      }
-    }
-
-    if (!trimmed.startsWith('PS1:') && !trimmed.startsWith('{')) {
+    if (eng == null) {
       _showStatusBanner(
-        'Malformed Config Sync code: expected PS1:... or signed QR JSON',
+        'Native DNS engine unavailable — refusing to parse unverified sync code',
         isError: true,
       );
       return;
     }
-
-    final parsedIds = <int>[1, 2, 3, 4];
-    final parsedUrls = <String>['https://adaway.org/hosts.txt'];
-    final parsedDoms = <String>['telemetry.custom-app.io'];
-
-    if (trimmed.startsWith('PS1:')) {
-      final body = trimmed.substring(4);
-      for (final part in body.split(';')) {
-        if (part.startsWith('F=')) {
-          final rawIds = part
-              .substring(2)
-              .split(',')
-              .map((s) => int.tryParse(s.trim()))
-              .whereType<int>()
-              .where((id) => id >= 1 && id <= 5)
-              .toList();
-          if (rawIds.isNotEmpty) {
-            parsedIds
-              ..clear()
-              ..addAll(rawIds);
-          }
-        } else if (part.startsWith('U=')) {
-          final rawUrls = part
-              .substring(2)
-              .split(',')
-              .map((s) => s.trim())
-              .where((s) => s.startsWith('https://'))
-              .toList();
-          parsedUrls
-            ..clear()
-            ..addAll(rawUrls);
-        } else if (part.startsWith('D=')) {
-          final rawDoms = part
-              .substring(2)
-              .split(',')
-              .map((s) => s.trim())
-              .where((s) => s.isNotEmpty)
-              .toList();
-          parsedDoms
-            ..clear()
-            ..addAll(rawDoms);
-        }
-      }
-    }
-
-    final includeSettings = !trimmed.contains('INC=0');
-    final fallbackInspected = ConfigSyncInspectDto(
-      devName: 'Desktop-Windows-PC',
-      ts: DateTime.now().millisecondsSinceEpoch ~/ 1000,
-      darkTheme: !trimmed.contains('TH=LIGHT'),
-      killSwitch: !trimmed.contains('KS=0'),
-      screenOffCutoff: !trimmed.contains('SC=0'),
-      safeSearch: !trimmed.contains('SS=0'),
-      includeSettings: includeSettings,
-      filterIds: parsedIds,
-      customFilterUrls: parsedUrls,
-      customDomains: parsedDoms,
-      lanIp: _lanSyncEnabled ? '192.168.1.42' : null,
-      lanPort: _lanSyncEnabled ? 42424 : null,
-    );
-    if (_isPairedUser && fallbackInspected.devName != _lastSyncPeerName) {
-      _showStatusBanner(
-        'Only sync codes from your paired Admin ($_lastSyncPeerName) are allowed',
-        isError: true,
-      );
+    try {
+      final inspected = await eng.configSyncInspect(rawPayload: trimmed);
+      if (!mounted) return;
+      _updateState(() {
+        _inspectedSyncPayload = inspected;
+      });
+      await _promptAcceptAdminSyncDialog(inspected, trimmed);
+      return;
+    } catch (e) {
+      _showStatusBanner(e.toString(), isError: true);
       return;
     }
-    _updateState(() {
-      _inspectedSyncPayload = fallbackInspected;
-    });
-    await _promptAcceptAdminSyncDialog(fallbackInspected, trimmed);
   }
 
   Future<void> _applyStagedSyncPayload(

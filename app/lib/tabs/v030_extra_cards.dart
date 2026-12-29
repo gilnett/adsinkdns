@@ -146,9 +146,7 @@ extension _V030ExtraCardsUI on _AdSinkDnsAppState {
       );
       return;
     }
-    if (_isUserRole &&
-        _lastSyncPeerName != null &&
-        _lastSyncPeerName!.isNotEmpty) {
+    if (_isPolicyLockedForCurrentUser) {
       _showStatusBanner(
         'Allowlist is managed by your paired Admin device',
         isError: true,
@@ -179,9 +177,7 @@ extension _V030ExtraCardsUI on _AdSinkDnsAppState {
   }
 
   Future<void> _removeAllowlistDomain(String domain) async {
-    if (_isUserRole &&
-        _lastSyncPeerName != null &&
-        _lastSyncPeerName!.isNotEmpty) {
+    if (_isPolicyLockedForCurrentUser) {
       _showStatusBanner(
         'Allowlist is managed by your paired Admin device',
         isError: true,
