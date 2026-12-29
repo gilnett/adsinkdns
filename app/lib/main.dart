@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'src/rust/api/dto.dart';
 import 'src/rust/api/engine.dart';
 import 'src/rust/frb_generated.dart';
+import 'utils/github_release_updater.dart';
 
 part 'state/engine_actions.dart';
 part 'dialogs/onboarding_and_auth.dart';
