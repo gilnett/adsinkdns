@@ -113,6 +113,13 @@ jobs:
           [System.IO.File]::WriteAllText((Resolve-Path "dist-windows").Path + "\checksums-windows.txt", $sums, [System.Text.UTF8Encoding]::new($false))
           Write-Host $sums
 
+      - name: Verify Windows Installer, Portable ZIP & Release DLL FFI
+        shell: pwsh
+        env:
+          VERSION_NUM: ${{ steps.get_version.outputs.version_num }}
+        run: |
+          ./scripts/verify_installers.ps1 -Platform Windows -Version $env:VERSION_NUM
+
       - name: Upload Windows Artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
