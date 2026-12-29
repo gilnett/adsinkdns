@@ -914,17 +914,47 @@ impl QrConfigSyncPayload {
         }
 
         if self.ed25519_pub == [0u8; 32] {
-            let expected_mac = self.compute_short_mac();
-            if !constant_time_eq(&self.sig[..8], &expected_mac) {
-                return Err(Error::Crypto(
-                    "PS1 short sync code BLAKE3 integrity tag mismatch".into(),
-                ));
-            }
-            return Ok(());
+            return Err(Error::Crypto(
+                "Unsigned config sync payload (zero Ed25519 public key) is rejected; generate a signed AD2: QR code from the Admin device".into(),
+            ));
         }
 
         let transcript = self.signing_transcript();
         IdentityKeyPair::verify(&self.ed25519_pub, &transcript, &self.sig)
+    }
+
+    /// Verifies a legacy v0.3.0 unsigned AD2: payload (ed25519_pub == [0; 32])
+    /// strictly for one-shot unpaired import (Option C hybrid transition).
+    fn verify_legacy_unauthenticated_with_time(&self, current_time: u64) -> Result<()> {
+        if self.v != CONFIG_SYNC_VERSION {
+            return Err(Error::MalformedPayload(format!(
+                "Unsupported config sync version {}",
+                self.v
+            )));
+        }
+        validate_device_name_strict(&self.dev_name)?;
+        for url in &self.custom_filter_urls {
+            let _ = validate_custom_filter_url(url)?;
+        }
+        for domain in &self.custom_domains {
+            validate_custom_domain_strict(domain)?;
+        }
+        for domain in &self.allowlist_domains {
+            validate_custom_domain_strict(domain)?;
+        }
+        let elapsed = current_time.abs_diff(self.ts);
+        if elapsed > PAIRING_WINDOW_SECONDS {
+            return Err(Error::TokenExpired(format!(
+                "Config sync payload expired: age is {elapsed}s (max allowed {PAIRING_WINDOW_SECONDS}s)"
+            )));
+        }
+        let expected_mac = self.compute_short_mac();
+        if !constant_time_eq(&self.sig[..8], &expected_mac) {
+            return Err(Error::Crypto(
+                "Legacy AD2 sync code BLAKE3 integrity tag mismatch".into(),
+            ));
+        }
+        Ok(())
     }
 
     fn compute_short_mac(&self) -> [u8; 8] {
@@ -980,8 +1010,9 @@ impl QrConfigSyncPayload {
         ))
     }
 
-    /// Encodes a v0.3.0 `AD2:` compact sync code with a 16-bit catalog bitmask
-    /// (supporting catalog IDs 1..=16 natively) and an 8-byte BLAKE3 MAC.
+    /// Encodes a v0.3.1+ Ed25519-signed `AD2:` compact sync code (version 3)
+    /// carrying a 16-bit catalog bitmask, optional LAN endpoint, 32-byte Ed25519
+    /// public key, and 64-byte Ed25519 signature.
     pub fn to_ad2_sync_code(&self) -> Result<String> {
         let compact = self.encode_ad2_sync_binary()?;
         Ok(format!(
@@ -991,12 +1022,16 @@ impl QrConfigSyncPayload {
     }
 
     fn encode_ad2_sync_binary(&self) -> Result<Vec<u8>> {
-        let mut out = Vec::with_capacity(72);
+        if self.ed25519_pub == [0u8; 32] {
+            return Err(Error::Crypto(
+                "Cannot encode signed AD2 sync code with zero Ed25519 public key".into(),
+            ));
+        }
+        let mut out = Vec::with_capacity(192);
         out.push(CONFIG_SYNC_AD2_MAGIC);
-        out.push(2u8); // AD2 format version
+        out.push(3u8); // AD2 format version 3 (Ed25519-signed)
         push_u16_str(&mut out, &self.dev_name, "dev_name")?;
-        let ts_u32 = u32::try_from(self.ts & 0xFFFF_FFFF).unwrap_or(0);
-        out.extend_from_slice(&ts_u32.to_le_bytes());
+        out.extend_from_slice(&self.ts.to_le_bytes());
         out.push(self.flags);
 
         let mut catalog_mask = 0u16;
@@ -1042,8 +1077,11 @@ impl QrConfigSyncPayload {
             }
         }
 
-        let mac = self.compute_short_mac();
-        out.extend_from_slice(&mac);
+        let ip_str = self.lan_ip.as_deref().unwrap_or("");
+        push_u16_str(&mut out, ip_str, "lan_ip")?;
+        out.extend_from_slice(&self.lan_port.unwrap_or(0).to_le_bytes());
+        out.extend_from_slice(&self.ed25519_pub);
+        out.extend_from_slice(&self.sig);
         Ok(out)
     }
 
@@ -1051,14 +1089,17 @@ impl QrConfigSyncPayload {
         let mut reader = ByteReader::new(bytes);
         let magic = reader.read_u8()?;
         let version = reader.read_u8()?;
-        if magic != CONFIG_SYNC_AD2_MAGIC || version != 2u8 {
+        if magic != CONFIG_SYNC_AD2_MAGIC || (version != 2u8 && version != 3u8) {
             return Err(Error::MalformedPayload(
                 "Invalid AD2 sync code header".into(),
             ));
         }
         let dev_name = reader.read_u16_str("dev_name")?;
-        let ts_bytes = reader.read_exact_array::<4>()?;
-        let ts = u64::from(u32::from_le_bytes(ts_bytes));
+        let ts = if version == 3u8 {
+            reader.read_u64_le()?
+        } else {
+            u64::from(u32::from_le_bytes(reader.read_exact_array::<4>()?))
+        };
         let flags = reader.read_u8()?;
         let catalog_mask = reader.read_u16_le()?;
 
@@ -1090,6 +1131,38 @@ impl QrConfigSyncPayload {
             for _ in 0..allow_cnt {
                 allowlist_domains.push(reader.read_u16_str("allowlist_domain")?);
             }
+        }
+
+        if version == 3u8 {
+            let lan_ip_raw = reader.read_u16_str("lan_ip")?;
+            let lan_ip = if lan_ip_raw.is_empty() {
+                None
+            } else {
+                Some(lan_ip_raw)
+            };
+            let port_raw = reader.read_u16_le()?;
+            let lan_port = if port_raw == 0 { None } else { Some(port_raw) };
+            let ed25519_pub = reader.read_exact_array::<32>()?;
+            let sig = reader.read_exact_array::<64>()?;
+            if reader.remaining() != 0 {
+                return Err(Error::MalformedPayload(
+                    "Trailing bytes in signed AD2 sync code".into(),
+                ));
+            }
+            return Ok(Self {
+                v: CONFIG_SYNC_VERSION,
+                dev_name,
+                ts,
+                flags,
+                filter_ids,
+                custom_filter_urls,
+                custom_domains,
+                allowlist_domains,
+                lan_ip,
+                lan_port,
+                ed25519_pub,
+                sig,
+            });
         }
 
         let mac = reader.read_exact_array::<8>()?;
@@ -1176,6 +1249,7 @@ impl QrConfigSyncPayload {
         Ok(out)
     }
 
+    #[allow(dead_code)]
     fn decode_short_sync_binary(bytes: &[u8]) -> Result<Self> {
         let mut reader = ByteReader::new(bytes);
         let magic = reader.read_u8()?;
@@ -1248,12 +1322,37 @@ impl QrConfigSyncPayload {
     }
 
     pub fn from_raw_and_verify(raw: &str, current_time: u64) -> Result<Self> {
+        let (payload, is_legacy_unsigned) =
+            Self::from_raw_and_verify_with_legacy_ad2(raw, current_time, false)?;
+        if is_legacy_unsigned {
+            return Err(Error::Crypto(
+                "Unsigned legacy AD2: sync code rejected; generate a signed AD2: QR code from the Admin device".into(),
+            ));
+        }
+        Ok(payload)
+    }
+
+    /// Parses and verifies a sync payload. When `allow_legacy_unsigned_ad2` is true
+    /// (strictly for unpaired one-shot manual import under Option C), legacy v0.3.0
+    /// AD2 v2 payloads are decoded and flagged with `is_legacy_unsigned = true`.
+    /// Retired `PS1:` codes are always rejected.
+    pub fn from_raw_and_verify_with_legacy_ad2(
+        raw: &str,
+        current_time: u64,
+        allow_legacy_unsigned_ad2: bool,
+    ) -> Result<(Self, bool)> {
         inspect_raw_uri_safety(raw)?;
 
         let trimmed = raw.trim();
         if trimmed.len() > MAX_SYNC_RAW_BYTES {
             return Err(Error::MalformedPayload(
                 "Config sync payload exceeds maximum allowed size".into(),
+            ));
+        }
+
+        if trimmed.starts_with(CONFIG_SYNC_CODE_PREFIX) {
+            return Err(Error::MalformedPayload(
+                "Legacy PS1: sync code format is retired; generate a signed AD2: QR code from the Admin device".into(),
             ));
         }
 
@@ -1265,18 +1364,6 @@ impl QrConfigSyncPayload {
             }
             let binary = decode_base64url_nopad(encoded)?;
             Self::decode_ad2_sync_binary(&binary)?
-        } else if let Some(encoded) = trimmed.strip_prefix(CONFIG_SYNC_CODE_PREFIX) {
-            if encoded.is_empty() {
-                return Err(Error::MalformedPayload(
-                    "Empty PS1 config sync code payload".into(),
-                ));
-            }
-            let binary = decode_base64url_nopad(encoded)?;
-            if binary.first() == Some(&0xA2) {
-                Self::decode_short_sync_binary(&binary)?
-            } else {
-                Self::decode_compact_binary(&binary)?
-            }
         } else {
             let json_payload: Self = serde_json::from_str(trimmed)?;
             if json_payload.ed25519_pub == [0u8; 32] {
@@ -1287,8 +1374,18 @@ impl QrConfigSyncPayload {
             json_payload
         };
 
+        if payload.ed25519_pub == [0u8; 32] {
+            if !allow_legacy_unsigned_ad2 {
+                return Err(Error::Crypto(
+                    "Unsigned legacy AD2: sync code rejected; generate a signed AD2: QR code from the Admin device".into(),
+                ));
+            }
+            payload.verify_legacy_unauthenticated_with_time(current_time)?;
+            return Ok((payload, true));
+        }
+
         payload.verify_with_time(current_time)?;
-        Ok(payload)
+        Ok((payload, false))
     }
 
     fn encode_compact_binary(&self) -> Result<Vec<u8>> {
@@ -1358,6 +1455,7 @@ impl QrConfigSyncPayload {
         Ok(out)
     }
 
+    #[allow(dead_code)]
     fn decode_compact_binary(bytes: &[u8]) -> Result<Self> {
         if bytes.len() > MAX_SYNC_RAW_BYTES {
             return Err(Error::MalformedPayload(
@@ -2005,23 +2103,20 @@ mod tests {
         assert!(!payload.screen_off_cutoff());
         assert!(payload.safe_search());
 
-        let sync_code = payload.to_sync_code().expect("encode PS1");
-        assert!(sync_code.starts_with("PS1:"));
-        let decoded_ps1 =
-            QrConfigSyncPayload::from_raw_and_verify(&sync_code, ts + 30).expect("verify PS1");
-        assert_eq!(decoded_ps1.filter_ids, payload.filter_ids);
-        assert_eq!(decoded_ps1.custom_filter_urls, payload.custom_filter_urls);
-        assert_eq!(decoded_ps1.custom_domains, payload.custom_domains);
-        assert_eq!(decoded_ps1.dark_theme(), payload.dark_theme());
-        assert_eq!(decoded_ps1.kill_switch(), payload.kill_switch());
-        assert_eq!(decoded_ps1.screen_off_cutoff(), payload.screen_off_cutoff());
-        assert_eq!(decoded_ps1.safe_search(), payload.safe_search());
-        assert_eq!(decoded_ps1.include_settings(), payload.include_settings());
+        // Retired PS1: format must be rejected (RC-02 PS1 sunset)
+        let legacy_ps1 = payload.to_sync_code().expect("encode legacy PS1");
+        assert!(legacy_ps1.starts_with("PS1:"));
+        assert!(QrConfigSyncPayload::from_raw_and_verify(&legacy_ps1, ts + 30).is_err());
 
-        let full_sync_code = payload.to_full_sync_code().expect("encode full PS1");
-        let decoded_full = QrConfigSyncPayload::from_raw_and_verify(&full_sync_code, ts + 30)
-            .expect("verify full PS1");
-        assert_eq!(decoded_full, payload);
+        let full_legacy_ps1 = payload.to_full_sync_code().expect("encode full legacy PS1");
+        assert!(QrConfigSyncPayload::from_raw_and_verify(&full_legacy_ps1, ts + 30).is_err());
+
+        // Signed AD2: v3 roundtrip preserves Ed25519 key, signature, and all fields
+        let ad2_code = payload.to_ad2_sync_code().expect("encode signed AD2");
+        assert!(ad2_code.starts_with(CONFIG_SYNC_AD2_PREFIX));
+        let decoded_ad2 = QrConfigSyncPayload::from_raw_and_verify(&ad2_code, ts + 30)
+            .expect("verify signed AD2");
+        assert_eq!(decoded_ad2, payload);
 
         let json_str = payload.to_json().expect("encode JSON");
         let decoded_json =
@@ -2030,7 +2125,7 @@ mod tests {
 
         // Expired after 180s
         assert!(matches!(
-            QrConfigSyncPayload::from_raw_and_verify(&sync_code, ts + 181),
+            QrConfigSyncPayload::from_raw_and_verify(&ad2_code, ts + 181),
             Err(Error::TokenExpired(_))
         ));
 
@@ -2089,10 +2184,12 @@ mod tests {
         )
         .expect("create signed PS1 payload");
 
-        let code = payload.to_sync_code().expect("encode PS1");
-        assert!(code.starts_with(CONFIG_SYNC_CODE_PREFIX));
+        // Signed AD2: v3 replaces retired PS1:
+        let code = payload.to_ad2_sync_code().expect("encode signed AD2");
+        assert!(code.starts_with(CONFIG_SYNC_AD2_PREFIX));
 
-        let decoded = QrConfigSyncPayload::from_raw_and_verify(&code, ts + 30).expect("verify PS1");
+        let decoded =
+            QrConfigSyncPayload::from_raw_and_verify(&code, ts + 30).expect("verify signed AD2");
         assert_eq!(decoded.dev_name, "Admin-Desktop");
         assert_eq!(decoded.filter_ids, vec![1, 2, 3, 4]);
         assert!(decoded.include_settings());
@@ -2114,13 +2211,13 @@ mod tests {
             None,
             None,
         )
-        .expect("create filters-only PS1");
+        .expect("create filters-only AD2");
         let code_no_settings = payload_no_settings
-            .to_sync_code()
-            .expect("encode filters-only PS1");
+            .to_ad2_sync_code()
+            .expect("encode filters-only signed AD2");
         let decoded_no_settings =
             QrConfigSyncPayload::from_raw_and_verify(&code_no_settings, ts + 10)
-                .expect("verify filters-only PS1");
+                .expect("verify filters-only signed AD2");
         assert!(!decoded_no_settings.include_settings());
         assert_eq!(decoded_no_settings.filter_ids, vec![2, 3]);
     }

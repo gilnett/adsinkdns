@@ -314,12 +314,13 @@ void main() {
     expect(find.textContaining('Anti-Quishing'), findsOneWidget);
     expect(find.text('Accept & Sync'), findsNothing);
 
-    // 2) Valid PS1 payload -> opens Accept & Sync confirmation dialog
+    // 2) Without native engine, sync code fails closed instead of parsing unsigned PS1 (RC-07)
     mockScannedPayload =
         'PS1:F=1,2,3;U=https://adaway.org/hosts.txt;INC=1;KS=0;SS=1;SC=0;TH=DARK';
     await tester.tap(scanQrBtn);
     await tester.pumpAndSettle();
-    expect(find.text('Accept & Sync'), findsOneWidget);
+    expect(find.text('Accept & Sync'), findsNothing);
+    expect(find.textContaining('Native DNS engine unavailable'), findsOneWidget);
   });
 
   testWidgets(
@@ -420,13 +421,8 @@ void main() {
     );
     await tester.tap(find.byKey(const Key('paste_sync_code_btn')));
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('accept_admin_sync_btn')));
-    await tester.pumpAndSettle();
-
-    expect(find.byKey(const Key('lan_sync_locked_badge')), findsOneWidget);
-    expect(find.text('Locked ON'), findsOneWidget);
-    expect(find.byKey(const Key('lan_sync_toggle')), findsNothing);
-    expect(find.text('Live Activity'), findsOneWidget);
-    expect(find.textContaining('Synced from Desktop-Windows-PC'), findsOneWidget);
+    // Without native engine, unsigned PS1 codes fail closed instead of opening Accept & Sync (RC-07)
+    expect(find.byKey(const Key('accept_admin_sync_btn')), findsNothing);
+    expect(find.textContaining('Native DNS engine unavailable'), findsOneWidget);
   });
 }

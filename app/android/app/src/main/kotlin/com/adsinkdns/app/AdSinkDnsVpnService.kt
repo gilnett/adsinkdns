@@ -389,9 +389,38 @@ class AdSinkDnsVpnService : VpnService() {
         }
     }
 
+    private fun isStopActionAllowed(): Boolean {
+        return try {
+            val runtimeDir = File(filesDir, "adsinkdns_runtime")
+            val cfgFile = File(runtimeDir, "v02_config.json")
+            val vaultFile = File(runtimeDir, "admin_vault.enc")
+            val sessionFile = File(runtimeDir, "admin_session.enc")
+            if (!cfgFile.exists()) {
+                return !vaultFile.exists()
+            }
+            val json = org.json.JSONObject(cfgFile.readText())
+            val role = json.optString("device_role", "user").lowercase()
+            val linkMode = json.optString("user_link_mode", "standalone").lowercase()
+            val peerName = json.optString("last_sync_peer_name", "")
+            val peerId = json.optString("last_sync_peer_id", "")
+            if (role == "user" && (linkMode == "managed" || peerName.isNotBlank() || peerId.isNotBlank())) {
+                return false
+            }
+            if (role == "admin" && vaultFile.exists() && !sessionFile.exists()) {
+                return false
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action
         if (action == ACTION_STOP) {
+            if (!isStopActionAllowed()) {
+                return START_STICKY
+            }
             stoppedExplicitlyByUser = true
             terminationCauseHandled = VpnNotificationPolicy.TerminationCause.EXPLICIT_USER_STOP
             activeAlertCause = null
@@ -782,6 +811,7 @@ class AdSinkDnsVpnService : VpnService() {
             .setContentIntent(pendingIntent)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             builder
@@ -789,7 +819,7 @@ class AdSinkDnsVpnService : VpnService() {
                 .setCustomBigContentView(metricViews)
         }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && isStopActionAllowed()) {
             @Suppress("DEPRECATION")
             builder.addAction(
                 Notification.Action.Builder(
@@ -1156,9 +1186,9 @@ class AdSinkDnsVpnService : VpnService() {
             dnsPayload = query.dnsPayload,
             primaryHost = DnsVpnPacketCodec.LOCAL_DNS_HOST,
             primaryPort = localDnsPort,
-            primaryTimeoutMs = 1200,
-            fallbackHost = "1.1.1.1",
-            fallbackPort = 53,
+            primaryTimeoutMs = 1500,
+            fallbackHost = null,
+            fallbackPort = 0,
             fallbackTimeoutMs = UDP_TIMEOUT_MS,
             protectSocket = { protect(it) },
         ) ?: return
@@ -1395,8 +1425,8 @@ class AdSinkDnsVpnService : VpnService() {
             dnsQuery = dnsQuery,
             primaryHost = DnsVpnPacketCodec.LOCAL_DNS_HOST,
             primaryPort = localDnsPort,
-            fallbackHost = "1.1.1.1",
-            fallbackPort = 53,
+            fallbackHost = null,
+            fallbackPort = 0,
             connectTimeoutMs = 1500,
             readTimeoutMs = TCP_TIMEOUT_MS,
             protectSocket = { protect(it) },

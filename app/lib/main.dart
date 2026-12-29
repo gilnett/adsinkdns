@@ -244,6 +244,7 @@ class _AdSinkDnsAppState extends State<AdSinkDnsApp>
   String _deviceId = '';
   String _userLinkMode = 'standalone';
   bool _isAdminLocked = false;
+  bool _engineStateLoaded = false;
   bool _onboardingCompleted = true;
   int _onboardingStep = 0;
   String _onboardingRole = 'user';
@@ -562,6 +563,7 @@ class _AdSinkDnsAppState extends State<AdSinkDnsApp>
     if (!mounted) return;
 
     setState(() {
+      _engineStateLoaded = true;
       _applyDashboardDto(dash!);
     });
 
@@ -1089,13 +1091,31 @@ class _AdSinkDnsAppState extends State<AdSinkDnsApp>
           return Scaffold(
             backgroundColor: isDesktop ? _bgDesktopFrame : _bgApp,
             body: SafeArea(
-              child: !_onboardingCompleted
-                  ? _buildOnboardingWizard(isDesktop)
-                  : (_deviceRole == 'admin' && _isAdminLocked)
-                      ? _buildAdminLockScreen(isDesktop)
-                      : (isDesktop
-                          ? _buildDesktopLayout(context)
-                          : _buildMobileLayout(context)),
+              child: (kReleaseMode && widget.engine == null) ||
+                      (widget.engine != null && !_engineStateLoaded)
+                  ? const Center(
+                      child: Padding(
+                        padding: EdgeInsets.all(24),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            CircularProgressIndicator(),
+                            SizedBox(height: 16),
+                            Text(
+                              'Initializing secure DNS engine...',
+                              textAlign: TextAlign.center,
+                            ),
+                          ],
+                        ),
+                      ),
+                    )
+                  : !_onboardingCompleted
+                      ? _buildOnboardingWizard(isDesktop)
+                      : (_deviceRole == 'admin' && _isAdminLocked)
+                          ? _buildAdminLockScreen(isDesktop)
+                          : (isDesktop
+                              ? _buildDesktopLayout(context)
+                              : _buildMobileLayout(context)),
             ),
           );
         },

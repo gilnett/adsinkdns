@@ -28,6 +28,7 @@ pub fn add_dns_block_rule_inner(
     domain: String,
 ) -> Result<(), BridgeError> {
     inner.ensure_not_shutdown()?;
+    inner.ensure_policy_writable()?;
     {
         let mut filter = inner
             .dns_filter
@@ -43,6 +44,7 @@ pub fn add_dns_allow_rule_inner(
     domain: String,
 ) -> Result<(), BridgeError> {
     inner.ensure_not_shutdown()?;
+    inner.ensure_policy_writable()?;
     {
         let mut filter = inner
             .dns_filter
@@ -58,6 +60,7 @@ pub fn remove_dns_block_rule_inner(
     domain: String,
 ) -> Result<bool, BridgeError> {
     inner.ensure_not_shutdown()?;
+    inner.ensure_policy_writable()?;
     let removed = {
         let mut filter = inner
             .dns_filter
@@ -74,6 +77,7 @@ pub fn remove_dns_allow_rule_inner(
     domain: String,
 ) -> Result<bool, BridgeError> {
     inner.ensure_not_shutdown()?;
+    inner.ensure_policy_writable()?;
     let removed = {
         let mut filter = inner
             .dns_filter
