@@ -255,14 +255,20 @@ fn rc08_catalog_lists_6_to_14_persist_across_restart() {
     );
 }
 
+fn pick_free_loopback_port() -> u16 {
+    let sock = std::net::UdpSocket::bind("127.0.0.1:0").expect("bind ephemeral loopback port");
+    sock.local_addr().expect("local_addr").port()
+}
+
 #[test]
 fn rc09_safesearch_toggle_updates_running_proxy_live() {
     let dir = tempfile::tempdir().expect("tempdir");
+    let test_port = pick_free_loopback_port();
     let engine = global_runtime()
         .block_on(init_engine_inner(
             dir.path().to_string_lossy().to_string(),
             "Desktop".to_string(),
-            0,
+            test_port,
         ))
         .expect("init");
 
@@ -278,7 +284,10 @@ fn rc09_safesearch_toggle_updates_running_proxy_live() {
         .next()
         .and_then(|p| p.parse().ok())
         .unwrap_or(0);
-    assert!(bound_port > 0, "DNS proxy must bind an ephemeral port");
+    assert_eq!(
+        bound_port, test_port,
+        "DNS proxy must bind the test's own ephemeral port, never a fallback host port"
+    );
 
     let _ = set_safesearch_enabled_inner(&engine, true).expect("safesearch on");
 
@@ -300,9 +309,14 @@ fn rc09_safesearch_toggle_updates_running_proxy_live() {
     let mut buf = [0u8; 512];
     let (n, _) = sock.recv_from(&mut buf).expect("recv dns reply");
 
+    let dash_after = get_dashboard_state_inner(&engine).expect("dashboard after query");
     let vip = [216u8, 239, 38, 120];
     let has_safesearch_vip = buf[..n].windows(4).any(|w| w == vip);
     let _ = global_runtime().block_on(shutdown_inner(&engine));
+    assert!(
+        dash_after.total_queries >= 1,
+        "Query must be processed by this test engine instance (prevents false-pass against a running host app)"
+    );
     assert!(
         has_safesearch_vip,
         "Toggling SafeSearch ON at runtime must immediately return Google SafeSearch VIP 216.239.38.120 without restarting the proxy"

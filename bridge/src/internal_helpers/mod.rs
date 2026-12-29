@@ -198,6 +198,7 @@ pub struct EngineInner {
     pub dns53_v6_shutdown_tx: Mutex<Option<watch::Sender<bool>>>,
     pub dns53_v6_task_handle: Mutex<Option<tokio::task::JoinHandle<()>>>,
     pub dns53_active: AtomicBool,
+    pub bound_dns_port: std::sync::atomic::AtomicU16,
     pub p2p_shutdown_tx: Mutex<Option<watch::Sender<bool>>>,
     pub state_subscribers: Mutex<Vec<mpsc::Sender<EngineStateDto>>>,
     pub log_subscribers: Mutex<Vec<LogSubscriberEntry>>,
@@ -903,6 +904,7 @@ pub async fn init_engine_inner_with_options(
         dns53_v6_shutdown_tx: Mutex::new(None),
         dns53_v6_task_handle: Mutex::new(None),
         dns53_active: AtomicBool::new(false),
+        bound_dns_port: std::sync::atomic::AtomicU16::new(0),
         p2p_shutdown_tx: Mutex::new(Some(p2p_shutdown_tx)),
         state_subscribers: Mutex::new(Vec::new()),
         log_subscribers: Mutex::new(Vec::new()),
@@ -1149,6 +1151,7 @@ pub async fn start_protection_inner(
         let _ = h53_v6.await;
     }
     inner.dns53_active.store(false, Ordering::Relaxed);
+    inner.bound_dns_port.store(0, Ordering::Relaxed);
 
     if inner.dns_port > 0 {
         let local_upstreams = detect_local_lan_dns_upstreams();
@@ -1190,6 +1193,9 @@ pub async fn start_protection_inner(
                 return Err(BridgeError::from(err));
             }
         };
+        inner
+            .bound_dns_port
+            .store(inner.dns_port, Ordering::Relaxed);
 
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         *inner
@@ -1393,6 +1399,7 @@ pub async fn stop_protection_inner(
         let _ = h53_v6.await;
     }
     inner.dns53_active.store(false, Ordering::Relaxed);
+    inner.bound_dns_port.store(0, Ordering::Relaxed);
     inner.pause_until_unix_ms.store(0, Ordering::Relaxed);
     {
         let mut st = inner
