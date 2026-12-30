@@ -71,7 +71,7 @@ jobs:
         if: matrix.build-mode == 'manual'
         working-directory: app/android
         run: >-
-          sh ./gradlew --no-daemon --no-configuration-cache --no-build-cache --console=plain
+          bash ./gradlew --no-daemon --no-configuration-cache --no-build-cache --console=plain
           -Dorg.gradle.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=1g"
           compileDebugKotlin compileDebugUnitTestKotlin
 
