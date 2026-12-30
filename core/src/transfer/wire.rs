@@ -5,8 +5,6 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bytes::{Buf, BufMut, BytesMut};
-use rand::rngs::OsRng;
-use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream, ToSocketAddrs};
@@ -14,7 +12,8 @@ use tokio::sync::{mpsc, Mutex as AsyncMutex};
 use tracing::{debug, warn};
 
 use crate::crypto::{
-    encode_hex, hash_blake3, DirectionalSessionKeys, IdentityKeyPair, SymmetricCipher, NONCE_SIZE,
+    encode_hex, hash_blake3, random_bytes, DirectionalSessionKeys, IdentityKeyPair,
+    SymmetricCipher, NONCE_SIZE,
 };
 use crate::error::{Error, Result};
 use crate::net::session::{PeerSessionClient, PeerSessionListener};
@@ -63,8 +62,7 @@ impl EphemeralMessage {
     }
 
     fn new(kind: EphemeralMessageKind, body: impl Into<String>) -> Self {
-        let mut id_bytes = [0u8; 16];
-        OsRng.fill_bytes(&mut id_bytes);
+        let id_bytes = random_bytes::<16>();
         Self {
             id: encode_hex(&id_bytes),
             kind,

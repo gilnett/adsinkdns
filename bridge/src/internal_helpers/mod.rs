@@ -88,14 +88,21 @@ pub fn decode_hex_fixed<const N: usize>(
             trimmed.len()
         )));
     }
-    let mut out = [0u8; N];
-    for (idx, slot) in out.iter_mut().enumerate() {
-        let slice = &trimmed[idx * 2..idx * 2 + 2];
-        *slot = u8::from_str_radix(slice, 16).map_err(|e| {
-            BridgeError::MalformedPayload(format!("Invalid hex byte in {label}: {e}"))
-        })?;
-    }
-    Ok(out)
+    let bytes: Vec<u8> = (0..N)
+        .map(|idx| {
+            let slice = &trimmed[idx * 2..idx * 2 + 2];
+            u8::from_str_radix(slice, 16).map_err(|e| {
+                BridgeError::MalformedPayload(format!("Invalid hex byte in {label}: {e}"))
+            })
+        })
+        .collect::<Result<Vec<u8>, BridgeError>>()?;
+    bytes.try_into().map_err(|_| {
+        BridgeError::MalformedPayload(format!(
+            "{label} must be {} hex chars, got {}",
+            N * 2,
+            trimmed.len()
+        ))
+    })
 }
 
 pub fn now_unix_secs() -> u64 {

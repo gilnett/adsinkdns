@@ -1,13 +1,11 @@
 use argon2::{Algorithm, Argon2, Params, Version};
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
-use rand::rngs::OsRng;
-use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret};
 use zeroize::Zeroize;
 
-use crate::crypto::{constant_time_eq, encode_hex, IdentityKeyPair};
+use crate::crypto::{constant_time_eq, encode_hex, random_bytes, IdentityKeyPair};
 use crate::error::{Error, Result};
 
 const ADMIN_VAULT_AAD_PREFIX: &[u8] = b"adsinkdns-admin-vault-v1:";
@@ -161,8 +159,7 @@ impl AdminAuthManager {
         let clean_email = normalize_and_validate_email(email)?;
         validate_admin_password(password)?;
 
-        let mut root_secret = [0u8; 32];
-        OsRng.fill_bytes(&mut root_secret);
+        let mut root_secret = random_bytes::<32>();
         let pubkey_bytes = identity.public_key_bytes();
         let device_id = derive_strict_device_id(&pubkey_bytes);
         let pubkey_hex = identity.public_key_hex();
@@ -300,8 +297,7 @@ impl AdminAuthManager {
         let cipher = ChaCha20Poly1305::new(Key::from_slice(&sealing_key));
         sealing_key.zeroize();
 
-        let mut nonce = [0u8; 12];
-        OsRng.fill_bytes(&mut nonce);
+        let nonce = random_bytes::<12>();
 
         let aad = build_aad(ADMIN_SESSION_AAD_PREFIX, &own_device_id);
         let plaintext = vault.admin_pubkey_hex.as_bytes();
@@ -385,14 +381,12 @@ impl AdminAuthManager {
         let requester_pubkey = identity.public_key_bytes();
         let requester_device_id = derive_strict_device_id(&requester_pubkey);
 
-        let mut eph_sk_bytes = [0u8; 32];
-        OsRng.fill_bytes(&mut eph_sk_bytes);
+        let eph_sk_bytes = random_bytes::<32>();
         let eph_secret = StaticSecret::from(eph_sk_bytes);
         let eph_public = X25519PublicKey::from(&eph_secret);
         let requester_ephemeral_pk = eph_public.to_bytes();
 
-        let mut nonce = [0u8; 16];
-        OsRng.fill_bytes(&mut nonce);
+        let nonce = random_bytes::<16>();
 
         let password_commitment = compute_password_commitment(&clean_email, password, &nonce)?;
         let mut req = AdminElevationRequest {
@@ -442,13 +436,11 @@ impl AdminAuthManager {
             ));
         }
 
-        let mut rand_bytes = [0u8; 4];
-        OsRng.fill_bytes(&mut rand_bytes);
+        let rand_bytes = random_bytes::<4>();
         let code_num = u32::from_le_bytes(rand_bytes) % 1_000_000;
         let code_2fa = format!("{code_num:06}");
 
-        let mut eph_sk_bytes = [0u8; 32];
-        OsRng.fill_bytes(&mut eph_sk_bytes);
+        let mut eph_sk_bytes = random_bytes::<32>();
         let approver_eph_secret = StaticSecret::from(eph_sk_bytes);
         let approver_eph_pk = X25519PublicKey::from(&approver_eph_secret);
         eph_sk_bytes.zeroize();
@@ -468,8 +460,7 @@ impl AdminAuthManager {
             &code_2fa,
         )?;
 
-        let mut ephemeral_nonce = [0u8; 12];
-        OsRng.fill_bytes(&mut ephemeral_nonce);
+        let ephemeral_nonce = random_bytes::<12>();
         let bundle = ApprovalBundlePlaintext {
             admin_root_secret: vault.admin_root_secret,
             admin_group_pubkeys: self.admin_group_pubkeys.clone(),
@@ -662,10 +653,8 @@ pub fn verify_device_id_matches_pubkey(device_id: &str, pubkey: &[u8; 32]) -> bo
 
 pub fn encrypt_admin_vault(vault: &AdminVault, password: &str) -> Result<EncryptedAdminVault> {
     validate_admin_password(password)?;
-    let mut salt = [0u8; 16];
-    OsRng.fill_bytes(&mut salt);
-    let mut nonce = [0u8; 12];
-    OsRng.fill_bytes(&mut nonce);
+    let salt = random_bytes::<16>();
+    let nonce = random_bytes::<12>();
 
     let mut key = derive_argon2_key(password, &salt)?;
     let cipher = ChaCha20Poly1305::new(Key::from_slice(&key));
@@ -731,10 +720,11 @@ fn derive_argon2_key(password: &str, salt: &[u8; 16]) -> Result<[u8; 32]> {
     let params = Params::new(19_456, 2, 1, Some(32))
         .map_err(|e| Error::Crypto(format!("Argon2 params error: {e}")))?;
     let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
-    let mut out = [0u8; 32];
-    argon2
-        .hash_password_into(password.as_bytes(), salt, &mut out)
-        .map_err(|e| Error::Crypto(format!("Argon2id KDF failed: {e}")))?;
+    let mut out = random_bytes::<32>();
+    if let Err(e) = argon2.hash_password_into(password.as_bytes(), salt, &mut out) {
+        out.zeroize();
+        return Err(Error::Crypto(format!("Argon2id KDF failed: {e}")));
+    }
     Ok(out)
 }
 
@@ -1192,7 +1182,7 @@ mod tests {
             .is_err());
 
         // Third-party ephemeral secret key cannot decrypt
-        let wrong_eph_sk = [0x42u8; 32];
+        let wrong_eph_sk = crate::crypto::hash_blake3(b"test-wrong-eph-sk");
         assert!(req_mgr
             .complete_elevation_2fa(
                 &approval,

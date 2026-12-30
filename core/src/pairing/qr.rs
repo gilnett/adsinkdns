@@ -1803,14 +1803,19 @@ pub(crate) fn hex_to_bytes<const N: usize>(hex_str: &str, label: &str) -> Result
             "{label} hex string must be exactly {expected_chars} characters"
         )));
     }
-    let mut bytes = [0u8; N];
-    for (idx, slot) in bytes.iter_mut().enumerate() {
-        let byte_str = &hex_str[idx * 2..idx * 2 + 2];
-        *slot = u8::from_str_radix(byte_str, 16).map_err(|e| {
-            Error::MalformedPayload(format!("Invalid hex character in {label}: {e}"))
-        })?;
-    }
-    Ok(bytes)
+    let bytes: Vec<u8> = (0..N)
+        .map(|idx| {
+            let byte_str = &hex_str[idx * 2..idx * 2 + 2];
+            u8::from_str_radix(byte_str, 16).map_err(|e| {
+                Error::MalformedPayload(format!("Invalid hex character in {label}: {e}"))
+            })
+        })
+        .collect::<Result<Vec<u8>>>()?;
+    bytes.try_into().map_err(|_| {
+        Error::MalformedPayload(format!(
+            "{label} hex string must be exactly {expected_chars} characters"
+        ))
+    })
 }
 
 fn hex_to_vec(hex_str: &str) -> Result<Vec<u8>> {
@@ -1968,7 +1973,7 @@ mod tests {
     fn test_air_gapped_capsule_zero_network_and_authenticity() {
         let sender = IdentityKeyPair::generate();
         let impostor = IdentityKeyPair::generate();
-        let shared_key = [0x77u8; KEY_SIZE];
+        let shared_key = crate::crypto::hash_blake3(b"test-air-gapped-capsule-key");
         let secret_text = b"Secret confidential token transferred 100% offline via QR code";
 
         let capsule =
@@ -2021,15 +2026,14 @@ mod tests {
     fn test_reject_plus_sign_non_hex_malleability() {
         let sender = (0u8..=255)
             .map(|b| {
-                let mut seed = [0x42u8; 32];
-                seed[0] = b;
+                let seed = crate::crypto::hash_blake3(&[b'p', b'l', b'u', b's', b]);
                 IdentityKeyPair::from_bytes(&seed)
             })
             .find(|id| id.public_key_bytes()[0] < 0x10)
             .expect("invariant: deterministic key with leading 0 nibble exists");
         assert!(sender.public_key_hex().starts_with('0'));
 
-        let shared_key = [0x55u8; KEY_SIZE];
+        let shared_key = crate::crypto::hash_blake3(b"test-plus-sign-malleability-key");
         let capsule = QrAirGappedCapsule::pack_encrypted("text", b"secret", &shared_key, &sender)
             .expect("capsule pack succeeds");
 
