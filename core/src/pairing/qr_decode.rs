@@ -747,7 +747,7 @@ mod tests {
 
     #[test]
     fn test_ut_pair_08_decode_noisy_blurred_and_occluded_qr() {
-        let identity = IdentityKeyPair::from_bytes(&[0x5Au8; 32]);
+        let identity = IdentityKeyPair::from_bytes(&crate::crypto::hash_blake3(b"test-qr-noisy"));
         let payload = QrPairingPayload::build_signed(
             "dev_noisy".into(),
             "Noisy Device".into(),
@@ -795,7 +795,7 @@ mod tests {
     #[test]
     fn test_ut_pair_08_multi_seed_blurred_speckled_qr_robustness() {
         for seed in 0x10u8..0x1Cu8 {
-            let identity = IdentityKeyPair::from_bytes(&[seed; 32]);
+            let identity = IdentityKeyPair::from_bytes(&crate::crypto::hash_blake3(&[b'm', seed]));
             let payload = QrPairingPayload::build_signed(
                 format!("dev_seed_{seed}"),
                 "Multi-Seed Node".into(),
@@ -819,7 +819,8 @@ mod tests {
 
     #[test]
     fn test_decode_center_gray_occlusion_and_speckles() {
-        let identity = IdentityKeyPair::from_bytes(&[0x5Au8; 32]);
+        let identity =
+            IdentityKeyPair::from_bytes(&crate::crypto::hash_blake3(b"test-qr-center-occ"));
         let payload = QrPairingPayload::build_signed(
             "dev_occ".into(),
             "Occluded Node".into(),
@@ -867,9 +868,7 @@ mod tests {
     #[test]
     fn test_ut_pair_08_prng_4pct_speckle_blur_compress_module_px6_20_seeds() {
         for seed in 0u64..20u64 {
-            let mut key_bytes = [0u8; 32];
-            key_bytes[0] = (seed + 1) as u8;
-            key_bytes[31] = (seed.wrapping_mul(7) + 3) as u8;
+            let key_bytes = crate::crypto::hash_blake3(&seed.to_le_bytes());
             let identity = IdentityKeyPair::from_bytes(&key_bytes);
             let payload = QrPairingPayload::build_signed(
                 format!("dev_px6_{seed}"),
@@ -968,7 +967,8 @@ mod tests {
 
     #[test]
     fn test_decode_oversized_2000px_degraded_qr_downsamples_cleanly() {
-        let identity = IdentityKeyPair::from_bytes(&[0x3Cu8; 32]);
+        let identity =
+            IdentityKeyPair::from_bytes(&crate::crypto::hash_blake3(b"test-qr-oversized"));
         let payload = QrPairingPayload::build_signed(
             "dev_large".into(),
             "Large Image".into(),

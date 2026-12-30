@@ -4,15 +4,13 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use rand::rngs::OsRng;
-use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use tokio::net::UdpSocket;
 use tokio::sync::{watch, Mutex as AsyncMutex};
 use tokio::task::JoinHandle;
 use tracing::{debug, warn};
 
-use crate::crypto::{encode_hex, IdentityKeyPair};
+use crate::crypto::{encode_hex, random_bytes, IdentityKeyPair};
 use crate::error::{Error, Result};
 use crate::pairing::qr::hex_to_bytes;
 
@@ -118,8 +116,7 @@ impl DiscoveryBeacon {
     }
 
     fn build_signed_with_port(config: &DiscoveryConfig, listen_port: u16) -> Self {
-        let mut nonce = [0u8; 16];
-        OsRng.fill_bytes(&mut nonce);
+        let nonce = random_bytes::<16>();
         let nonce_hex = encode_hex(&nonce);
         let timestamp = current_unix_secs();
         let pk_hex = config.identity.public_key_hex();

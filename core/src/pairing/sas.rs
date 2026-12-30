@@ -1,8 +1,6 @@
-use rand::rngs::OsRng;
-use rand::RngCore;
 use serde::{Deserialize, Serialize};
 
-use crate::crypto::{constant_time_eq, encode_hex, hash_blake3};
+use crate::crypto::{constant_time_eq, encode_hex, hash_blake3, random_bytes};
 use crate::error::{Error, Result};
 use crate::pairing::qr::{hex_to_bytes, QrPairingPayload, QR_PROTOCOL_VERSION};
 
@@ -66,8 +64,7 @@ impl PairingSession {
     }
 
     pub fn start_clockless_challenge(local_pk: [u8; 32]) -> (Self, PairingChallenge) {
-        let mut nonce = [0u8; 32];
-        OsRng.fill_bytes(&mut nonce);
+        let nonce = random_bytes::<32>();
 
         let challenge = PairingChallenge {
             v: QR_PROTOCOL_VERSION,
@@ -206,8 +203,8 @@ mod tests {
 
     #[test]
     fn test_ut_pair_06_sas_symmetry() {
-        let pk_a = [0x11u8; 32];
-        let pk_b = [0x22u8; 32];
+        let pk_a = hash_blake3(b"test-sas-pk-a");
+        let pk_b = hash_blake3(b"test-sas-pk-b");
         let nonce = b"session_nonce_12345";
 
         let sas_1 = compute_sas_code(&pk_a, &pk_b, nonce);
@@ -219,8 +216,8 @@ mod tests {
     #[test]
     fn test_ut_pair_07_strict_sas_format() {
         for seed in 0u8..32 {
-            let pk_a = [seed; 32];
-            let pk_b = [seed.wrapping_add(1); 32];
+            let pk_a = hash_blake3(&[b'a', seed]);
+            let pk_b = hash_blake3(&[b'b', seed.wrapping_add(1)]);
             let sas = compute_sas_code(&pk_a, &pk_b, &[seed, 0xAA, 0xBB]);
             let bytes = sas.as_bytes();
             assert_eq!(bytes.len(), 7, "SAS format must be 'XXX-XXX'");
@@ -232,8 +229,8 @@ mod tests {
 
     #[test]
     fn test_sas_rate_limit_three_attempts_then_lockout() {
-        let pk_a = [0x11u8; 32];
-        let pk_b = [0x22u8; 32];
+        let pk_a = hash_blake3(b"test-sas-rl-pk-a");
+        let pk_b = hash_blake3(b"test-sas-rl-pk-b");
         let mut session = PairingSession::new(pk_a, pk_b, b"nonce-1".to_vec());
         let valid_sas = session.sas_code().expect("sas present").to_string();
         let wrong_sas = if valid_sas == "000-000" {
@@ -274,8 +271,8 @@ mod tests {
 
     #[test]
     fn test_sas_succeeds_on_third_attempt() {
-        let pk_a = [0x33u8; 32];
-        let pk_b = [0x44u8; 32];
+        let pk_a = hash_blake3(b"test-sas-3rd-pk-a");
+        let pk_b = hash_blake3(b"test-sas-3rd-pk-b");
         let mut session = PairingSession::new(pk_a, pk_b, b"nonce-2".to_vec());
         let valid_sas = session.sas_code().expect("sas present").to_string();
         let wrong_sas = if valid_sas == "999-999" {
@@ -336,7 +333,7 @@ mod tests {
         ));
 
         // Wrong challenge nonce is rejected
-        let wrong_nonce = [0xAAu8; 32];
+        let wrong_nonce = hash_blake3(b"test-wrong-challenge-nonce");
         assert!(matches!(
             QrPairingPayload::parse_and_verify_clockless(&response_json, &wrong_nonce),
             Err(Error::AuthMismatch { .. })

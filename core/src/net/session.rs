@@ -2,14 +2,13 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use bytes::{Buf, BufMut, BytesMut};
-use rand::rngs::OsRng;
-use rand::RngCore;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, ToSocketAddrs};
 
 use crate::crypto::{
     derive_directional_keys_with_identities, derive_ecdh_session_key_with_identities, hash_blake3,
-    DirectionalSessionKeys, EphemeralKeyPair, IdentityKeyPair, SignedEphemeralPublic, KEY_SIZE,
+    random_bytes, DirectionalSessionKeys, EphemeralKeyPair, IdentityKeyPair, SignedEphemeralPublic,
+    KEY_SIZE,
 };
 use crate::error::{Error, Result};
 use crate::pairing::sas::compute_sas_code;
@@ -166,8 +165,7 @@ async fn perform_initiator_handshake(
 ) -> Result<PeerSession> {
     let local_eph = EphemeralKeyPair::generate();
     let local_signed = local_eph.sign_public(identity, HANDSHAKE_CONTEXT);
-    let mut local_nonce = [0u8; 32];
-    OsRng.fill_bytes(&mut local_nonce);
+    let local_nonce = random_bytes::<32>();
 
     send_hello_frame(&mut stream, &local_signed, &local_nonce).await?;
     let (peer_signed, peer_nonce) = recv_hello_frame(&mut stream).await?;
@@ -231,8 +229,7 @@ async fn perform_responder_handshake(
 
     let local_eph = EphemeralKeyPair::generate();
     let local_signed = local_eph.sign_public(identity, HANDSHAKE_CONTEXT);
-    let mut local_nonce = [0u8; 32];
-    OsRng.fill_bytes(&mut local_nonce);
+    let local_nonce = random_bytes::<32>();
 
     send_hello_frame(&mut stream, &local_signed, &local_nonce).await?;
 

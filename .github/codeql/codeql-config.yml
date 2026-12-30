@@ -1,0 +1,7 @@
+name: "AdSinkDNS CodeQL Config"
+
+paths-ignore:
+  - "core/tests/**"
+  - "bridge/tests/**"
+  - "app/test/**"
+  - "app/macos/**"

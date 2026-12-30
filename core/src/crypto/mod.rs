@@ -4,7 +4,7 @@ use chacha20poly1305::aead::{Aead, KeyInit};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use rand::rngs::OsRng;
-use rand::RngCore;
+use rand::Rng;
 use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret};
 use zeroize::Zeroize;
 
@@ -17,6 +17,14 @@ const EPHEMERAL_SIG_DOMAIN: &[u8] = b"adsinkdns-x25519-ephemeral-v1";
 const ECDH_SESSION_KEY_CTX: &str = "adsinkdns v1 x25519 session key";
 const ECDH_I2R_KEY_CTX: &str = "adsinkdns v1 initiator-to-responder";
 const ECDH_R2I_KEY_CTX: &str = "adsinkdns v1 responder-to-initiator";
+const LEGACY_SESSION_KEY_CTX: &str = "adsinkdns v1 legacy session key";
+
+pub(crate) fn random_bytes<const N: usize>() -> [u8; N]
+where
+    rand::distributions::Standard: rand::distributions::Distribution<[u8; N]>,
+{
+    OsRng.gen()
+}
 
 pub(crate) fn encode_hex(bytes: &[u8]) -> String {
     use std::fmt::Write;
@@ -54,8 +62,7 @@ impl std::fmt::Debug for IdentityKeyPair {
 
 impl IdentityKeyPair {
     pub fn generate() -> Self {
-        let mut seed = [0u8; 32];
-        OsRng.fill_bytes(&mut seed);
+        let mut seed = random_bytes::<32>();
         let signing_key = SigningKey::from_bytes(&seed);
         seed.zeroize();
         let verifying_key = signing_key.verifying_key();
@@ -120,8 +127,7 @@ impl std::fmt::Debug for EphemeralKeyPair {
 
 impl EphemeralKeyPair {
     pub fn generate() -> Self {
-        let mut secret_bytes = [0u8; 32];
-        OsRng.fill_bytes(&mut secret_bytes);
+        let mut secret_bytes = random_bytes::<32>();
         let secret = StaticSecret::from(secret_bytes);
         secret_bytes.zeroize();
         let public = X25519PublicKey::from(&secret);
@@ -283,9 +289,7 @@ impl SymmetricCipher {
     }
 
     pub fn generate_nonce() -> [u8; NONCE_SIZE] {
-        let mut nonce = [0u8; NONCE_SIZE];
-        OsRng.fill_bytes(&mut nonce);
-        nonce
+        random_bytes::<NONCE_SIZE>()
     }
 }
 
@@ -300,11 +304,15 @@ pub fn derive_session_key(
     peer_public: &[u8],
     salt: &[u8],
 ) -> [u8; KEY_SIZE] {
-    let mut hasher = blake3::Hasher::new_keyed(&[0x42; 32]);
-    hasher.update(ephemeral_secret);
-    hasher.update(peer_public);
-    hasher.update(salt);
-    *hasher.finalize().as_bytes()
+    let mut transcript =
+        Vec::with_capacity(4 + ephemeral_secret.len() + 4 + peer_public.len() + 4 + salt.len());
+    transcript.extend_from_slice(&(ephemeral_secret.len() as u32).to_le_bytes());
+    transcript.extend_from_slice(ephemeral_secret);
+    transcript.extend_from_slice(&(peer_public.len() as u32).to_le_bytes());
+    transcript.extend_from_slice(peer_public);
+    transcript.extend_from_slice(&(salt.len() as u32).to_le_bytes());
+    transcript.extend_from_slice(salt);
+    blake3::derive_key(LEGACY_SESSION_KEY_CTX, &transcript)
 }
 
 pub fn derive_ecdh_session_key(
@@ -488,7 +496,7 @@ mod tests {
 
     #[test]
     fn test_ut_crypto_05_symmetric_encryption_roundtrip_64k() {
-        let key = [0x5au8; KEY_SIZE];
+        let key = hash_blake3(b"test-ut-crypto-05-key");
         let cipher = SymmetricCipher::new(&key);
         let nonce = SymmetricCipher::generate_nonce();
         let secret_data = vec![0x3Cu8; 64 * 1024];
@@ -506,12 +514,13 @@ mod tests {
 
     #[test]
     fn test_ut_crypto_06_detect_ciphertext_and_tag_tampering() {
-        let key = [0x7eu8; KEY_SIZE];
-        let wrong_key = [0x7fu8; KEY_SIZE];
+        let key = hash_blake3(b"test-ut-crypto-06-key");
+        let wrong_key = hash_blake3(b"test-ut-crypto-06-wrong-key");
         let cipher = SymmetricCipher::new(&key);
         let wrong_cipher = SymmetricCipher::new(&wrong_key);
         let nonce = SymmetricCipher::generate_nonce();
-        let wrong_nonce = [0xFFu8; NONCE_SIZE];
+        let mut wrong_nonce = nonce;
+        wrong_nonce[0] ^= 0xFF;
         let plaintext = b"authentic privacy payload";
 
         let ciphertext = cipher.encrypt(&nonce, plaintext).expect("encrypt");
