@@ -78,6 +78,16 @@ void main() {
         reason: 'release.yml must verify the Windows installer and bundle before uploading artifacts',
       );
       expect(
+        releaseYml.contains('https://codeberg.org/api/v1/repos/gilnett/adsinkdns/releases'),
+        isTrue,
+        reason: 'release.yml must mirror verified release assets to Codeberg Releases',
+      );
+      expect(
+        releaseYml.contains('CODEBERG_TOKEN'),
+        isTrue,
+        reason: 'release.yml must authenticate Codeberg draft release uploads via CODEBERG_TOKEN secret',
+      );
+      expect(
         wingetYml.contains(r"installers-regex: 'windows-x86_64-setup\.exe$'"),
         isTrue,
       );
